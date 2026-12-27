@@ -10,6 +10,8 @@ pub const ROOT: &str = "/sys/bus/iio/devices";
 
 pub struct Iio {
     dir: PathBuf,
+    /// The three axes' `raw` files, kept open: the kernel makes a new reading for each read from the start.
+    raw: [std::fs::File; 3],
     scale: [f32; 3],
     offset: [f32; 3],
     /// Rows: the phone's x, y, z from the sensor's.
@@ -20,7 +22,23 @@ pub struct Iio {
 const AXES: [&str; 3] = ["x", "y", "z"];
 
 fn number(path: &Path) -> Option<f32> {
-    std::fs::read_to_string(path).ok()?.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+    parse(&std::fs::read(path).ok()?)
+}
+
+fn parse(text: &[u8]) -> Option<f32> {
+    std::str::from_utf8(text).ok()?.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+/// The number in an open file, read from its start.
+fn again(f: &std::fs::File) -> Option<f32> {
+    use std::os::unix::fs::FileExt;
+    let mut b = [0u8; 32];
+    let n = f.read_at(&mut b, 0).ok()?;
+    parse(b.get(..n)?)
+}
+
+fn period_of(rate: u32) -> Duration {
+    Duration::from_micros(1_000_000 / u64::from(rate.max(1)))
 }
 
 /// `x1, y1, z1; x2, y2, z2; x3, y3, z3` (the ABI's mount matrix), each row one of the phone's axes.
@@ -71,20 +89,28 @@ impl Iio {
             .find_map(|f| std::fs::read_to_string(dir.join(f)).ok())
             .map_or(Some(identity), |t| parse_matrix(&t))
             .ok_or_else(|| format!("{}: a mount matrix that is none", dir.display()))?;
-        let period = Duration::from_micros(1_000_000 / u64::from(rate.max(1)));
-        Ok(Iio { dir, scale, offset, matrix, period })
+        let open = |axis: &str| {
+            let p = dir.join(format!("in_accel_{axis}_raw"));
+            std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))
+        };
+        let raw = [open("x")?, open("y")?, open("z")?];
+        let period = period_of(rate);
+        Ok(Iio { dir, raw, scale, offset, matrix, period })
     }
 
     /// One reading now.
     pub fn read(&self) -> Result<Gravity, String> {
+        let g = self.raw()?;
+        checked(g).ok_or_else(|| format!("not a reading: {g:?}"))
+    }
+
+    fn raw(&self) -> Result<Gravity, String> {
         let mut s = [0.0; 3];
         for (i, v) in s.iter_mut().enumerate() {
-            let axis = AXES.get(i).copied().unwrap_or("x");
-            let raw = number(&self.dir.join(format!("in_accel_{axis}_raw"))).ok_or("unreadable")?;
+            let raw = self.raw.get(i).and_then(again).ok_or("unreadable")?;
             *v = (raw + self.offset.get(i).copied().unwrap_or(0.0)) * self.scale.get(i).copied().unwrap_or(0.0);
         }
-        let g = self.matrix.map(|row| row.iter().zip(s).map(|(m, v)| m * v).sum());
-        checked(g).ok_or_else(|| format!("not a reading: {g:?}"))
+        Ok(self.matrix.map(|row| row.iter().zip(s).map(|(m, v)| m * v).sum()))
     }
 }
 
@@ -92,9 +118,18 @@ impl Motion for Iio {
     fn name(&self) -> String {
         format!("iio {}", self.dir.display())
     }
+    fn set_rate(&mut self, rate: u32) -> Result<(), String> {
+        self.period = period_of(rate);
+        Ok(())
+    }
     fn next(&mut self) -> Result<Gravity, String> {
-        std::thread::sleep(self.period);
-        self.read()
+        // One out of range (a knock, a driver waking up) is passed over, as the maker's modules' are.
+        loop {
+            std::thread::sleep(self.period);
+            if let Some(g) = checked(self.raw()?) {
+                return Ok(g);
+            }
+        }
     }
 }
 

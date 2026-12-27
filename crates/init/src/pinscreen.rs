@@ -461,6 +461,31 @@ pub struct Limit {
     pub wait: fn(u16) -> u64,
 }
 
+/// The keys under the fingers: who types with two thumbs has the next one down before the last is up, and both
+/// count.
+#[derive(Default)]
+struct Fingers(Vec<(u32, Option<Key>)>);
+
+impl Fingers {
+    /// The fingers down now and the key each is on; the keys of those that lifted, first down first.
+    fn now(&mut self, down: &[(u32, Option<Key>)]) -> Vec<Key> {
+        let up = |id: u32| !down.iter().any(|d| d.0 == id);
+        let lifted = self.0.iter().filter(|f| up(f.0)).filter_map(|f| f.1).collect();
+        self.0.retain(|f| !up(f.0));
+        for d in down {
+            match self.0.iter_mut().find(|f| f.0 == d.0) {
+                Some(f) => f.1 = d.1,
+                None => self.0.push(*d),
+            }
+        }
+        lifted
+    }
+
+    fn newest(&self) -> Option<Key> {
+        self.0.last().and_then(|f| f.1)
+    }
+}
+
 /// Shows the screen until `attempt` takes a PIN. `attempt` errs with PermissionDenied for a wrong PIN (asked
 /// again, after the policy's wait); any other error ends the screen. `choose`: the disk has no PIN yet, the owner
 /// picks one. `note`: a line shown first. Returns `attempt`'s line.
@@ -509,6 +534,7 @@ pub fn run(
     let owed = (limit.wait)(limit.wrong);
     let mut until = (owed > 0).then(|| Instant::now() + Duration::from_secs(owed));
     let mut tries = 0u32;
+    let mut fingers = Fingers::default();
     loop {
         let left = until.and_then(|t| t.checked_duration_since(Instant::now())).filter(|l| !l.is_zero());
         match left {
@@ -524,22 +550,25 @@ pub fn run(
             if left.is_some() {
                 continue;
             }
-            let key = match e {
-                Event::Touch { points, .. } => match points.first() {
-                    Some(p) => {
-                        pad.pressed = paint.layout().hit(p.x, p.y);
-                        None
-                    }
-                    None => pad.pressed.take(),
-                },
+            let keys = match e {
+                Event::Touch { points, .. } => {
+                    let now: Vec<_> = points.iter().map(|p| (p.id, paint.layout().hit(p.x, p.y))).collect();
+                    let lifted = fingers.now(&now);
+                    pad.pressed = fingers.newest();
+                    lifted
+                }
                 Event::Key { code, down: true, .. } => match code {
-                    14 => Some(Key::Delete),
-                    28 | 96 => Some(Key::Ok),
-                    c => input::codes::digit(c).map(Key::Digit),
+                    14 => vec![Key::Delete],
+                    28 | 96 => vec![Key::Ok],
+                    c => input::codes::digit(c).map(Key::Digit).into_iter().collect(),
                 },
-                _ => None,
+                _ => vec![],
             };
-            let Some(Step::Submit(mut pin)) = key.map(|k| pad.press(k)) else { continue };
+            let submit = keys.into_iter().find_map(|k| match pad.press(k) {
+                Step::Submit(pin) => Some(pin),
+                _ => None,
+            });
+            let Some(mut pin) = submit else { continue };
             pad.checking();
             paint.draw(&pad, d.back(), true);
             d.present()?;
@@ -581,6 +610,22 @@ mod tests {
             p.press(Key::Digit(c - b'0'));
         }
         p.press(Key::Ok)
+    }
+
+    #[test]
+    fn two_thumbs_lose_no_digit() {
+        let (one, two) = (Some(Key::Digit(1)), Some(Key::Digit(2)));
+        let mut f = Fingers::default();
+        assert!(f.now(&[(1, one)]).is_empty());
+        assert!(f.now(&[(1, one), (2, two)]).is_empty(), "the second lands before the first lifts");
+        assert_eq!(f.newest(), two);
+        assert_eq!(f.now(&[(2, two)]), [Key::Digit(1)]);
+        assert_eq!(f.now(&[]), [Key::Digit(2)]);
+        // Both in one report, one of them slid off the keys; and slid on.
+        f.now(&[(3, one), (4, two)]);
+        f.now(&[(3, None), (4, two)]);
+        assert_eq!(f.now(&[]), [Key::Digit(2)]);
+        assert!(f.now(&[]).is_empty() && f.newest().is_none());
     }
 
     #[test]

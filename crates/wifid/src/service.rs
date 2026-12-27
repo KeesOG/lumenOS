@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use wifiproto::{Net, State, Status, unhex};
 
-use crate::saved::Saved;
+use crate::saved::{Entry, Saved};
 use crate::{dhcp, net, wireless, wpa};
 
 /// The saved networks: on encrypted /data, in the directory init makes for the service (its own, 0700).
@@ -33,6 +33,11 @@ const JOIN_TIME: Duration = Duration::from_secs(45);
 const REQUEST_TIME: Duration = Duration::from_secs(1);
 /// RFC 2131: a renewal that got no answer is tried again at half the time left, but not more often than this.
 const MIN_RETRY: Duration = Duration::from_secs(60);
+/// A join that got no address, or a radio that did not start, is tried again after this, each time after twice as
+/// long, up to the second. A radio only this many times: a phone without one is not asked for ever.
+const RETRY_FROM: Duration = Duration::from_secs(5);
+const RETRY_TO: Duration = Duration::from_secs(30 * 60);
+const RADIO_TRIES: u32 = 6;
 /// How many link and sleep events `wifid events` keeps (W2: what happened while the phone slept, read after it
 /// woke: the kernel log holds only seconds of an idle phone).
 const JOURNAL: usize = 64;
@@ -50,6 +55,8 @@ pub fn run() -> Result<(), String> {
         held: None,
         bssid: String::new(),
         asleep: false,
+        again: None,
+        tries: 0,
         journal: std::collections::VecDeque::new(),
         lease_timer: match lsys::event::Timer::across_sleep() {
             Ok((t, wakes)) => {
@@ -86,6 +93,10 @@ struct Service {
     bssid: String,
     /// The shell said the phone is going to sleep (W2): the radio passes on only what is for this phone.
     asleep: bool,
+    /// When to try again what did not work (an address, the radio), since boot with sleep counted; how often it
+    /// has been tried.
+    again: Option<Duration>,
+    tries: u32,
     /// Fires when the lease is due for renewal, sleep counted.
     lease_timer: Option<lsys::event::Timer>,
     /// The last link and sleep events, oldest first, each with its time since start, sleep counted. Never a
@@ -102,7 +113,19 @@ struct Pending {
 
 enum Wait {
     Scan,
-    Join(Vec<u8>),
+    /// Joining `name`; what was saved for it before, back in its place if the new password is refused.
+    Join(Vec<u8>, Option<Entry>),
+}
+
+impl Wait {
+    fn joins(&self, name: &[u8]) -> bool {
+        matches!(self, Wait::Join(n, _) if n == name)
+    }
+}
+
+/// How long to wait before the try after `tries` that failed.
+fn retry_wait(tries: u32) -> Duration {
+    RETRY_FROM.saturating_mul(1u32.checked_shl(tries).unwrap_or(u32::MAX)).min(RETRY_TO)
 }
 
 /// The lease we hold and when to renew it. Times are since boot with sleep counted ([`lsys::boottime`]): the
@@ -208,7 +231,8 @@ impl Service {
     fn turn(&mut self) -> Result<(), String> {
         let next = self.pending.iter().map(|p| p.until).min();
         // The lease has its own timer, which counts sleep (and wakes the phone where it may).
-        let renew_in = self.held.as_ref().and_then(|h| h.renew_at).map(|t| t.saturating_sub(lsys::boottime()));
+        let due = [self.held.as_ref().and_then(|h| h.renew_at), self.again].into_iter().flatten().min();
+        let renew_in = due.map(|t| t.saturating_sub(lsys::boottime()));
         if let Some(t) = &self.lease_timer
             && let Err(e) = t.set(renew_in)
         {
@@ -244,6 +268,7 @@ impl Service {
             t.fired();
         }
         self.expire(Instant::now());
+        self.revive();
         Ok(())
     }
 
@@ -346,13 +371,69 @@ impl Service {
             Ok(r) => {
                 println!("wifid: on {}, {} saved networks", r.iface, self.saved.list.len());
                 self.radio = Some(r);
+                self.worked();
                 self.set(|s| s.state = State::Searching);
+                if self.asleep
+                    && let Err(e) = self.sleep_filter(true)
+                {
+                    println!("wifid: sleep filter: {e}");
+                }
             }
             Err(e) => {
                 println!("wifid: no Wi-Fi: {e}");
                 self.set(|s| s.state = State::Off);
+                if self.tries < RADIO_TRIES {
+                    self.try_again();
+                }
             }
         }
+    }
+
+    /// The supplicant ended by itself (noticed by the first question after it: the shell has one each time the screen
+    /// goes on or off): the radio is started again, its supplicant with it.
+    fn revive(&mut self) {
+        if !self.radio.as_ref().is_some_and(|r| r.ctrl.gone()) {
+            return;
+        }
+        self.note("the supplicant ended: the radio starts again".into());
+        self.radio = None;
+        self.answer_all(|_| true, &Err("Wi-Fi started again".into()));
+        self.drop_address();
+        self.bssid.clear();
+        for e in &mut self.saved.list {
+            e.id = None;
+        }
+        self.start();
+    }
+
+    /// What did not work is tried again later, each time after twice as long.
+    fn try_again(&mut self) {
+        let wait = retry_wait(self.tries);
+        self.tries = self.tries.saturating_add(1);
+        self.again = Some(lsys::boottime().saturating_add(wait));
+    }
+
+    fn worked(&mut self) {
+        self.again = None;
+        self.tries = 0;
+    }
+
+    /// Asks the network for an address with the phone held awake and, asleep, the sleep filter off: it holds back
+    /// what is sent to all, which the answers are, and it answers for the address it was turned on with, so it is
+    /// turned on again once the new one is there.
+    fn exchange<T>(&mut self, ask: impl FnOnce(&mut Self) -> T) -> T {
+        let awake = lsys::event::Awake::hold().map_err(|e| println!("wifid: staying awake: {e}")).ok();
+        let slept = self.asleep;
+        let filter = |s: &mut Self, on| {
+            if slept && let Err(e) = s.sleep_filter(on) {
+                println!("wifid: sleep filter: {e}");
+            }
+        };
+        filter(self, false);
+        let r = ask(self);
+        filter(self, true);
+        drop(awake);
+        r
     }
 
     /// The owner turns Wi-Fi off (D131), as Android does: off the network, the supplicant ended, the chip stopped
@@ -361,6 +442,7 @@ impl Service {
         std::fs::write(TURNED_OFF, b"").map_err(|e| format!("{TURNED_OFF}: {e}"))?;
         self.answer_all(|_| true, &Err("Wi-Fi was turned off".into()));
         self.drop_address();
+        self.worked();
         self.bssid.clear();
         let mut first: Result<(), String> = Ok(());
         let mut keep = |r: Result<(), String>| {
@@ -397,6 +479,7 @@ impl Service {
             Err(e) => return Err(format!("{TURNED_OFF}: {e}")),
         }
         if self.radio.is_none() {
+            self.worked();
             self.start();
         }
         if self.radio.is_some() { Ok(()) } else { Err("the Wi-Fi chip did not start".into()) }
@@ -446,7 +529,8 @@ impl Service {
         let r = (|| {
             wpa::network(name, password)?; // checked before anything changes
             let radio = self.radio.as_ref().ok_or("Wi-Fi is off")?;
-            if let Some(id) = self.saved.put(name, password).and_then(|old| old.id) {
+            let mut old = self.saved.put(name, password);
+            if let Some(id) = old.as_mut().and_then(|o| o.id.take()) {
                 radio.ok(&format!("REMOVE_NETWORK {id}"))?;
             }
             let id = radio.add(name, password)?;
@@ -455,16 +539,17 @@ impl Service {
             }
             self.saved.store()?;
             // Only this one until it is joined (or fails); the others are enabled again then.
-            radio.ok(&format!("SELECT_NETWORK {id}"))
+            radio.ok(&format!("SELECT_NETWORK {id}"))?;
+            Ok(old)
         })();
         match r {
-            Ok(()) => {
+            Ok(old) => {
                 self.set(|s| {
                     s.state = State::Joining;
                     s.network = name.to_vec();
                 });
                 let until = Instant::now() + JOIN_TIME;
-                self.pending.push(Pending { stream, wait: Wait::Join(name.to_vec()), until });
+                self.pending.push(Pending { stream, wait: Wait::Join(name.to_vec(), old), until });
             }
             Err(e) => answer(stream, Err(e)),
         }
@@ -539,20 +624,19 @@ impl Service {
         let name = value(&st, "ssid").map(wpa::unescape).unwrap_or_default();
         let bssid = value(&st, "bssid").unwrap_or_default().to_string();
         let dbm = value(&r.values("SIGNAL_POLL"), "RSSI").and_then(|v| v.parse().ok());
-        let (iface, index, mac) = (r.iface.clone(), r.index, r.mac);
-        if self.pending.iter().any(|p| matches!(&p.wait, Wait::Join(n) if *n == name)) {
+        if self.pending.iter().any(|p| p.wait.joins(&name)) {
             // SELECT_NETWORK disabled the others: they may be joined again later. (On a link that is up the
             // supplicant answers this with another CONNECTED: only after a join.)
             let _ = r.ok("ENABLE_NETWORK all");
         }
         self.bssid = bssid;
+        self.worked();
         self.set(|s| {
             s.state = State::Joining;
             s.network = name.clone();
             s.dbm = dbm;
         });
-        let got = dhcp::lease(&iface, mac).and_then(|l| self.take(index, l));
-        let result = match got {
+        let result = match self.address() {
             Ok(a) => {
                 println!("wifid: on {} ({a})", String::from_utf8_lossy(&name));
                 Ok(format!("{a}\n"))
@@ -562,7 +646,19 @@ impl Service {
                 Err(format!("joined, but no address: {e}"))
             }
         };
-        self.answer_all(|w| matches!(w, Wait::Join(n) if *n == name), &result);
+        self.answer_all(|w| w.joins(&name), &result);
+    }
+
+    /// Asks the network we are on for an address; without one it is asked again later (a router still starting).
+    fn address(&mut self) -> Result<String, String> {
+        let r = self.radio.as_ref().ok_or("Wi-Fi is off")?;
+        let (iface, index, mac) = (r.iface.clone(), r.index, r.mac);
+        let got = self.exchange(|s| dhcp::lease(&iface, mac).and_then(|l| s.take(index, l)));
+        match &got {
+            Ok(_) => self.worked(),
+            Err(_) => self.try_again(),
+        }
+        got
     }
 
     /// Puts a lease on the interface (address, route, DNS servers); `address/prefix`.
@@ -598,8 +694,9 @@ impl Service {
 
     fn disconnected(&mut self) {
         self.drop_address();
+        self.worked();
         self.bssid.clear();
-        let joining = self.pending.iter().any(|p| matches!(p.wait, Wait::Join(_)));
+        let joining = self.pending.iter().any(|p| matches!(p.wait, Wait::Join(..)));
         self.set(|s| {
             s.state = if joining { State::Joining } else { State::Searching };
             if !joining {
@@ -611,21 +708,32 @@ impl Service {
     }
 
     /// `CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="…" auth_failures=1 duration=10 reason=WRONG_KEY`: a network being
-    /// joined now is forgotten (a typo); a saved one is kept (the supplicant tries again later).
+    /// joined now is forgotten (a typo), or what was saved for it before comes back: a weak signal can end the
+    /// handshake the same way, and a typo is no reason to lose a password that worked. A saved one that is not
+    /// being joined is kept (the supplicant tries again later).
     fn wrong_key(&mut self, t: &str) {
         let id = t.split(' ').find_map(|w| w.strip_prefix("id=")).and_then(|v| v.parse::<u32>().ok());
         let Some(name) = id.and_then(|id| self.saved.by_id(id)).map(|e| e.name.clone()) else { return };
-        if !self.pending.iter().any(|p| matches!(&p.wait, Wait::Join(n) if *n == name)) {
+        let Some(joining) = self.pending.iter_mut().find(|p| p.wait.joins(&name)) else {
             println!("wifid: {}: the password was refused", String::from_utf8_lossy(&name));
             return;
-        }
+        };
+        let before = if let Wait::Join(_, old) = &mut joining.wait { old.take() } else { None };
         if let Err(e) = self.forget(&name) {
             println!("wifid: {e}");
+        }
+        if let Some(mut old) = before {
+            let id = self.radio.as_ref().map(|r| r.add(&old.name, old.password.as_deref()));
+            old.id = id.and_then(|r| r.map_err(|e| println!("wifid: the saved network: {e}")).ok());
+            self.saved.list.push(old);
+            if let Err(e) = self.saved.store() {
+                println!("wifid: {e}");
+            }
         }
         if let Some(r) = &self.radio {
             let _ = r.ok("ENABLE_NETWORK all");
         }
-        self.answer_all(|w| matches!(w, Wait::Join(n) if *n == name), &Err("wrong password".into()));
+        self.answer_all(|w| w.joins(&name), &Err("wrong password".into()));
         self.set(|s| {
             s.state = State::Searching;
             s.network.clear();
@@ -641,9 +749,16 @@ impl Service {
         for p in done {
             let why = match p.wait {
                 Wait::Scan => "the scan did not finish",
-                Wait::Join(_) => {
+                Wait::Join(..) => {
                     if let Some(r) = &self.radio {
                         let _ = r.ok("ENABLE_NETWORK all");
+                    }
+                    // On no network: looking for the saved ones again.
+                    if self.bssid.is_empty() && self.status.state == State::Joining {
+                        self.set(|s| {
+                            s.state = State::Searching;
+                            s.network.clear();
+                        });
                     }
                     "the network was not found or did not answer"
                 }
@@ -654,6 +769,17 @@ impl Service {
         if self.held.as_ref().and_then(|h| h.renew_at).is_some_and(|t| t <= now) {
             self.renew(now);
         }
+        if self.again.is_some_and(|t| t <= now) {
+            self.again = None;
+            if self.radio.is_none() {
+                self.start();
+            } else if self.held.is_none()
+                && !self.bssid.is_empty()
+                && let Err(e) = self.address()
+            {
+                self.note(format!("no address: {e}"));
+            }
+        }
     }
 
     /// RFC 2131 renewal: an answer extends the lease; a refusal or the end of the lease takes the address away and
@@ -661,7 +787,7 @@ impl Service {
     fn renew(&mut self, now: Duration) {
         let (Some(h), Some(r)) = (&self.held, &self.radio) else { return };
         let (iface, index, mac, address, expires) = (r.iface.clone(), r.index, r.mac, h.lease.address, h.expires());
-        let fresh = match dhcp::renew(&iface, mac, address) {
+        let fresh = match self.exchange(|_| dhcp::renew(&iface, mac, address)) {
             Ok(Some(l)) => return self.renewed(index, l),
             Ok(None) => true,
             Err(_) if expires.is_some_and(|e| e <= now) => true,
@@ -680,7 +806,7 @@ impl Service {
                 s.state = State::Joining;
                 s.address = None;
             });
-            if let Err(e) = dhcp::lease(&iface, mac).and_then(|l| self.take(index, l)) {
+            if let Err(e) = self.address() {
                 self.note(format!("no address: {e}"));
             }
         }
@@ -767,6 +893,13 @@ mod tests {
         assert!(!still_on(false, ap, ap), "no lease yet: ask DHCP");
         assert!(!still_on(true, ap, "02:00:00:00:00:02"), "another access point: ask DHCP");
         assert!(!still_on(true, "", ""), "no access point named");
+    }
+
+    #[test]
+    fn tries_grow_apart_and_stay_bounded() {
+        assert_eq!([0, 1, 2].map(|n| retry_wait(n).as_secs()), [5, 10, 20]);
+        assert!((0..100).all(|n| retry_wait(n) <= retry_wait(n + 1)));
+        assert_eq!(retry_wait(u32::MAX), RETRY_TO);
     }
 
     #[test]

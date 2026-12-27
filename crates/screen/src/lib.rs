@@ -113,6 +113,27 @@ struct DmaTarget {
     fence: gles::GLsync,
 }
 
+impl DmaTarget {
+    /// Shows what the GPU drew here, once it is done; nothing when that was shown before.
+    fn show(&mut self, gl: &gles::Gl, disp: &mut dyn Display, mode: &Mode) -> Result<(), String> {
+        if self.fence.is_null() {
+            return Ok(());
+        }
+        // SAFETY: a sync object of the current context, made by `present`, used and deleted once.
+        unsafe {
+            (gl.glClientWaitSync)(self.fence, c::SYNC_FLUSH_COMMANDS_BIT, u64::MAX);
+            (gl.glDeleteSync)(self.fence);
+        }
+        self.fence = std::ptr::null_mut();
+        self.buf.begin_read().map_err(|e| format!("dma-buf sync: {e}"))?;
+        copy_rows(self.map.as_mut_slice(), self.pitch, disp.back(), mode);
+        self.buf.end_read().map_err(|e| format!("dma-buf sync: {e}"))?;
+        disp.present().map_err(|e| format!("present: {e}"))
+    }
+}
+
+pub use composer::on_refresh;
+
 enum Path {
     Composer(Box<Hal>),
     /// Two targets: the GPU renders frame N into one while the CPU copies frame N-1 out of the other.
@@ -196,7 +217,6 @@ impl Screen {
         let comp = std::sync::Arc::new(composer::Composer::open()?);
         let m = comp.mode()?;
         comp.set_power(true)?;
-        comp.set_vsync(true)?;
         let presenter =
             composer::Presenter::new(comp.clone(), m.width, m.height, u64::try_from(m.vsync_ns).unwrap_or(0))?;
         let (mut bufs, mut targets) = (vec![], vec![]);
@@ -324,28 +344,12 @@ impl Screen {
                 h.shown = Some(i);
             }
             Path::DmaBuf { disp, targets, n } => {
-                let mode = self.mode;
                 // SAFETY: GL sync objects of this context.
-                let have = unsafe {
+                unsafe {
                     targets[*n % 2].fence = (gl.glFenceSync)(c::SYNC_GPU_COMMANDS_COMPLETE, 0);
                     (gl.glFlush)();
-                    let prev = &mut targets[(*n + 1) % 2];
-                    if prev.fence.is_null() {
-                        false
-                    } else {
-                        (gl.glClientWaitSync)(prev.fence, c::SYNC_FLUSH_COMMANDS_BIT, u64::MAX);
-                        (gl.glDeleteSync)(prev.fence);
-                        prev.fence = std::ptr::null_mut();
-                        true
-                    }
-                };
-                if have {
-                    let d = &mut targets[(*n + 1) % 2];
-                    d.buf.begin_read().map_err(|e| format!("dma-buf sync: {e}"))?;
-                    copy_rows(d.map.as_mut_slice(), d.pitch, disp.back(), &mode);
-                    d.buf.end_read().map_err(|e| format!("dma-buf sync: {e}"))?;
-                    disp.present().map_err(|e| format!("present: {e}"))?;
                 }
+                targets[(*n + 1) % 2].show(gl, &mut **disp, &self.mode)?;
                 *n += 1;
             }
             Path::Readback { disp, cpu, .. } => {
@@ -360,21 +364,19 @@ impl Screen {
         Ok(())
     }
 
+    /// No frame follows for now: the last one, if it is still on its way (the dma-buf path shows each with the next),
+    /// is shown. A change of a single frame, a switch or the minute, would else wait for the next change.
+    pub fn settle(&mut self, ctx: &Context) -> Result<(), String> {
+        let Path::DmaBuf { disp, targets, n } = &mut self.path else { return Ok(()) };
+        targets[(*n + 1) % 2].show(&ctx.gl, &mut **disp, &self.mode)
+    }
+
     /// The last frame shown, as RGBA rows `width * 4` bytes long (channels as drawn: swap if [`Screen::bgr`]).
     /// Turns the panel on or off (D70): the composer's power mode, or the display's blanking. Frames are not
     /// presented while it is off; after turning it on the caller presents a new one.
     pub fn set_power(&mut self, on: bool) -> Result<(), String> {
         match &mut self.path {
-            Path::Composer(h) => {
-                if !on {
-                    h.comp.set_vsync(false)?;
-                }
-                h.comp.set_power(on)?;
-                if on {
-                    h.comp.set_vsync(true)?;
-                }
-                Ok(())
-            }
+            Path::Composer(h) => h.comp.set_power(on),
             Path::DmaBuf { disp, .. } | Path::Readback { disp, .. } => disp.set_power(on).map_err(|e| e.to_string()),
         }
     }
@@ -383,6 +385,8 @@ impl Screen {
         let (w, h) = (self.mode.width as usize, self.mode.height as usize);
         let (src, pitch) = match &mut self.path {
             Path::Composer(hal) => {
+                // Not before the GPU is done with it.
+                hal.presenter.wait_shown();
                 let b = &hal.bufs[hal.shown.unwrap_or(0)];
                 (hal.buffers.read(b)?, b.stride as usize * 4)
             }
@@ -400,12 +404,6 @@ impl Screen {
     pub fn to_next_vsync(&self) -> Option<u64> {
         let Path::Composer(h) = &self.path else { return None };
         h.presenter.to_next_vsync()
-    }
-
-    /// How long after the composer's vsync time frames reach the glass (ns), where it was measured.
-    pub fn phase_ns(&self) -> Option<u64> {
-        let Path::Composer(h) = &self.path else { return None };
-        h.presenter.phase_ns()
     }
 
     /// The display's refresh period (ns), where the screen can tell.
@@ -433,12 +431,12 @@ impl Screen {
         }
     }
 
-    /// Composer counters: (presents, without validate, composed by the composer, vsyncs); None on other paths.
-    pub fn composer_counts(&self) -> Option<(u64, u64, u64, u64)> {
+    /// Composer counters: (presents, without validate, composed by the composer); None on other paths.
+    pub fn composer_counts(&self) -> Option<(u64, u64, u64)> {
         match &self.path {
             Path::Composer(h) => {
                 let p = &h.presenter;
-                Some((p.presents, p.skipped_validate, p.client_frames, composer::vsync().0))
+                Some((p.presents, p.skipped_validate, p.client_frames))
             }
             _ => None,
         }
@@ -448,7 +446,6 @@ impl Screen {
 impl Drop for Screen {
     fn drop(&mut self) {
         if let Path::Composer(h) = &self.path {
-            let _ = h.comp.set_vsync(false);
             h.release.iter().for_each(|&f| lsys::close_fd(f));
         }
     }

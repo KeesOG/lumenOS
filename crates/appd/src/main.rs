@@ -90,7 +90,7 @@ fn key_pin(k: &imgsig::Public) -> [u8; 32] {
 impl Daemon {
     fn dm_name(&mut self, uid: u32) -> String {
         self.serial += 1;
-        format!("app-{uid}-{:x}", self.serial)
+        format!("{}{uid}-{:x}", image::MAP, self.serial)
     }
 
     /// Opens an installed app's file, checks its signature and its pin again, and mounts it at `dir`.
@@ -445,6 +445,7 @@ fn daemon() -> Result<(), String> {
         // Without its list appd installs nothing (it could hand out a uid another app holds) but still runs.
         Err(e) => log(&format!("{e}: no apps this boot")),
     }
+    image::clear_old();
     for e in d.list.clone() {
         match d.mount_installed(&e) {
             Ok(()) => log(&format!("{}: mounted (uid {})", e.id, e.uid)),
@@ -466,7 +467,7 @@ fn daemon() -> Result<(), String> {
         log(&format!("app list: {e}"));
     }
     std::fs::DirBuilder::new().recursive(true).mode(0o755).create("/dev/lumen").map_err(|e| e.to_string())?;
-    // Anyone may connect; `appd::may` answers each request by the uid the kernel gives (root, the shell, D83).
+    // Anyone may knock, root and the shell are let in; `appd::may` answers each request by the uid the kernel gives (root, the shell, D83).
     let listener = Listener::bind(SOCKET, 0o666).map_err(|e| format!("{SOCKET}: {e}"))?;
     let children = lsys::event::Children::new().map_err(|e| e.to_string())?;
     let mut poller = lsys::event::Poller::new().map_err(|e| e.to_string())?;
@@ -481,7 +482,10 @@ fn daemon() -> Result<(), String> {
         for r in ready.clone() {
             match r.token {
                 0 => {
+                    // Only who may ask anything at all ([`appd::may`]): another process is not even read, so it can
+                    // neither fill the table nor hold the loop by leaving its answers unread.
                     if let Ok(c) = listener.accept()
+                        && c.peer().is_ok_and(|p| p.uid == 0 || p.uid == lsys::ids::SHELL)
                         && poller.add(&c, next).is_ok()
                     {
                         clients.insert(next, c);

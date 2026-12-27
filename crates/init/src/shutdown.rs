@@ -69,6 +69,8 @@ pub fn notice(r: &Request) -> (&'static str, &'static str) {
 pub struct Mount {
     pub point: String,
     pub dev: (u32, u32),
+    /// An overlay whose writable half is a folder in /data (D114): it keeps /data's filesystem in use.
+    pub over_data: bool,
 }
 
 /// The mounts in mount order. Lines that do not fit are skipped.
@@ -78,7 +80,11 @@ pub fn parse_mountinfo(text: &str) -> Vec<Mount> {
             let f: Vec<&str> = l.split(' ').collect();
             let (ma, mi) = f.get(2)?.split_once(':')?;
             let point = unescape(f.get(4)?);
-            Some(Mount { point, dev: (ma.parse().ok()?, mi.parse().ok()?) })
+            // After the " - ": filesystem, source, its options.
+            let mut own = f.iter().skip_while(|w| **w != "-").skip(1);
+            let over_data = own.next() == Some(&"overlay")
+                && own.nth(1).is_some_and(|o| o.split(',').any(|o| o.starts_with("upperdir=/data/")));
+            Some(Mount { point, dev: (ma.parse().ok()?, mi.parse().ok()?), over_data })
         })
         .collect()
 }
@@ -140,6 +146,7 @@ pub fn plan(mounts: &[Mount], sys: &Path) -> Option<(Vec<String>, Vec<String>)> 
         .filter(|m| {
             m.point == "/data"
                 || m.point.starts_with("/data/")
+                || m.over_data
                 || block_name(sys, m.dev).is_some_and(|b| on_data(sys, &b, &data))
         })
         .map(|m| m.point.clone())
@@ -278,7 +285,7 @@ bad line
     fn mountinfo_parses_and_skips_broken_lines() {
         let m = parse_mountinfo(INFO);
         assert_eq!(m.len(), 5);
-        assert_eq!(m[1], Mount { point: "/data".into(), dev: (253, 5) });
+        assert_eq!(m[1], Mount { point: "/data".into(), dev: (253, 5), over_data: false });
         assert_eq!(m[4].point, "/data/media x");
         assert!(parse_mountinfo("").is_empty());
     }
@@ -313,6 +320,10 @@ bad line
         assert!(!on_data(&s, "nonexistent", "dm-5"));
         let (points, mut dms) = plan(&parse_mountinfo(INFO), &s).unwrap();
         assert_eq!(points, ["/data/media x", "/apps/org.lumen.hello", "/data"], "deepest first");
+        let copy = "40 22 0:44 / /mnt/vendor/nvdata rw - overlay overlay rw,lowerdir=/x,upperdir=/data/lumen/v/up,workdir=/w\n\
+                    41 22 0:45 / /mnt/y rw - overlay overlay rw,lowerdir=/data/z,upperdir=/tmp/up\n";
+        let (points, _) = plan(&parse_mountinfo(&format!("{INFO}{copy}")), &s).unwrap();
+        assert!(points.contains(&"/mnt/vendor/nvdata".into()) && !points.contains(&"/mnt/y".into()), "{points:?}");
         dms.sort();
         assert_eq!(dms, ["dm-5", "dm-9"]);
         assert!(plan(&parse_mountinfo("20 1 0:2 / / rw - rootfs rootfs rw\n"), &s).is_none(), "no /data");

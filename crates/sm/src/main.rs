@@ -81,11 +81,15 @@ impl Manager {
 
     /// A strong reference to `handle`, its death watched once.
     fn hold(self: &Arc<Self>, handle: u32) -> Held {
+        let held = Held { handle, _strong: Some(Arc::new(self.binder.remote(handle))) };
         if self.watched.lock().unwrap_or_else(|p| p.into_inner()).insert(handle) {
             let me = Arc::downgrade(self);
+            // Held until the death: without a reference the kernel gives the number to another object, which
+            // would then count as watched and never be.
+            let gone = held.clone();
             self.binder.on_death(handle, move || {
                 if let Some(m) = me.upgrade() {
-                    let names = m.registry().forget(&probe(handle));
+                    let names = m.registry().forget(&gone);
                     m.watched.lock().unwrap_or_else(|p| p.into_inner()).remove(&handle);
                     if !names.is_empty() {
                         log(&format!("died: {}", names.join(", ")));
@@ -93,7 +97,7 @@ impl Manager {
                 }
             });
         }
-        Held { handle, _strong: Some(Arc::new(self.binder.remote(handle))) }
+        held
     }
 
     /// `IServiceCallback::onRegistration` (one-way; made with no lock held).

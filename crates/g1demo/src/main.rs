@@ -516,8 +516,8 @@ fn run(a: Args) -> Result<(), String> {
         last = t2;
     }
     let secs = ms(last - start) / 1000.0;
-    if let Some((p, direct, client, vs)) = screen.composer_counts() {
-        println!("composer {p} presents, {direct} without validate, {client} composed by the composer, vsyncs {vs}");
+    if let Some((p, direct, client)) = screen.composer_counts() {
+        println!("composer {p} presents, {direct} without validate, {client} composed by the composer");
     }
     println!("{}", draw.line("draw"));
     println!("{}", present.line("present"));

@@ -27,8 +27,9 @@ const BT: usize = 20;
 const INFO: usize = 4 + PROP_VALUE_MAX;
 const LONG_FLAG: u32 = 1 << 16;
 const LONG_ERROR: &[u8] = b"Must use __system_property_read_callback() to read\0";
-/// bionic's area size (128 KiB).
-pub const AREA_SIZE: usize = 128 * 1024;
+/// The size of the one area. Android has an area of 128 KiB for each kind of property; here all share one, and
+/// what a phone of 2023 ships in its property files alone takes 115 KiB. bionic maps the file as large as it is.
+pub const AREA_SIZE: usize = 512 * 1024;
 
 pub struct Area {
     data: Vec<u8>,
@@ -211,6 +212,11 @@ impl Area {
         add_in(&mut self.data, &mut self.used, name, value).is_some()
     }
 
+    /// How much of [`Area::bytes`] is not zero: the rest can stay a hole in the file.
+    pub fn filled(&self) -> usize {
+        self.used.saturating_add(HEADER)
+    }
+
     /// The file: header + data (bionic maps the whole file; the size is free).
     pub fn bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(AREA_SIZE);
@@ -315,7 +321,8 @@ impl Live {
     /// Writers in this process take turns (the lock on the private copy): the trie has one writer.
     pub fn set(&mut self, name: &str, value: &str) -> std::io::Result<()> {
         use std::sync::atomic::Ordering::{Relaxed, Release};
-        if value.len() >= PROP_VALUE_MAX || value.contains('\0') {
+        // Only one that never changes may be long (as on Android): it is added once, in a record of its own size.
+        if (value.len() >= PROP_VALUE_MAX && !name.starts_with("ro.")) || value.contains('\0') {
             return Err(std::io::Error::other(format!("{name}: value too long")));
         }
         let mut all = TRUTHS.lock().unwrap_or_else(|p| p.into_inner());

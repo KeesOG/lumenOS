@@ -28,6 +28,11 @@ impl Budget {
         }
     }
 
+    /// Spends all that is left.
+    pub fn end(&mut self) {
+        self.left = 0;
+    }
+
     pub fn spent(&self) -> bool {
         self.left == 0
     }

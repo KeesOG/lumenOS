@@ -283,7 +283,15 @@ pub fn send_raw(c: &Conn, packet: &[u8], fds: &[RawFd], wait: bool) -> io::Resul
 /// Receives one packet and the descriptors that came with it (each owned, closed if unused). `Ok(None)`: nothing
 /// waiting (non-blocking); `UnexpectedEof`: the peer closed; `InvalidData`: a packet or its descriptors were cut.
 pub fn recv_raw(c: &Conn, wait: bool) -> io::Result<Option<(Vec<u8>, Fds)>> {
-    let mut buf = vec![0u8; MAX_FRAME + 4 + 1];
+    // One buffer a thread, kept: a page comes as some hundred packets of tens of bytes, and clearing 64 KiB for
+    // each cost more than reading them. Only the bytes of this packet are ever taken from it.
+    thread_local! {
+        static BUF: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0; MAX_FRAME + 4 + 1]);
+    }
+    BUF.with_borrow_mut(|buf| recv_into(c, wait, buf))
+}
+
+fn recv_into(c: &Conn, wait: bool, buf: &mut [u8]) -> io::Result<Option<(Vec<u8>, Fds)>> {
     let mut iov = IoVec { base: buf.as_mut_ptr(), len: buf.len() };
     let mut control = [0u64; CMSG_SPACE / 8];
     let cbytes = bytemut(&mut control);
@@ -313,8 +321,8 @@ pub fn recv_raw(c: &Conn, wait: bool) -> io::Result<Option<(Vec<u8>, Fds)>> {
     if hdr.flags & (MSG_TRUNC | MSG_CTRUNC) != 0 {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    buf.truncate(n as usize);
-    Ok(Some((buf, fds)))
+    let packet = buf.get(..n as usize).ok_or(io::ErrorKind::InvalidData)?;
+    Ok(Some((packet.to_vec(), fds)))
 }
 
 impl AsRawFd for Conn {

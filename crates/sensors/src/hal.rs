@@ -194,7 +194,7 @@ impl Module {
         } else {
             d.set_delay.ok_or("no setDelay")?;
         }
-        let period = 1_000_000_000 / i64::from(rate.max(1));
+        let period = period_of(rate);
         let mut m = Module { dev, handle, what, period, events: [NO_EVENT; EVENTS] };
         m.activate(true)?;
         Ok(m)
@@ -224,26 +224,40 @@ impl Motion for Module {
     fn set_active(&mut self, on: bool) -> Result<(), String> {
         self.activate(on)
     }
+    fn set_rate(&mut self, rate: u32) -> Result<(), String> {
+        self.period = period_of(rate);
+        self.ask_rate()
+    }
+}
+
+/// Nanoseconds between readings.
+fn period_of(rate: u32) -> i64 {
+    1_000_000_000 / i64::from(rate.max(1))
 }
 
 impl Module {
+    /// Tells the module how often readings are wanted (also while it is on, as Android's does).
+    fn ask_rate(&mut self) -> Result<(), String> {
+        // SAFETY: the open device (checked at open, as were the functions used here); its table does not change.
+        let d = unsafe { &*self.dev };
+        let set = match (d.common.version >= API_1_0, d.batch, d.set_delay) {
+            // SAFETY: the device's own function; no batching (timeout 0).
+            (true, Some(batch), _) => unsafe { batch(self.dev, self.handle, 0, self.period, 0) },
+            // SAFETY: the device's own function.
+            (false, _, Some(delay)) => unsafe { delay(self.dev, self.handle, self.period) },
+            _ => return Err(format!("{}: no way to set its rate", self.what)),
+        };
+        if set == 0 { Ok(()) } else { Err(format!("{}: its rate refused ({set})", self.what)) }
+    }
+
     /// Turns the sensor on (its rate asked first, each time, as Android's sensor service does: a module may forget
     /// it when turned off, and MediaTek's refuses to turn on without) or off.
     fn activate(&mut self, on: bool) -> Result<(), String> {
+        if on {
+            self.ask_rate()?;
+        }
         // SAFETY: the open device (checked at open, as were the functions used here); its table does not change.
         let d = unsafe { &*self.dev };
-        if on {
-            let set = match (d.common.version >= API_1_0, d.batch, d.set_delay) {
-                // SAFETY: the device's own function; no batching (timeout 0).
-                (true, Some(batch), _) => unsafe { batch(self.dev, self.handle, 0, self.period, 0) },
-                // SAFETY: the device's own function.
-                (false, _, Some(delay)) => unsafe { delay(self.dev, self.handle, self.period) },
-                _ => return Err(format!("{}: no way to set its rate", self.what)),
-            };
-            if set != 0 {
-                return Err(format!("{}: its rate refused ({set})", self.what));
-            }
-        }
         // SAFETY: the device's own function.
         let r = d.activate.map(|f| unsafe { f(self.dev, self.handle, c_int::from(on)) });
         match r {

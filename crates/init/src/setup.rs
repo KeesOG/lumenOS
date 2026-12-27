@@ -217,7 +217,7 @@ pub fn until_programs(splash: &mut Option<splash::Splash>) {
         // A dev image's open bridge is running already and takes the image while this node exists. Any other
         // image has no bridge now: one is started that takes nothing but the image.
         if !cfg!(feature = "dev")
-            && let Err(e) = Command::new(BRIDGE).args(["--usb", "--setup", &node]).spawn()
+            && let Err(e) = keep_bridge(node.clone())
         {
             return fail(&mut show, format!("{BRIDGE}: {e}"));
         }
@@ -267,6 +267,30 @@ pub fn until_programs(splash: &mut Option<splash::Splash>) {
     if had_screen {
         *splash = Some(splash::start(false));
     }
+}
+
+/// Starts the set-up bridge, and again whenever it ends while an image is still waited for: without it the screen
+/// would ask for a cable that nobody answers.
+fn keep_bridge(node: String) -> std::io::Result<()> {
+    let start = move || Command::new(BRIDGE).args(["--usb", "--setup", &node]).spawn();
+    let mut child = start()?;
+    std::thread::Builder::new().name("setup-bridge".into()).spawn(move || {
+        loop {
+            // (An error says init's loop collected it first: it has ended either way.)
+            let how = child.wait().map_or_else(|_| "ended".to_string(), |s| s.to_string());
+            // Not at once again: one that cannot run would else be started without end.
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if !std::path::Path::new(DONE).exists() {
+                return;
+            }
+            log(&format!("set-up: the bridge ended ({how}): started again"));
+            match start() {
+                Ok(c) => child = c,
+                Err(e) => return log(&format!("set-up: {BRIDGE}: {e}")),
+            }
+        }
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]

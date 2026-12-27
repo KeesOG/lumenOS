@@ -320,6 +320,8 @@ struct Fresh {
     spring: Spring,
     /// Frames since it was made or its paint last changed: it has been through the renderer once at 1.
     age: u32,
+    /// Its colour changed again before it was ever shown.
+    passed: bool,
     /// The renderer has not painted it yet ([`Ui::waiting`]).
     waiting: bool,
 }
@@ -401,6 +403,8 @@ pub struct Ui<A: App> {
     /// A finger is down and moving (a drag of any kind: a view's own, a list's scroll), from the drag's start
     /// to its end.
     following: bool,
+    /// How far the drag under way has gone (pixels since down).
+    pulled_to: Option<(f32, f32)>,
     /// Colour changes in flight, by the layer they belong to.
     ghosts: HashMap<(u64, Role), Ghost>,
     /// Colour changes being made ready, by the layer they will replace.
@@ -476,6 +480,7 @@ impl<A: App> Ui<A> {
             lifted: None,
             dragging: None,
             following: false,
+            pulled_to: None,
             ghosts: HashMap::default(),
             fresh: HashMap::default(),
             hold: None,
@@ -718,10 +723,11 @@ impl<A: App> Ui<A> {
                             self.lifted = Some(*path);
                         }
                     }
+                    self.pulled_to = (phase != Phase::End).then_some((dx, dy));
                     self.dragged(phase, dx, dy, vx, vy);
                 }
                 Gesture::Cancel => {
-                    self.following = false;
+                    (self.following, self.pulled_to) = (false, None);
                     self.dragging = None;
                     (self.hold, self.long) = (None, None);
                     self.release();
@@ -730,6 +736,19 @@ impl<A: App> Ui<A> {
                 }
             }
         }
+    }
+
+    /// The fingers are not heard any more (the screen went off): what they hold is let go where it is, and what they
+    /// pressed is not taken as tapped.
+    pub fn cancel_touch(&mut self) {
+        self.gestures = Recogniser::new(self.gestures.slop());
+        (self.tap, self.hold, self.long, self.else_drag) = (None, None, None, None);
+        if let Some((dx, dy)) = self.pulled_to {
+            self.dragged(Phase::End, dx, dy, 0.0, 0.0);
+        }
+        (self.drag, self.dragging, self.following, self.pulled_to) = (None, None, false, None);
+        self.release();
+        self.let_go();
     }
 
     /// The leading finger drags (totals since down, velocity; pixels): what it went down on moves.
@@ -896,6 +915,11 @@ impl<A: App> Ui<A> {
             } else {
                 waiting = true;
             }
+        }
+        // One that changes with every frame would never be ready: once passed over, it is shown before the rebuild
+        // gives it its next colour.
+        if self.fresh.values().any(|f| f.passed) {
+            self.swap_fresh(t);
         }
         let rebuilt = self.dirty;
         if self.dirty {
@@ -1443,7 +1467,7 @@ impl<A: App> Ui<A> {
                                 Some(f) => {
                                     if self.scene.get(f.id).is_some_and(|x| *x.paint() != paint) {
                                         self.scene.set_paint(f.id, paint);
-                                        f.age = 0;
+                                        (f.age, f.passed) = (0, true);
                                     }
                                     f.spring = it.spring;
                                 }
@@ -1452,7 +1476,7 @@ impl<A: App> Ui<A> {
                                     if let Some(layer) = self.scene.place(id) {
                                         (layer.group, layer.opacity) = (l.group, 0.0);
                                     }
-                                    let f = Fresh { id, spring: it.spring, age: 0, waiting: false };
+                                    let f = Fresh { id, spring: it.spring, age: 0, passed: false, waiting: false };
                                     self.fresh.insert(key, f);
                                 }
                             }
@@ -3195,6 +3219,43 @@ mod tests {
         u.touch(4060 * MS, &[]);
         u.send(9);
         assert_eq!(u.take_feel(), Some(Motion::SpatialSlow));
+    }
+
+    #[test]
+    fn a_colour_that_changes_with_every_frame_is_shown_on_the_way() {
+        let app = Swatch { font: inter(), fill: [0.0, 0.0, 0.0, 1.0], ink: [1.0; 4] };
+        let mut u = Ui::new(app, [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        for k in 1..=20u64 {
+            u.with(|a| a.fill = [k as f32 / 20.0, 0.0, 0.0, 1.0]);
+            u.frame(k * 16 * MS);
+        }
+        // The card in full view under any fading one: at most a few frames behind.
+        let reds = u.scene.layers().filter(|(_, l)| matches!(l.paint(), Paint::Card { .. }) && l.opacity == 1.0);
+        let most = reds.map(|(_, l)| color_of(l.paint()).unwrap()[0]).fold(0.0, f32::max);
+        assert!(most >= 0.85, "{most}");
+    }
+
+    #[test]
+    fn a_screen_that_goes_off_lets_go_of_what_the_finger_holds() {
+        let mut u = Ui::new(Lands(None), [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        u.touch(2000 * MS, &finger(40.0, 30.0));
+        assert!(u.frame(2016 * MS), "a held key keeps the frames coming");
+        u.cancel_touch();
+        assert!(u.tap.is_none() && u.hold.is_none() && u.press.is_none());
+        assert!((0..100).any(|k| !u.frame((2032 + k * 16) * MS)), "and they end");
+        // The next touch is one of its own.
+        u.touch(9000 * MS, &finger(40.0, 30.0));
+        assert!(u.tap.is_some());
+        // A list pulled along stays where it was let go of.
+        let mut u = parts();
+        u.touch(1000 * MS, &finger(150.0, 400.0));
+        u.touch(1016 * MS, &finger(150.0, 300.0));
+        assert!(u.following);
+        u.cancel_touch();
+        assert!(!u.following && u.drag.is_none() && u.pulled_to.is_none());
+        assert!((0..200).any(|k| !u.frame((1032 + k * 16) * MS)));
     }
 
     /// A key that repeats: tap = one; held = one after the wait, then one per repeat, and no tap at the lift.

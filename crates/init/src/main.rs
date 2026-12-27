@@ -139,6 +139,11 @@ fn main() {
         log(&r);
     }
 
+    // Where fscrypt's key goes on phones that encrypt by file: made before the first thread, so that they all, and
+    // every program started by any of them, have this one. (A kernel without keyrings has no such encryption.)
+    if let Err(e) = lsys::kcrypt::session_keyring() {
+        log(&format!("session keyring: {e}"));
+    }
     // Ended children reach the loop through a SIGCHLD handler; installed before the first child starts.
     let children = Children::new();
     if let Err(e) = &children {
@@ -209,6 +214,8 @@ fn main() {
         }
     };
     let mut services = services::Supervisor::new(&conf, SERVICES);
+    services.load_modules_aside();
+    services.screen_busy = matches!(early, Early::Splash(_));
     services.start_stage(services::Stage::Early, &poller);
     log(&format!("up in {:.1} ms", lsys::ms(lsys::now_ns() - t0)));
 
@@ -232,16 +239,17 @@ fn main() {
         let tell = post;
         match early {
             Early::Splash(splash) => {
-                let v = boot_storage_and_vendor(splash);
-                vendor::storage_ready();
+                let (v, splash) = boot_storage_and_vendor(splash);
                 tell(Work::Vendor(v));
+                // The light blooms on beside the vendor's boot; the shell waits for its end, nothing else does.
+                drop(splash);
+                tell(Work::ScreenFree);
             }
             Early::Charging(screen) => {
                 // The vendor's drivers come first: the charger, the fuel gauge and its driver half live there.
                 // The screen is the charging screen's: set-up, if it comes to that, has none.
                 let stored = storage_and_modules(&mut None);
-                vendor::storage_ready();
-                let v = if stored { vendor_and_services(None) } else { None };
+                let v = if stored { vendor_and_services() } else { None };
                 tell(Work::Charging(v));
                 screen.ready();
                 match screen.wait() {
@@ -311,6 +319,7 @@ fn main() {
             reap_forever();
         }
         for r in &ready {
+            let since = std::time::Instant::now();
             match r.token {
                 CHILDREN => {
                     for (pid, st) in children.reap() {
@@ -356,13 +365,20 @@ fn main() {
                     if let Some(w) = &waker {
                         w.clear();
                     }
-                    while let Ok(w) = done_rx.try_recv() {
+                    // One a turn: what came meanwhile (a service manager is ready, a process ended) is not kept
+                    // waiting behind the maker's modules, some of which take 0.4 s to load.
+                    if let Ok(w) = done_rx.try_recv() {
+                        if let Some(k) = &waker {
+                            k.wake();
+                        }
                         match w {
                             Work::Developer => services.start_stage(services::Stage::Developer, &poller),
                             Work::Vendor(Some(v)) => services.vendor_ready(v, &poller),
                             Work::Vendor(None) | Work::Charging(None) => {}
                             Work::Charging(Some(v)) => services.adopt_vendor(v, true, &poller),
                             Work::Full => services.full(&poller),
+                            Work::Module(r) => services.module_loaded(r, &poller),
+                            Work::ScreenFree => services.screen_free(&poller),
                             Work::Devices => services.devices_changed(&poller),
                             Work::StandIn(i, r, ms) => services.stand_in_done(i, r, ms, &poller),
                             Work::StandInListening(i) => services.stand_in_listening(i, &poller),
@@ -400,8 +416,29 @@ fn main() {
                 }
                 t => services.output(t, &poller),
             }
+            // While one piece of work holds the loop nothing is started, reaped or answered.
+            let held = since.elapsed();
+            if held > LOOP_HELD {
+                log(&format!("loop: held {} ms by {}", held.as_millis(), what_ran(r.token)));
+            }
         }
     }
+}
+
+/// Work on the loop longer than this is said in the log.
+const LOOP_HELD: Duration = Duration::from_millis(50);
+
+fn what_ran(token: u64) -> String {
+    let known = [
+        (CHILDREN, "ended processes"),
+        (POWER, "a power request"),
+        (STOP, "the shutdown"),
+        (WORKER, "work from another thread"),
+        (PROPS, "property requests"),
+        (LOGSINK, "log records"),
+        (AGAIN, "services due again"),
+    ];
+    known.iter().find(|k| k.0 == token).map_or_else(|| format!("a service's word ({token})"), |k| k.1.into())
 }
 
 /// The battery reader's state: 0 idle, 1 reading, 2 reading and the battery changed again meanwhile.
@@ -477,6 +514,10 @@ fn finish(s: &Stop) -> ! {
 
 /// What the worker hands the loop.
 enum Work {
+    /// A module the vendor's boot asked for is loaded (or was refused).
+    Module(Result<vendorboot::Done, String>),
+    /// Init's own light is off the screen: the shell may take it.
+    ScreenFree,
     /// The kernel reported a device event (the device thread made its node): what waits for a device looks.
     Devices,
     /// The owner turned developer mode on (D62): the bridge's developer stage starts.
@@ -532,15 +573,28 @@ fn reap_forever() -> ! {
 
 /// The worker's sequence: logical partitions, the vendor's setup, device permissions; then the vendor's services
 /// for the loop (None when a step failed: no service managers then, as before D39).
-fn boot_storage_and_vendor(splash: splash::Splash) -> Option<(vendorrc::Scripts, vendorrc::Names)> {
+fn boot_storage_and_vendor(splash: splash::Splash) -> (Option<Vendor>, Option<splash::Splash>) {
     let mut splash = Some(splash);
     if !storage_and_modules(&mut splash) {
-        return None;
+        return (None, splash);
     }
+    // The vendor's setup needs nothing of /data: it is done while the owner types the PIN.
+    let prepared = thread::Builder::new().name("vendor".into()).spawn(vendor_and_services);
     let splash = pin_and_data(splash);
-    // The light breathes on while the system starts (D75), until the vendor's display service takes the screen.
-    vendor_and_services(splash.or_else(|| Some(splash::start(false))))
+    // The light breathes on while the system starts (D75), until the shell takes the screen.
+    let splash = splash.or_else(|| Some(splash::start(false)));
+    let vendor = match prepared {
+        Ok(t) => t.join().unwrap_or(None),
+        Err(e) => {
+            log(&format!("vendor drivers: no thread ({e}): set up now"));
+            vendor_and_services()
+        }
+    };
+    (vendor, splash)
 }
+
+/// The vendor's scripts and the names they use.
+type Vendor = (vendorrc::Scripts, vendorrc::Names);
 
 /// Logical partitions and Lumen's own modules; false when storage failed (nothing of the vendor can start).
 fn storage_and_modules(splash: &mut Option<splash::Splash>) -> bool {
@@ -555,7 +609,11 @@ fn storage_and_modules(splash: &mut Option<splash::Splash>) -> bool {
         step("kernel modules: /dev nodes", devnodes::populate().map(|_| ()));
     }
     let t = lsys::now_ns();
-    match storage::mount_logical() {
+    let mounted = storage::mount_logical();
+    // From here a driver that asks for its firmware gets it, or a no: one of the modules below may ask while it
+    // loads, and the PIN's screen may need it.
+    vendor::storage_ready();
+    match mounted {
         Ok(lines) => {
             for l in lines {
                 log(&format!("storage: {l}"));
@@ -657,8 +715,8 @@ fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
     splash
 }
 
-/// The vendor's setup, device permissions and the vendor's services; the splash ends before the services.
-fn vendor_and_services(splash: Option<splash::Splash>) -> Option<(vendorrc::Scripts, vendorrc::Names)> {
+/// The vendor's setup, device permissions and the vendor's services.
+fn vendor_and_services() -> Option<Vendor> {
     match vendor::setup() {
         Ok(s) => log(&format!("vendor drivers: {s}")),
         Err(e) => {
@@ -666,7 +724,6 @@ fn vendor_and_services(splash: Option<splash::Splash>) -> Option<(vendorrc::Scri
             return None;
         }
     }
-    drop(splash);
     let t = lsys::now_ns();
     log(&format!("permissions: {} ({:.1} ms)", hal::permissions(), lsys::ms(lsys::now_ns() - t)));
     let t = lsys::now_ns();

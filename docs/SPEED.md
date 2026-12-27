@@ -169,3 +169,19 @@ the phone, of a 16.7 ms frame, once per change). A profile of that case (callgri
 16 %, layout 15 %, views 14 %, weights 7 %, lists 7 %, the rest comparing and memory. Only keeping whole subtrees from
 one build to the next would help, a redesign of the toolkit's core. Worth it when a page misses a frame by it; none
 in the measured runs did. Small and safe meanwhile: `rebuild` copies each layer's old paint only to compare it.
+
+## Part 6: the whole-system audit (2026-12-27, AUDIT.md "Audit 2026-12-27")
+Reference phone, no PIN, kernel clock; processor time in ms a second with the home on and its sky moving.
+
+| | before | after |
+|---|---|---|
+| shell started | 3.61 s | 2.18 s |
+| home drawn | 4.42 s | 2.90 s |
+| the maker's composer process | 86 | 61 |
+| sensors | 29 | 21 |
+| init | 11 | 7 |
+| shell | 125 | 135 (the sky's steps; not less, two runs) |
+| late frames, apps and switcher | 1 to 3 of 1140 | 2 of 1155 |
+
+What gave the start-up: a pattern's fixed ends compared before the state machine (B1), one piece of work a turn (B2),
+the maker's set-up beside the PIN screen instead of after it (B48).

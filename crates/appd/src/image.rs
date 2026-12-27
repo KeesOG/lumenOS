@@ -57,6 +57,23 @@ pub fn mount(file: &File, f: &Footer, name: &str, dir: &str) -> io::Result<Mount
     Ok(Mounted { dir: dir.to_string(), dm: name.to_string() })
 }
 
+/// How the names of appd's own verity maps begin.
+pub const MAP: &str = "app-";
+const MAPS: &str = "/dev/block/mapper";
+
+/// Lets go of the maps an appd that ended left behind (each holds its app's file, and memory in the kernel): now,
+/// or when the last app that still runs from one ends.
+pub fn clear_old() {
+    let Ok(dir) = std::fs::read_dir(MAPS) else { return };
+    let names = dir.flatten().filter_map(|e| e.file_name().into_string().ok());
+    let old: Vec<String> = names.filter(|n| n.starts_with(MAP)).collect();
+    let Ok(ctl) = dm::Control::open() else { return };
+    for n in &old {
+        let _ = ctl.remove_deferred(n);
+        let _ = std::fs::remove_file(format!("{MAPS}/{n}"));
+    }
+}
+
 /// Unmounts (now, for new users; running apps keep their view) and lets the map go when its last user does.
 pub fn unmount(m: &Mounted) {
     let _ = lsys::unmount(&m.dir);

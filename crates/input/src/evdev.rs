@@ -287,6 +287,10 @@ impl Input for Evdev {
         gone.dedup();
         for i in gone.into_iter().rev() {
             let d = self.devices.remove(i);
+            // Its fingers are gone with it: nobody else would say that they lifted.
+            if d.touch.is_some() {
+                out.push(Event::Touch { device: d.id, time_ns: lsys::monotonic_ns(), points: vec![] });
+            }
             let _ = self.poller.remove(&d.file);
             out.push(Event::Removed { device: d.id });
         }

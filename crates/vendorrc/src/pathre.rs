@@ -73,6 +73,10 @@ enum Inst {
 #[derive(Clone, Debug)]
 pub struct Re {
     prog: Vec<Inst>,
+    /// The text every match starts and ends with: compared first, it rules out nearly every pattern of a policy
+    /// (one path is held against some 1400) before the state machine runs.
+    starts: Vec<u8>,
+    ends: Vec<u8>,
 }
 
 /// Deepest group nesting accepted.
@@ -250,16 +254,10 @@ impl Parser<'_> {
 
 /// The one byte a set holds, if it holds one.
 fn single(s: &Bytes) -> Option<u8> {
-    let mut found = None;
-    for b in 0..=255u8 {
-        if s.has(b) {
-            if found.is_some() {
-                return None;
-            }
-            found = Some(b);
-        }
-    }
-    found
+    let mut words = s.0.iter().zip([0u8, 64, 128, 192]).filter(|(w, _)| **w != 0);
+    let (w, base) = words.next()?;
+    let one = w.is_power_of_two() && words.next().is_none();
+    one.then(|| base | w.trailing_zeros() as u8)
 }
 
 /// What `\e` stands for (not `\b`).
@@ -380,11 +378,22 @@ impl Re {
         let mut c = Compiler { prog: Vec::new() };
         c.emit(&ast)?;
         c.push(Inst::Match)?;
-        Some(Re { prog: c.prog })
+        // Only what stands outside every group, count and alternative is in each match.
+        let items: &[Ast] = if let Ast::Cat(items) = &ast { items } else { &[] };
+        let text = |a: &Ast| if let Ast::Set(s) = a { single(s) } else { None };
+        let starts = items.iter().map_while(text).collect();
+        let mut ends: Vec<u8> = items.iter().rev().map_while(text).collect();
+        ends.reverse();
+        Some(Re { prog: c.prog, starts, ends })
     }
 
     /// Whether the whole of `s` matches.
     pub fn matches(&self, s: &[u8]) -> bool {
+        s.starts_with(&self.starts) && s.ends_with(&self.ends) && self.runs(s)
+    }
+
+    /// The state machine alone: what [`Re::matches`] says, slower.
+    fn runs(&self, s: &[u8]) -> bool {
         let n = self.prog.len();
         let mut cur: Vec<usize> = Vec::with_capacity(n);
         let mut next: Vec<usize> = Vec::with_capacity(n);
@@ -506,6 +515,57 @@ mod tests {
         // Patterns that would make a backtracking matcher slow are linear here.
         let slow = Re::new("(a*)*b").unwrap();
         assert!(!slow.matches("a".repeat(10_000).as_bytes()));
+    }
+
+    #[test]
+    fn the_one_byte_of_a_set() {
+        assert!((0..=255u8).all(|b| single(&Bytes::one(b)) == Some(b)));
+        assert_eq!(single(&Bytes::default()), None);
+        for (a, b) in [(b'a', b'b'), (1, 200), (63, 64), (0, 255)] {
+            let mut s = Bytes::one(a);
+            s.add(b);
+            assert_eq!(single(&s), None);
+        }
+    }
+
+    #[test]
+    fn the_text_at_both_ends_changes_no_answer() {
+        let of = |p: &str| {
+            let r = Re::new(p).unwrap();
+            (String::from_utf8(r.starts).unwrap(), String::from_utf8(r.ends).unwrap())
+        };
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(of(r"/(vendor|system/vendor)/bin/a\.b"), two("/", "/bin/a.b"));
+        assert_eq!(of(r"/data/x(/.*)?"), two("/data/x", ""));
+        assert_eq!(of(r"/a|/bc"), two("", ""), "alternatives share no text");
+        assert_eq!(of(r"ab+c?"), two("a", ""), "a counted letter is not taken");
+        assert_eq!(of(r"aba"), two("aba", "aba"));
+        // Every pattern against every text made of these pieces: the same answer with and without the short cut.
+        let pieces = ["/", "a", "b", ".", "ab", "/a.b", "vendor", ""];
+        let patterns = [
+            r"/(vendor|a)/ab",
+            r"/a\.b",
+            r"a|b",
+            r"(a|ab)b?",
+            r"/.*b",
+            r"a{2}b",
+            r"^/a$",
+            r"[ab]a",
+            r"",
+            r"/a(/.*)?",
+            "aba",
+        ];
+        for p in patterns {
+            let r = Re::new(p).unwrap();
+            for x in pieces {
+                for y in pieces {
+                    for z in pieces {
+                        let t = [x, y, z, x].concat();
+                        assert_eq!(r.matches(t.as_bytes()), r.runs(t.as_bytes()), "{p} on {t}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -168,9 +168,10 @@ impl Cards {
         true
     }
 
-    /// Whether a card changes with every second.
-    pub fn counting(&self) -> bool {
-        self.list.iter().any(|c| c.counted(self.now).is_some_and(|w| w.1))
+    /// Seconds until a card's words change or it ends, when that is within the minute after `now`.
+    pub fn next_in(&self, now: u64) -> Option<u64> {
+        let at = |t: u64| self.list.iter().any(|c| c.until <= t || c.counted(t) != c.counted(self.now));
+        if self.list.is_empty() { None } else { (1..60).find(|s| at(now.saturating_add(*s))) }
     }
 }
 
@@ -313,7 +314,7 @@ mod tests {
                     appproto::Card { title: "x".into(), text: String::new(), until: u64::MAX, count, at: x, progress };
                 c.set("z", &m, x);
                 c.tick(u64::MAX - 1);
-                let _ = (c.counting(), c.saved());
+                let _ = (c.next_in(x), c.saved());
             }
         }
     }
@@ -325,15 +326,16 @@ mod tests {
         c.set("a", &down(1000 + 7265), 1000);
         assert!(c.tick(1000));
         let words = |c: &Cards| c.list[0].counted(c.now).unwrap().0;
-        assert_eq!((words(&c).as_str(), c.counting()), ("2 h 01", false));
+        assert_eq!((words(&c).as_str(), c.next_in(1000)), ("2 h 01", Some(6)));
         assert!(!c.tick(1004), "the same minute");
         assert!(c.tick(1006));
         assert_eq!(words(&c), "2 h 00");
-        assert!(c.tick(8200) && c.counting());
+        assert!(c.tick(8200) && c.next_in(8200) == Some(1));
         assert_eq!(words(&c), "1:05");
         assert!(c.tick(8265));
-        assert_eq!((words(&c).as_str(), c.counting()), ("Now", false));
+        assert_eq!((words(&c).as_str(), c.next_in(8265)), ("Now", None));
         assert!(!c.tick(8300));
+        assert_eq!(c.next_in(8300), Some(25), "its end");
         assert!(c.tick(8325) && c.list.is_empty());
         assert!(!c.tick(8326));
     }

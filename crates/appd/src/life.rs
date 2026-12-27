@@ -81,6 +81,11 @@ mod tests {
     }
 
     #[test]
+    fn an_app_starts_with_the_score_of_one_that_runs() {
+        assert_eq!(crate::launch::APP_OOM_SCORE, RUNS.to_string().as_bytes());
+    }
+
+    #[test]
     fn the_longest_frozen_goes_first_and_a_running_app_last() {
         let mut a = apps(&[(10, None), (11, Some(7)), (12, Some(3)), (13, Some(9))]);
         let s: HashMap<i32, u32> = scores(&a).into_iter().collect();

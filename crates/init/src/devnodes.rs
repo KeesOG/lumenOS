@@ -61,7 +61,7 @@ fn add(get: &dyn Fn(&str) -> Option<String>, kind: u32) -> io::Result<(bool, boo
         && kind == lsys::S_IFBLK
         && !crate::try_mode()
         && get("DEVPATH").is_some_and(|p| hardware(&p))
-        && get("PARTNAME").is_some_and(|p| !keeps_writable(&p, &props::Boot::read()))
+        && get("PARTNAME").is_some_and(|p| !keeps_writable(&p, boot_parameters()))
     {
         lock(&path);
     }
@@ -93,10 +93,15 @@ fn sysfs_devpath(link: &str) -> Option<String> {
     (rest.starts_with("devices/") && !rest.split('/').any(|c| c == "..")).then(|| format!("/{rest}"))
 }
 
-/// The bootloader's storage controllers, read once.
+/// What the bootloader said, read once (a phone has a hundred partitions, and each asks).
+fn boot_parameters() -> &'static props::Boot {
+    static BOOT: std::sync::OnceLock<props::Boot> = std::sync::OnceLock::new();
+    BOOT.get_or_init(props::Boot::read)
+}
+
+/// The bootloader's storage controllers.
 fn boot_devices() -> &'static [String] {
-    static DEVICES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    DEVICES.get_or_init(|| props::Boot::read().boot_devices)
+    &boot_parameters().boot_devices
 }
 
 /// Whether the device at sysfs `path` (`/devices/platform/soc/1d84000.ufshc/host0/…/sda/sda7`) sits on one of
@@ -362,7 +367,13 @@ impl Hotplug {
                     Err(e) => log(&format!("uevent: {e}")),
                 }
             }
-            Err(e) if e.raw_os_error() == Some(105) => log("uevent: buffer overrun, events lost"), // ENOBUFS
+            Err(e) if e.raw_os_error() == Some(105) => {
+                // ENOBUFS: some were lost. What they said is in sysfs.
+                match populate() {
+                    Ok((n, _)) => log(&format!("uevent: buffer overrun, events lost; {n} nodes set from sysfs")),
+                    Err(e) => log(&format!("uevent: buffer overrun, events lost; from sysfs: {e}")),
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => {
                 log(&format!("uevent socket: {e}"));

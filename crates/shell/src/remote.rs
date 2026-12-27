@@ -209,6 +209,13 @@ pub struct Shown {
     tile: usize,
 }
 
+impl Shown {
+    /// The app's tile has another place now.
+    pub fn moved(&mut self, tile: usize) {
+        self.tile = tile;
+    }
+}
+
 /// Units, kept to what a screen can hold (NaN and infinities are 0).
 fn units(v: f32, max: f32) -> f32 {
     if v.is_finite() { v.clamp(0.0, max) } else { 0.0 }
@@ -385,6 +392,11 @@ impl Tree {
     /// An empty tree for a screen of `unit` pixels per unit.
     pub fn new(unit: f32, tile: usize) -> Tree {
         Tree { unit, tile, ..Tree::default() }
+    }
+
+    /// The app's tile has another place now.
+    pub fn moved(&mut self, tile: usize) {
+        self.tile = tile;
     }
 
     pub fn shown(&self) -> Shown {

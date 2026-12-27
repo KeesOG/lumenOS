@@ -172,8 +172,8 @@ const APPD_CAPS: u64 = 1 | 1 << 1 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 18 
 
 /// Capabilities wifid keeps: its address, route and interface (NET_ADMIN), DHCP's port 68 (NET_BIND_SERVICE) on the
 /// Wi-Fi interface only (SO_BINDTODEVICE: NET_RAW); waking the phone when its address lease is due for renewal
-/// (WAKE_ALARM, bit 35: once per half lease, W2).
-const WIFID_CAPS: u64 = 1 << 10 | 1 << 12 | 1 << 13 | 1 << 35;
+/// (WAKE_ALARM, bit 35: once per half lease, W2) and staying awake for the seconds that takes (BLOCK_SUSPEND, bit 36).
+const WIFID_CAPS: u64 = 1 << 10 | 1 << 12 | 1 << 13 | 1 << 35 | 1 << 36;
 
 /// wifid: hwbinder (the HAL, the supplicant's start), the supplicant's datagram sockets, its own socket and poll loop,
 /// UDP for DHCP and DNS, routing netlink, its files. Measured with `systrace` on the phone (2026-12-17: start, the
@@ -210,6 +210,10 @@ const WIFID_CALLS: &[u32] = {
         RECVMSG,
         TIMERFD_CREATE,
         TIMERFD_SETTIME,
+        // The hold that keeps the phone awake during DHCP.
+        EVENTFD2,
+        EPOLL_CREATE1,
+        EPOLL_CTL,
     ]
 };
 
@@ -578,6 +582,8 @@ struct Svc {
     started: Instant,
     /// False once init ended it on purpose: its end is not a crash and does not start it again.
     wanted: bool,
+    /// Asked for while its last process was still ending.
+    asked: bool,
     /// Ends within the crash-loop window, with their statuses.
     ends: VecDeque<(Instant, i32)>,
     /// In a crash loop: not started before this time (D119).
@@ -594,6 +600,10 @@ struct Svc {
 }
 
 pub struct Supervisor {
+    /// Init's own light is still on the screen: the shell waits for its end.
+    pub screen_busy: bool,
+    /// The phone is shutting down: nothing starts any more.
+    stopping: bool,
     svcs: Vec<Svc>,
     vendor: Option<(vendorrc::Scripts, vendorrc::Names)>,
     /// Why services with limits cannot start this boot: a uid the partitions ship lies in [`UID_BLOCK`].
@@ -610,6 +620,8 @@ pub struct Supervisor {
     up: bool,
     /// The wait for a driver's helper is logged (once).
     helper_waited: bool,
+    /// The maker's one-time jobs said to hold the boot.
+    held_by: Vec<String>,
     /// Vendor daemons started beside the vendor's boot chain, as halves of kernel drivers (D113).
     beside: Vec<String>,
     /// Where each job that Lumen does in place of a maker's program is ([`crate::connsys::STAND_INS`], D116).
@@ -725,6 +737,7 @@ impl Supervisor {
                 pid: None,
                 started: Instant::now(),
                 wanted: false,
+                asked: false,
                 ends: VecDeque::new(),
                 due: None,
                 waits: 0,
@@ -735,6 +748,8 @@ impl Supervisor {
             });
         }
         Supervisor {
+            screen_busy: false,
+            stopping: false,
             svcs,
             vendor: None,
             clash: None,
@@ -744,6 +759,7 @@ impl Supervisor {
             ready: Vec::new(),
             up: false,
             helper_waited: false,
+            held_by: vec![],
             beside: Vec::new(),
             stand_ins: crate::connsys::STAND_INS.iter().map(|_| crate::standin::State::default()).collect(),
             rules: None,
@@ -764,7 +780,7 @@ impl Supervisor {
         });
         // A job Lumen does in place of a maker's program is a step of the boot like the program it stands in
         // for: its driver's clients wait until it is done or serves the kernel.
-        let one_shot = one_shot || self.stand_ins.iter().any(crate::standin::State::holds_boot);
+        let one_shot = one_shot || self.boot.loading() || self.stand_ins.iter().any(crate::standin::State::holds_boot);
         // A driver's helper that has not reported yet (D80: the driver is not ready for its clients).
         let helper = self.svcs.iter().find(|s| s.pid.is_some_and(|p| self.boot.helper_pending(&s.name, p)));
         if let Some(h) = helper.filter(|_| self.up && managers_ready && !one_shot && !self.helper_waited) {
@@ -775,10 +791,13 @@ impl Supervisor {
             return;
         }
         let settled = !one_shot && helper.is_none();
+        self.say_who_holds(settled);
         for i in 0..self.svcs.len() {
             let Some(s) = self.svcs.get(i) else { continue };
             // Not started yet; and not shutting down (that clears `restart`).
+            let shell = matches!(&s.origin, Origin::Own { limits: Some(l), .. } if l.uid == lsys::ids::SHELL);
             let due = match s.origin {
+                _ if shell && self.screen_busy => false,
                 Origin::Own { stage: Stage::Managers, .. } => true,
                 Origin::Own { stage: Stage::Settled, .. } => settled,
                 _ => false,
@@ -788,6 +807,41 @@ impl Supervisor {
                 self.start(i, poller);
             }
         }
+    }
+
+    /// The boot waits for a maker's job: named once each, so a phone whose Wi-Fi never comes says why.
+    fn say_who_holds(&mut self, settled: bool) {
+        if settled {
+            return;
+        }
+        let steps = self.svcs.iter().filter(|s| {
+            !matches!(s.origin, Origin::Own { .. }) && !s.restart && s.pid.is_some() && !self.beside.contains(&s.name)
+        });
+        let new: Vec<String> = steps.map(|s| s.name.clone()).filter(|n| !self.held_by.contains(n)).collect();
+        if !new.is_empty() {
+            log(&format!("Wi-Fi and the sensors wait for the maker's one-time jobs: {}", new.join(", ")));
+            self.held_by.extend(new);
+        }
+    }
+
+    /// The modules the vendor's running system asks for are loaded on a thread each: one takes up to 0.2 s, in
+    /// which nothing would be started, reaped or answered.
+    pub fn load_modules_aside(&mut self) {
+        self.boot.loader = Some(|step| {
+            let load = move || {
+                let r = crate::vendorboot::run(&step, &vendorrc::Names::default(), std::path::Path::new("/"));
+                crate::post(crate::Work::Module(r));
+            };
+            if let Err(e) = std::thread::Builder::new().name("module".into()).spawn(load) {
+                crate::post(crate::Work::Module(Err(format!("no thread to load a module: {e}"))));
+            }
+        });
+    }
+
+    /// The screen is the shell's from now on.
+    pub fn screen_free(&mut self, poller: &Poller) {
+        self.screen_busy = false;
+        self.settled(poller);
     }
 
     /// Starts Lumen's services of `stage`.
@@ -978,6 +1032,15 @@ impl Supervisor {
         self.settled(poller);
     }
 
+    /// A module of the vendor's chain is loaded, or was refused.
+    pub fn module_loaded(&mut self, r: Result<crate::vendorboot::Done, String>, poller: &Poller) {
+        if let Some((scripts, ids)) = &self.vendor {
+            let more = self.boot.loaded(scripts, ids, r);
+            self.start_own(more, poller);
+        }
+        self.settled(poller);
+    }
+
     /// Requests on the vendor's property socket (D76), answered by the vendor edge.
     pub fn property_requests(&mut self, requests: Vec<crate::propsvc::Request>, poller: &Poller) {
         let v = self.vendor.as_ref().map(|(v, n)| (v, n));
@@ -1033,16 +1096,19 @@ impl Supervisor {
         }
         let own_table = table.is_some_and(|t| t.written > 0);
         let mut names = vec![];
+        // The policy asked once for each program and once for each class, not for every pair of them.
+        let daemons: Vec<(&vendorrc::Service, String)> =
+            scripts.services.iter().filter_map(|s| Some((s, rules.own_daemon(s)?))).collect();
         for (what, class) in KERNEL_CLASSES {
             let types = class_labels(rules, std::path::Path::new(class));
-            let types: Vec<&str> = types.iter().map(String::as_str).collect();
+            let writers = rules.policy.writers(&types.iter().map(String::as_str).collect::<Vec<_>>());
             let replaced = |s: &vendorrc::Service| own_table && what == "thermal" && s.oneshot;
-            let found =
-                scripts.services.iter().filter(|s| rules.driver_half_of(s, &types) && !replaced(s)).filter(|s| {
-                    s.argv.first().is_some_and(|a| {
+            let found = daemons.iter().filter(|(_, d)| rules.policy.is_any(d, &writers)).map(|(s, _)| *s).filter(|s| {
+                !replaced(s)
+                    && s.argv.first().is_some_and(|a| {
                         crate::vendorboot::vendors_program(a) && vendorrc::elf::is_program(std::path::Path::new(a))
                     })
-                });
+            });
             for s in found {
                 if !names.contains(&s.name) {
                     log(&format!("{what}: the vendor's half of the driver, by its own policy: {}", s.name));
@@ -1074,6 +1140,7 @@ impl Supervisor {
             pid: None,
             started: Instant::now(),
             wanted: false,
+            asked: false,
             ends: VecDeque::new(),
             due: None,
             waits: 0,
@@ -1178,6 +1245,9 @@ impl Supervisor {
     }
 
     fn start(&mut self, i: usize, poller: &Poller) {
+        if self.stopping {
+            return; // it would miss the word to end, and hold the shutdown up
+        }
         let Some(svc) = self.svcs.get(i) else { return };
         let (mut start_exe, mut start_domain) = self.vendor_domain(svc);
         let r = self.command(svc).and_then(|mut c| c.spawn().map_err(|e| e.to_string()));
@@ -1205,7 +1275,18 @@ impl Supervisor {
                 log(&format!("{} started (pid {})", svc.name, child.id()));
                 // `child` is dropped without waiting: init reaps every child through `Children`.
             }
-            Err(e) => log(&format!("{}: {e}", svc.name)),
+            Err(e) => {
+                log(&format!("{}: {e}", svc.name));
+                if svc.restart {
+                    // No process, so no end that would start it again (a fork that failed for want of memory):
+                    // it waits as after a crash loop.
+                    let wait = wait_before(svc.waits);
+                    svc.waits = svc.waits.saturating_add(1);
+                    svc.wanted = true;
+                    svc.due = Instant::now().checked_add(wait);
+                    self.arm();
+                }
+            }
         }
     }
 
@@ -1326,6 +1407,7 @@ impl Supervisor {
                     pid: None,
                     started: Instant::now(),
                     wanted: false,
+                    asked: false,
                     ends: VecDeque::new(),
                     due: None,
                     waits: 0,
@@ -1338,6 +1420,11 @@ impl Supervisor {
             }
         };
         let Some(svc) = self.svcs.get_mut(i) else { return };
+        if svc.pid.is_some() && !svc.wanted {
+            // Told to end with the manager it registered with, and not gone yet: started again once it is.
+            svc.asked = true;
+            return;
+        }
         if svc.pid.is_some() || svc.due.is_some() {
             return; // running (not registered yet), or waiting after a crash loop (reported then)
         }
@@ -1370,7 +1457,11 @@ impl Supervisor {
         let ran = svc.started.elapsed().as_secs_f64();
         let why = status_text(st);
         if !svc.wanted {
-            return log(&format!("{} (pid {pid}) ended as asked ({why})", svc.name));
+            log(&format!("{} (pid {pid}) ended as asked ({why})", svc.name));
+            if std::mem::take(&mut svc.asked) {
+                self.start(i, poller);
+            }
+            return;
         }
         let now = Instant::now();
         svc.ends.push_back((now, st));
@@ -1457,6 +1548,7 @@ impl Supervisor {
 
     /// Shutting down (D71): no service is wanted any more, so none is started again when it ends.
     pub fn stop_all(&mut self) {
+        self.stopping = true;
         for s in &mut self.svcs {
             s.wanted = false;
             s.restart = false;
@@ -1474,6 +1566,19 @@ impl Supervisor {
                 s.wanted = false;
                 match lsys::signal(pid, lsys::SIGKILL) {
                     Ok(()) => log(&format!("{} (pid {pid}) ended: its manager is gone", s.name)),
+                    Err(e) => log(&format!("{} (pid {pid}): {e}", s.name)),
+                }
+            }
+        }
+        // The hardware services init started itself registered with it too, and never do so again by themselves:
+        // ended, and started again as after any end. (Android's managers do it with `onrestart class_restart hal`.)
+        // A driver's half that serves no manager goes on.
+        let Some((scripts, _)) = &self.vendor else { return };
+        for s in &self.svcs {
+            let hal = scripts.service(&s.name).is_some_and(|v| v.classes.iter().any(|c| c.ends_with("hal")));
+            if let (Origin::Driver, Some(pid), true, true) = (&s.origin, s.pid, s.restart, hal) {
+                match lsys::signal(pid, lsys::SIGKILL) {
+                    Ok(()) => log(&format!("{} (pid {pid}) starts again: its manager is gone", s.name)),
                     Err(e) => log(&format!("{} (pid {pid}): {e}", s.name)),
                 }
             }
@@ -1548,6 +1653,7 @@ mod tests {
             pid: None,
             started: Instant::now(),
             wanted: false,
+            asked: false,
             ends: VecDeque::new(),
             due: None,
             waits: 0,
@@ -1597,6 +1703,7 @@ mod tests {
             pid: Some(me),
             started: Instant::now(),
             wanted: true,
+            asked: false,
             ends: VecDeque::new(),
             due: None,
             waits: 0,
@@ -1664,6 +1771,7 @@ mod tests {
             pid: Some(loader.id() as i32),
             started: Instant::now(),
             wanted: true,
+            asked: false,
             ends: VecDeque::new(),
             due: None,
             waits: 0,
@@ -1756,6 +1864,7 @@ mod tests {
                 pid: Some(pid),
                 started: Instant::now(),
                 wanted: true,
+                asked: false,
                 ends: VecDeque::new(),
                 due: None,
                 waits: 0,

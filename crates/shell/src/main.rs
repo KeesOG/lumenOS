@@ -110,6 +110,8 @@ struct Power {
     asleep: Arc<Asleep>,
     /// The power key was held: the menu opens on the next frame (D71).
     menu: bool,
+    /// The screen went off since the loop last looked: the phone is to be locked.
+    went_off: bool,
     /// The phone is being debugged (D135): a development build not told to sleep, or developer mode on. Its
     /// screen turns off as always, but it does not suspend and its radio is not set to sleep, so the computer
     /// debugging it keeps reaching it.
@@ -233,6 +235,7 @@ impl Power {
             wake_after: a.wake_after,
             light_after_frame: false,
             menu: false,
+            went_off: false,
             debugged: false,
             sleeps: a.sleeps || a.wake_after.is_some(),
             asleep: Arc::default(),
@@ -262,6 +265,7 @@ impl Power {
             Change::Dim => set(self.light.as_ref().map_or(0, |l| l.dimmed(self.level))),
             Change::Bright => set(self.level),
             Change::Off => {
+                self.went_off = true;
                 set(0);
                 if let Err(e) = screen.set_power(false) {
                     slog!("panel off: {e}");
@@ -394,6 +398,7 @@ const APPD: u64 = 6;
 /// The sensor service's light (D130), and its directory (the socket appearing: the service started again).
 const LIGHT: u64 = 7;
 const LIGHT_DIR: u64 = 8;
+const APPD_DIR: u64 = 9;
 /// Questions to init and the Wi-Fi service: this and up.
 const ASKS: u64 = 16;
 /// Apps' sockets: this and the app's start number (far above any question's token).
@@ -448,6 +453,8 @@ struct Sources {
     light: Option<std::os::unix::net::UnixStream>,
     light_part: Vec<u8>,
     light_dir: Option<std::fs::File>,
+    /// The directory appd makes its socket in: one that ended and was started again is found there.
+    appd_dir: Option<std::fs::File>,
     /// Questions to init and the Wi-Fi service, answered as their replies come.
     asks: Vec<Asking>,
     next_ask: u64,
@@ -471,6 +478,7 @@ impl Sources {
             light: None,
             light_part: vec![],
             light_dir: None,
+            appd_dir: None,
             asks: vec![],
             next_ask: ASKS,
             made: vec![],
@@ -615,6 +623,13 @@ impl Sources {
                         out.push_back(Wake::LightSocket);
                     }
                 }
+                APPD_DIR => {
+                    use std::io::Read;
+                    if let Some(f) = &mut self.appd_dir {
+                        while f.read(&mut self.buf).is_ok_and(|n| n > 0) {}
+                        out.push_back(Wake::AppdSocket);
+                    }
+                }
                 APPD => out.push_back(Wake::Appd),
                 t if t >= APPS => out.push_back(Wake::AppSocket(t - APPS)),
                 t => self.asked(t, out),
@@ -673,6 +688,12 @@ enum Wake {
     PinAnswer(shell::system::PinFor, pinproto::Reply),
     /// The bridge (root) asks for the frame on screen (`lum shot`): answered on this connection after the next frame.
     Shot(std::os::unix::net::UnixStream),
+    /// The battery's gauge as just read.
+    Battery(Option<battery::Battery>),
+    /// The composer lost the picture and asks for a new one.
+    Redraw,
+    /// Something changed where appd's socket is.
+    AppdSocket,
     /// appd's socket is readable (FL2 (c)).
     Appd,
     /// The light on glass turned (D130).
@@ -758,6 +779,10 @@ impl Appd {
         }
     }
 
+    fn gone(&self) -> bool {
+        !self.link.borrow().alive()
+    }
+
     /// Asks appd, never waiting; a question that cannot be sent is answered (as failed) like any other.
     fn ask(&self, a: Ask) {
         let failed = self.link.borrow_mut().ask(a);
@@ -783,8 +808,9 @@ impl Appd {
     }
 }
 
-/// Messages of one app handled per frame (FL2 (b)): what it sends beyond that waits in its own socket.
-const APP_BUDGET: usize = 32;
+/// Messages of one app handled per frame (FL2 (b)): what it sends beyond that waits in its own socket. Each costs
+/// microseconds; a commit, which copies the whole page, ends the frame's budget.
+const APP_BUDGET: usize = 128;
 
 /// The installed apps as the home screen shows them (each icon read as foreign bytes, D86).
 fn owned(apps: Vec<appproto::appd::App>) -> Vec<home::Own> {
@@ -837,6 +863,15 @@ struct Running {
 }
 
 impl Running {
+    /// Its tile has another place on the home (apps were installed or removed).
+    fn moved(&mut self, tile: usize) {
+        self.tile = tile;
+        self.tree.moved(tile);
+        if let Some(k) = &mut self.kept {
+            k.moved(tile);
+        }
+    }
+
     /// Moves its life on (D139): tells it, and has it frozen or let go on, as [`shell::life::Life`] says.
     fn live(&mut self, seen: bool, now: u64, appd: Option<&Appd>) {
         use shell::life::Do;
@@ -1084,13 +1119,19 @@ fn run(a: Args) -> Result<(), String> {
     let waker = Arc::new(lsys::event::Waker::new().map_err(|e| format!("eventfd: {e}"))?);
     let tx = Tx { queue, waker: waker.clone() };
     let mut sources = Sources::new(waker)?;
+    // (A composer that lost the picture, or leaves a sleep of its own, asks for a new frame.)
+    let (again, again_waker) = (tx.queue.clone(), tx.waker.clone());
+    screen::on_refresh(move || {
+        let _ = again.send(Wake::Redraw);
+        again_waker.wake();
+    });
     // Installed apps come from appd (none on the PC, or while appd is not running). The list is asked for here and
     // arrives as an event, like everything asked of appd (FL2): the first frame, the lock screen, waits for nobody.
     // A scripted run (dev) lists before it starts: its first taps are for tiles that must be there.
     let conn = if a.host { None } else { appproto::Conn::connect(appd::SOCKET).ok() };
     let scripted = a.script || a.play.is_some();
     let mut own = vec![];
-    let appd = conn.map(shell::appdlink::Link::new).map(Appd::new);
+    let mut appd = conn.map(shell::appdlink::Link::new).map(Appd::new);
     match &appd {
         Some(d) => {
             d.ask(Ask::List);
@@ -1181,7 +1222,11 @@ fn run(a: Args) -> Result<(), String> {
     }
     if !a.host {
         sources.shots = listen_for_shots().filter(|l| sources.watch(l, SHOTS, "screenshot socket"));
-        match lsys::inotify_watch(LIGHT_DIR_PATH, IN_CREATE) {
+        match lsys::inotify_watch(APPD_DIR_PATH, IN_CREATE | IN_ATTRIB) {
+            Ok(fd) => sources.appd_dir = Some(std::fs::File::from(fd)).filter(|f| sources.watch(f, APPD_DIR, "appd")),
+            Err(e) => println!("appd     {APPD_DIR_PATH}: {e}: one that ends is not found again"),
+        }
+        match lsys::inotify_watch(LIGHT_DIR_PATH, IN_CREATE | IN_ATTRIB) {
             Ok(fd) => {
                 sources.light_dir = Some(std::fs::File::from(fd)).filter(|f| sources.watch(f, LIGHT_DIR, "light"))
             }
@@ -1220,7 +1265,7 @@ fn run(a: Args) -> Result<(), String> {
         }
         // Made-up input (the PC): it has no fd, so a thread waits for it.
         None => {
-            let mut input = input;
+            let (mut input, tx) = (input, tx.clone());
             std::thread::spawn(move || {
                 while let Ok(events) = input.wait(-1) {
                     if events.into_iter().any(|e| tx.send(Wake::Input(e)).is_err()) {
@@ -1281,6 +1326,8 @@ fn run(a: Args) -> Result<(), String> {
     // How long the pacer held the frame back (ns).
     let mut held_ns = 0u64;
     let mut minute = String::new();
+    // The kernel's gauge and the flash answer when they like: never waited for between two frames.
+    let errands = errands(tx.clone());
     // The owner's city (D138): the one kept from an earlier pick; kept again whenever Settings changes it.
     let mut city = match a.host {
         true => a.city,
@@ -1374,9 +1421,7 @@ fn run(a: Args) -> Result<(), String> {
             let new = cards_seen.saved();
             cards_behind = (new != cards_file && !a.host).then(|| cards_behind.unwrap_or(now));
             if cards_behind.is_some_and(|since| now.saturating_sub(since) >= CARDS_WRITE) {
-                if let Err(e) = std::fs::write(shell::cards::FILE, &new) {
-                    println!("cards    not kept: {e}");
-                }
+                let _ = errands.send(Errand::Keep(shell::cards::FILE, new.clone()));
                 (cards_file, cards_behind) = (new, None);
             }
         }
@@ -1384,10 +1429,8 @@ fn run(a: Args) -> Result<(), String> {
         if moved {
             city = ui.app.city;
             // One short write in place (the shell may not rename files): a torn one reads as no city.
-            if let (Some(c), false) = (&city, a.host)
-                && let Err(e) = std::fs::write(shell::PLACE_FILE, c.saved())
-            {
-                println!("place    not kept: {e}");
+            if let (Some(c), false) = (&city, a.host) {
+                let _ = errands.send(Errand::Keep(shell::PLACE_FILE, c.saved()));
             }
             if let Some(c) = &city {
                 println!("place    {}", c.name);
@@ -1413,7 +1456,7 @@ fn run(a: Args) -> Result<(), String> {
             }
         }
         if ticked && !a.host && a.battery.is_none() {
-            feed(&mut ui, Wake::Power, &seen_tx, &mut app, &mut kept, &mut gpu);
+            let _ = errands.send(Errand::Battery);
             if a.wifi.is_none() {
                 feed(&mut ui, Wake::Wifi, &seen_tx, &mut app, &mut kept, &mut gpu);
             }
@@ -1445,7 +1488,11 @@ fn run(a: Args) -> Result<(), String> {
             ask_wifi(ask, a.wifi.is_some(), &ask_tx, &mut sources);
         }
         // The screen went off: locked until the PIN (D84).
-        if off && !was_off {
+        // (Also when it is on again by now: both presses may come in one turn.) A finger on the glass is let go
+        // of: its lifting is not heard while the screen is off.
+        if (off && !was_off) || sleep.as_mut().is_some_and(|p| std::mem::take(&mut p.went_off)) {
+            resample.flush();
+            ui.cancel_touch();
             ui.with(Home::lock_now);
         }
         if ui.app.pin_ask.is_some() {
@@ -1615,8 +1662,8 @@ fn run(a: Args) -> Result<(), String> {
                     glass_before = Some(on);
                 }
                 // The vsync the next frame is sent on: a period after the frame before this one reached the glass
-                // (the kernel's time of its present fence, just waited for). The composer's own vsync times
-                // are a second choice: they need not be in step with the glass.
+                // (the kernel's time of its present fence, just waited for). Else counted on from the last
+                // one seen there.
                 let next_vsync = frame_glass
                     .map(|(_, on)| (on + period).saturating_sub(t))
                     .filter(|to| *to > 0 && *to <= period)
@@ -1727,15 +1774,22 @@ fn run(a: Args) -> Result<(), String> {
         } else {
             // Nothing moves: sleep until input, the next minute, a shot or the end.
             last_drawn = None;
+            if !off {
+                screen.settle(&ctx)?;
+            }
             if let Some(line) = run.end() {
-                let phase = screen.phase_ns().map_or("?".into(), |p| format!("{:.1}", p as f64 / 1e6));
                 println!(
-                    "{line}; pace: {}; glass {phase} ms behind the composer's vsync; caches {:.1} MiB",
+                    "{line}; pace: {}; caches {:.1} MiB",
                     pacer.describe(),
                     r.cache_bytes() as f64 / (1024.0 * 1024.0)
                 );
             }
-            let mut wait = 1.0f64;
+            // The next minute, for the clock. (Sooner while layers wait to be painted ahead, and for the log of
+            // what keeps the phone awake.)
+            let unix = unix();
+            let often = a.wakeups || !r.waiting().is_empty();
+            let to_second = f64::from(1_000_000_000 - unix.subsec_nanos()) / 1e9 + 0.001;
+            let mut wait = if often { 1.0f64 } else { (59 - unix.as_secs() % 60) as f64 + to_second };
             if let Some(f) = &mut floor {
                 let t = std::time::Instant::now();
                 let _ = f.tick(t);
@@ -1754,9 +1808,12 @@ fn run(a: Args) -> Result<(), String> {
             if let Some(s) = a.seconds {
                 wait = wait.min(s - secs);
             }
-            // The cards' next second.
-            if counts && ui.app.cards_kept.counting() {
-                wait = wait.min(f64::from(1_000_000_000 - unix().subsec_nanos()) / 1e9 + 0.001);
+            // The cards' next change, and when they are kept in their file.
+            if let Some(n) = ui.app.cards_kept.next_in(unix.as_secs()).filter(|_| counts) {
+                wait = wait.min((n - 1) as f64 + to_second);
+            }
+            if let Some(since) = cards_behind {
+                wait = wait.min((since + CARDS_WRITE).saturating_sub(now) as f64 / 1e9);
             }
             // A finger resting on the home bar sends nothing: asked again when it counts as a pause.
             if let Some(n) = pause.tick(ui.app.push, now) {
@@ -1826,6 +1883,14 @@ fn run(a: Args) -> Result<(), String> {
                     light_to = Some(l);
                     continue;
                 }
+                Wake::Power => {
+                    let _ = errands.send(Errand::Battery);
+                    continue;
+                }
+                Wake::Redraw => {
+                    redraw = true;
+                    continue;
+                }
                 Wake::LightSocket => {
                     sources.light_on(!was_off);
                     continue;
@@ -1839,6 +1904,25 @@ fn run(a: Args) -> Result<(), String> {
                     }
                     continue;
                 }
+                Wake::AppdSocket => {
+                    // Its apps ended with the one before (the kernel ends them with it); their windows close as
+                    // for any app that ends.
+                    if appd.as_ref().is_none_or(Appd::gone)
+                        && let Ok(conn) = appproto::Conn::connect(appd::SOCKET)
+                    {
+                        println!("appd     there again");
+                        let link = shell::appdlink::Link::new(conn);
+                        sources.watch(&link, APPD, "appd");
+                        match &appd {
+                            Some(d) => *d.link.borrow_mut() = link,
+                            None => appd = Some(Appd::new(link)),
+                        }
+                        if let Some(d) = &appd {
+                            d.ask(Ask::List);
+                        }
+                    }
+                    continue;
+                }
                 Wake::AppSocket(n) => {
                     // Its messages, as far as this frame's budget goes (FL2 (b)); handled next, in order.
                     if let Some(r) = app.iter_mut().chain(&mut kept).find(|r| r.started == n && !r.ended) {
@@ -1848,6 +1932,9 @@ fn run(a: Args) -> Result<(), String> {
                                 Ok(appproto::Got::Nothing) => break,
                                 g => {
                                     r.budget.take();
+                                    if matches!(g, Ok(appproto::Got::Msg(appproto::Msg::Commit(_)))) {
+                                        r.budget.end();
+                                    }
                                     r.ended = !matches!(g, Ok(appproto::Got::Msg(_)));
                                     got.push(Wake::App(r.started, g.unwrap_or(appproto::Got::Closed)));
                                 }
@@ -1912,11 +1999,13 @@ fn run(a: Args) -> Result<(), String> {
         if let Some(r) = &app {
             show_frames(&mut ui, r);
         }
-        // The installed apps, once no window is open (tiles are known by their place).
+        // The installed apps, once no window is open: tiles are known by their place, and the apps kept out of
+        // sight are told theirs. (One whose app is gone ends.)
         if let Some(d) = &appd
             && ui.app.open.is_none()
+            && ui.app.switcher.is_none()
             && app.is_none()
-            && kept.is_empty()
+            && d.starting.get().is_none()
             && let Some(listed) = d.listed.take()
         {
             match listed {
@@ -1924,7 +2013,18 @@ fn run(a: Args) -> Result<(), String> {
                     let own = owned(apps);
                     println!("appd     {} apps installed", own.len());
                     let tiles = home::tiles(&own, &a.apps, &a.icons, demo_tile);
-                    ui.with(|h| h.tiles = tiles);
+                    for r in &mut kept {
+                        let was = ui.app.tiles.get(r.tile).map(|t| &t.kind);
+                        match tiles.iter().position(|t| Some(&t.kind) == was) {
+                            Some(i) => r.moved(i),
+                            None => r.ended = true,
+                        }
+                    }
+                    let others = |h: &mut Home| {
+                        h.tiles = tiles;
+                        h.others.clear(); // filled below, by the new places
+                    };
+                    ui.with(others);
                 }
                 Err(e) => println!("appd     no list of installed apps: {e}"),
             }
@@ -2163,7 +2263,10 @@ fn wifi_answer(h: &mut Home, ask: &home::WifiAsk, r: Result<String, String>) {
 const IN_MOVED_TO: u32 = 0x80;
 /// inotify: a file was made in the watched directory (the sensor service's socket).
 const IN_CREATE: u32 = 0x100;
+/// The service opens its socket to others last (chmod): from then on it surely answers.
+const IN_ATTRIB: u32 = 0x4;
 /// The sensor service's light socket (D130, `sensors serve`) and its directory.
+const APPD_DIR_PATH: &str = "/dev/lumen";
 const LIGHT_DIR_PATH: &str = "/dev/lumen/sensors";
 const LIGHT_SOCKET: &str = "/dev/lumen/sensors/light";
 
@@ -2186,9 +2289,11 @@ fn feed(
         | Wake::Appd
         | Wake::AppSocket(_)
         | Wake::Light(_)
+        | Wake::AppdSocket
+        | Wake::Redraw
+        | Wake::Power
         | Wake::LightSocket => {}
-        Wake::Power => {
-            let b = battery::read(std::path::Path::new(battery::CLASS));
+        Wake::Battery(b) => {
             if ui.app.battery != b {
                 ui.with(|h| h.set_battery(b));
             }
@@ -2248,6 +2353,39 @@ fn take_card(ui: &mut Ui<Home>, r: &mut Running) {
     if let Some(c) = r.card.take() {
         ui.with(|h| h.card(r.tile, &c, unix().as_secs()));
     }
+}
+
+/// What the loop leaves to a thread of its own.
+enum Errand {
+    /// Read the battery ([`Wake::Battery`] says what it is).
+    Battery,
+    /// Keep this text in this file, in place (the shell may not rename files): a torn write is read as less.
+    Keep(&'static str, String),
+}
+
+/// The thread that runs the loop's errands, in order.
+fn errands(tx: Tx) -> Sender<Errand> {
+    let (send, take) = channel::<Errand>();
+    std::thread::spawn(move || {
+        while let Ok(first) = take.recv() {
+            // A plug makes several events at once: one read for them all.
+            let mut battery = false;
+            for e in std::iter::once(first).chain(take.try_iter()) {
+                match e {
+                    Errand::Battery => battery = true,
+                    Errand::Keep(file, text) => {
+                        if let Err(e) = std::fs::write(file, text) {
+                            println!("kept     {file}: not written: {e}");
+                        }
+                    }
+                }
+            }
+            if battery && tx.send(Wake::Battery(battery::read(std::path::Path::new(battery::CLASS)))).is_err() {
+                break;
+            }
+        }
+    });
+    send
 }
 
 /// The wall clock.

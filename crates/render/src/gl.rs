@@ -230,7 +230,7 @@ void main() {
 const FS_TEXT: &str = "#version 300 es
 precision mediump float;
 uniform sampler2D u_tex; uniform vec4 u_color;
-in vec2 v_uv;
+in highp vec2 v_uv;
 out vec4 o;
 void main() { o = vec4(u_color.rgb * u_color.a, u_color.a) * texture(u_tex, v_uv).r; }";
 
@@ -246,7 +246,7 @@ void main() {
 const FS_COMPOSE: &str = "#version 300 es
 precision mediump float;
 uniform sampler2D u_tex; uniform float u_opacity; uniform float u_bgr;
-in vec2 v_uv;
+in highp vec2 v_uv;
 out vec4 o;
 void main() {
   vec4 t = texture(u_tex, v_uv) * u_opacity;
@@ -589,6 +589,8 @@ struct Page {
     shelf: i32,
     /// Slots given back (x, y, w, h), reused by layers of the same size.
     free: Vec<[i32; 4]>,
+    /// Slots in use: at none the page starts over, whatever sizes it held.
+    used: usize,
 }
 
 const PAGE: i32 = 1024;
@@ -596,7 +598,31 @@ const PAGE: i32 = 1024;
 const SHARED_MAX: i32 = 512;
 
 impl Page {
+    fn new(tex: GLuint, fbo: GLuint, groups: bool) -> Page {
+        Page { tex, fbo, groups, x: 1, y: 1, shelf: 0, free: vec![], used: 0 }
+    }
+
+    /// A slot is given back. The last one of the shelf makes the shelf shorter again: a card that changes its size
+    /// with every frame gives its slot back and takes the next one in the same place, not a new one each time.
+    fn give_back(&mut self, [x, y, w, h]: [i32; 4]) {
+        self.used = self.used.saturating_sub(1);
+        if self.used == 0 {
+            (self.x, self.y, self.shelf) = (1, 1, 0);
+            self.free.clear();
+        } else if y == self.y && x + w + 2 == self.x {
+            self.x = x;
+        } else {
+            self.free.push([x, y, w, h]);
+        }
+    }
+
     fn place(&mut self, w: i32, h: i32) -> Option<(i32, i32)> {
+        let at = self.spot(w, h)?;
+        self.used += 1;
+        Some(at)
+    }
+
+    fn spot(&mut self, w: i32, h: i32) -> Option<(i32, i32)> {
         if let Some(i) = self.free.iter().position(|f| f[2] == w && f[3] == h) {
             let f = self.free.swap_remove(i);
             return Some((f[0], f[1]));
@@ -1295,7 +1321,16 @@ impl Gles {
         match cc.page {
             Some(p) => {
                 if let Some(page) = self.pages.get_mut(p) {
-                    page.free.push([cc.x, cc.y, cc.w, cc.h]);
+                    page.give_back([cc.x, cc.y, cc.w, cc.h]);
+                }
+                // Pages nobody uses go back to the system, but one. (The last ones only: a place names its page by
+                // its number.)
+                while let [.., a, b] = self.pages.as_slice()
+                    && a.used == 0
+                    && b.used == 0
+                    && let Some(p) = self.pages.pop()
+                {
+                    free(&self.gl, p.tex, p.fbo);
                 }
             }
             None => free(&self.gl, cc.tex, cc.fbo),
@@ -1350,7 +1385,7 @@ impl Gles {
                 Some(at) => at,
                 None => {
                     let (tex, fbo) = self.target(PAGE, PAGE)?;
-                    let mut p = Page { tex, fbo, groups, x: 1, y: 1, shelf: 0, free: vec![] };
+                    let mut p = Page::new(tex, fbo, groups);
                     let Some(xy) = p.place(w, h) else {
                         free(&self.gl, tex, fbo);
                         return Err(format!("a {w}x{h} layer does not fit an empty page"));
@@ -2192,7 +2227,7 @@ impl Gles {
 
 impl Drop for Gles {
     fn drop(&mut self) {
-        for cc in self.cache.values().filter(|cc| cc.page.is_none()) {
+        for cc in self.cache.values().filter(|cc| cc.page.is_none() && !cc.borrowed) {
             free(&self.gl, cc.tex, cc.fbo);
         }
         for p in &self.pages {
@@ -2291,7 +2326,8 @@ impl Renderer for Gles {
             .collect();
         // A layer's area in screens; what painting it costs.
         let area = |e: &Rect| e.w * e.h / (screen.w * screen.h).max(1.0);
-        let cost = |e: &Rect| area(e) + EACH;
+        // (A soft one is painted at a fraction of its pixels.)
+        let cost = |l: &crate::Layer, e: &Rect| area(e) / (Self::texel(l) * Self::texel(l)) + EACH;
         // What this frame composes whatever is painted: every showing layer's part inside the damage (an
         // estimate from above: parts an opaque layer hides are counted too).
         let damage: Vec<Rect> = clip.map_or(vec![screen], |c| c.iter().map(|r| r.intersect(&screen)).collect());
@@ -2331,7 +2367,7 @@ impl Renderer for Gles {
                     ahead.push((id, l, e));
                 }
             } else if (showing(l) && !scene.grouped(l)) || urgent.contains(&id) {
-                spent += cost(&e);
+                spent += cost(l, &e);
                 stale.push((id, l, e));
             } else {
                 ahead.push((id, l, e));
@@ -2356,7 +2392,7 @@ impl Renderer for Gles {
         let mut left = vec![];
         let mut got = 0;
         for (n, &(id, l, e)) in ahead.iter().enumerate() {
-            let c = cost(&e);
+            let c = cost(l, &e);
             if !fits(spent + used(began, stale.len().saturating_add(1)), c)
                 && !(got == 0 && self.starved >= self.patience)
             {
@@ -2420,7 +2456,7 @@ impl Renderer for Gles {
             let complete = members.iter().all(|(m, ml)| !self.stale(*m, ml, scene.mode));
             // A hidden group is made from its members (drawn into its cache, a screen of it costs as a screen of
             // painting on that phone) when the frame has room, or has had none for too long.
-            let c = cost(&e);
+            let c = cost(l, &e);
             if !showing(l) && complete && !fits(spent, c) && self.starved < self.patience {
                 hungry = true;
             }
@@ -2728,7 +2764,7 @@ impl Renderer for Gles {
                     }
                 }
                 if let (Some(&(start, within)), Some((b, r, _))) = (rims.get(&i), rim_of(l, scene.mode)) {
-                    if lit.is_some_and(|(w, _, _)| w != within) {
+                    if lit.is_some_and(|(w, from, n)| w != within || from + n != start) {
                         flush(&mut run, &mut blend);
                         light_up(&mut lit, &mut lit_on, &mut blend);
                     }
@@ -2767,6 +2803,45 @@ mod lens_tests {
         assert!(Lens::new(28.0, 70.0, 2.0).split, "0.84 texel is");
         assert_eq!(Lens::new(0.0, 1.0, 8.0).depth, 0.0, "no bend, no lens");
         assert_eq!(Lens::new(0.5, 1.0, 8.0).scale, 0.0, "a bend under 1/8 texel, no lens");
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::{PAGE, Page};
+
+    #[test]
+    fn a_layer_that_changes_size_every_frame_stays_in_one_page() {
+        let mut p = Page::new(0, 0, false);
+        let label = p.place(200, 40).expect("an empty page");
+        let mut card = [0; 4];
+        for n in 0..500 {
+            if n > 0 {
+                p.give_back(card);
+            }
+            let (w, h) = (300 + n % 90, 200 + n % 70);
+            let (x, y) = p.place(w, h).expect("room, however often it changes");
+            assert!(x >= label.0 + 202 || y >= label.1 + 42, "never over the label");
+            assert!(x + w < PAGE && y + h < PAGE);
+            card = [x, y, w, h];
+        }
+    }
+
+    #[test]
+    fn an_empty_page_starts_over_and_slots_never_overlap() {
+        let mut p = Page::new(0, 0, false);
+        let mut slots = vec![];
+        while let Some((x, y)) = p.place(250, 250) {
+            slots.push([x, y, 250, 250]);
+        }
+        for (i, a) in slots.iter().enumerate() {
+            for b in slots.iter().skip(i + 1) {
+                assert!(a[0] + a[2] < b[0] || b[0] + b[2] < a[0] || a[1] + a[3] < b[1] || b[1] + b[3] < a[1]);
+            }
+        }
+        assert!(slots.len() >= 9 && p.place(400, 400).is_none());
+        slots.into_iter().for_each(|s| p.give_back(s));
+        assert_eq!(p.place(400, 400), Some((1, 1)));
     }
 }
 

@@ -9,8 +9,7 @@ use binder::hidl::{self, Handle, ServiceManager};
 use binder::parcel::{BadParcel, Object as Obj};
 use binder::{Caller, Object, Parcel, Reader, Remote};
 use std::os::fd::IntoRawFd;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Every 2.x composer serves its 2.1 methods, asked with the 2.1 descriptors.
@@ -26,7 +25,6 @@ mod method {
     pub const GET_DISPLAY_ATTRIBUTE: u32 = 10;
     pub const SET_CLIENT_TARGET_SLOT_COUNT: u32 = 16;
     pub const SET_POWER_MODE: u32 = 19;
-    pub const SET_VSYNC_ENABLED: u32 = 20;
     pub const SET_INPUT_COMMAND_QUEUE: u32 = 21;
     pub const GET_OUTPUT_COMMAND_QUEUE: u32 = 22;
     pub const EXECUTE_COMMANDS: u32 = 23;
@@ -46,8 +44,6 @@ mod attribute {
 }
 const POWER_OFF: u32 = 0;
 const POWER_ON: u32 = 2;
-const VSYNC_ON: u32 = 1;
-const VSYNC_OFF: u32 = 2;
 /// Bytes of command queue (grown never: a frame's batch is under 100 words).
 const QUEUE: u64 = 16 * 1024;
 
@@ -56,18 +52,11 @@ struct Events {
     /// The first connected display (the built-in one).
     display: Mutex<Option<u64>>,
     plugged: Condvar,
-    vsyncs: AtomicU64,
-    last_vsync: AtomicI64,
-    refreshes: AtomicU64,
+    /// Told when the composer wants a frame drawn again.
+    refresh: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
-static EVENTS: Events = Events {
-    display: Mutex::new(None),
-    plugged: Condvar::new(),
-    vsyncs: AtomicU64::new(0),
-    last_vsync: AtomicI64::new(0),
-    refreshes: AtomicU64::new(0),
-};
+static EVENTS: Events = Events { display: Mutex::new(None), plugged: Condvar::new(), refresh: OnceLock::new() };
 
 /// A display came or went (the first one to come is the built-in one).
 pub(crate) fn hotplug(display: u64, connected: bool) {
@@ -79,12 +68,15 @@ pub(crate) fn hotplug(display: u64, connected: bool) {
 }
 
 pub(crate) fn refreshed() {
-    EVENTS.refreshes.fetch_add(1, Ordering::Relaxed);
+    if let Some(f) = EVENTS.refresh.get() {
+        f();
+    }
 }
 
-pub(crate) fn vsynced(at_ns: i64) {
-    EVENTS.last_vsync.store(at_ns, Ordering::Relaxed);
-    EVENTS.vsyncs.fetch_add(1, Ordering::Relaxed);
+/// Calls `f` (from the composer's thread; it must not wait) each time the composer lost what is on the screen, or
+/// cannot show it any more as it is, and asks for a new frame. Once in a process.
+pub fn on_refresh(f: impl Fn() + Send + Sync + 'static) {
+    let _ = EVENTS.refresh.set(Box::new(f));
 }
 
 /// The built-in display, as the composer reports it once a callback is registered.
@@ -95,11 +87,6 @@ fn built_in() -> Result<u64, String> {
         .wait_timeout_while(g, Duration::from_secs(2), |d| d.is_none())
         .unwrap_or_else(|p| p.into_inner());
     (*g).ok_or_else(|| "composer: no display reported within 2 s".into())
-}
-
-/// Vsyncs seen and the last one's time (CLOCK_MONOTONIC ns), while vsync callbacks are on.
-pub fn vsync() -> (u64, i64) {
-    (EVENTS.vsyncs.load(Ordering::Relaxed), EVENTS.last_vsync.load(Ordering::Relaxed))
 }
 
 /// Our `IComposerCallback`.
@@ -115,7 +102,8 @@ impl Object for Callback {
                 match code {
                     callback::HOTPLUG => hotplug(display, d.i32().map_err(bad)? == 1),
                     callback::REFRESH => refreshed(),
-                    _ => vsynced(d.i64().map_err(bad)?),
+                    // Never asked for (the glass itself tells: `Presenter::to_next_vsync`).
+                    _ => {}
                 }
             }
             hidl::INTERFACE_CHAIN => {
@@ -165,7 +153,6 @@ pub(crate) trait Backend: Send + Sync {
     fn interface(&self) -> &'static str;
     fn mode(&self, display: u64) -> Result<Mode, String>;
     fn set_power(&self, display: u64, on: bool) -> Result<(), String>;
-    fn set_vsync(&self, display: u64, on: bool) -> Result<(), String>;
     fn set_client_target_slots(&self, display: u64, n: u32) -> Result<(), String>;
     fn create_layer(&self, display: u64, buffer_slots: u32) -> Result<u64, String>;
     fn execute(&self, display: u64, b: &Batch) -> Result<Output, String>;
@@ -202,10 +189,6 @@ impl Composer {
 
     pub fn set_power(&self, on: bool) -> Result<(), String> {
         self.hal.set_power(self.display, on)
-    }
-
-    pub fn set_vsync(&self, on: bool) -> Result<(), String> {
-        self.hal.set_vsync(self.display, on)
     }
 
     pub fn set_client_target_slots(&self, n: u32) -> Result<(), String> {
@@ -332,10 +315,6 @@ impl Backend for Hidl {
 
     fn set_power(&self, display: u64, on: bool) -> Result<(), String> {
         self.on_display(display, method::SET_POWER_MODE, &[if on { POWER_ON } else { POWER_OFF }])
-    }
-
-    fn set_vsync(&self, display: u64, on: bool) -> Result<(), String> {
-        self.on_display(display, method::SET_VSYNC_ENABLED, &[if on { VSYNC_ON } else { VSYNC_OFF }])
     }
 
     fn set_client_target_slots(&self, display: u64, n: u32) -> Result<(), String> {

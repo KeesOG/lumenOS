@@ -190,11 +190,20 @@ fn serve_net(port: u16) {
                 log(&format!("network: {peer}: no dead-peer check: {e}"));
             }
             let _ = conn.set_nodelay(true);
-            let _ = conn.set_read_timeout(Some(NET_WAIT));
             let _ = conn.set_write_timeout(Some(NET_WAIT));
+            let signed_in = Arc::new(AtomicBool::new(false));
+            // Until it signs in the connection keeps its place among the waiting, and has one short time for all
+            // it says: a limit on each read alone would let a byte now and then hold the place, and the phone awake.
+            let Ok(reading) = conn.try_clone() else {
+                WAITING.fetch_sub(1, Ordering::SeqCst);
+                return;
+            };
+            let until = std::time::Instant::now() + NET_WAIT;
+            let mut reader =
+                UntilSignedIn { conn: reading, signed_in: signed_in.clone(), until, waiting: Some(&WAITING) };
             let exchanged = (|| {
                 let mut hello = [0u8; secure::HELLO];
-                conn.read_exact(&mut hello).ok()?;
+                reader.read_exact(&mut hello).ok()?;
                 let mut random = [0u8; 64];
                 lsys::random(&mut random).ok()?;
                 let (reply, keys) = secure::answer(&hello, random)?;
@@ -202,21 +211,13 @@ fn serve_net(port: u16) {
                 Some(keys)
             })();
             let Some(keys) = exchanged else {
-                WAITING.fetch_sub(1, Ordering::SeqCst);
                 return log(&format!("network: {peer}: no key exchange"));
             };
             let _ = conn.set_write_timeout(None);
-            let Ok(w) = conn.try_clone() else {
-                WAITING.fetch_sub(1, Ordering::SeqCst);
-                return;
-            };
             let (read_key, write_key) = keys.for_phone();
-            let signed_in = Arc::new(AtomicBool::new(false));
-            // Until it signs in the session keeps its place among the waiting and its short time to speak.
-            let reader = UntilSignedIn { conn, signed_in: signed_in.clone(), waiting: Some(&WAITING) };
             let end = session::run(
                 Box::new(secure::Opener::new(reader, read_key)),
-                Box::new(secure::Sealer::new(w, write_key)),
+                Box::new(secure::Sealer::new(conn, write_key)),
                 false,
                 OPEN,
                 Some(session::Net { bind: keys.bind, signed_in }),
@@ -227,11 +228,12 @@ fn serve_net(port: u16) {
     }
 }
 
-/// A network session's reader: a computer that has not signed in must speak within [`NET_WAIT`] and counts as
+/// A network session's reader: a computer that has not signed in must do so before `until` and counts as
 /// waiting; once it signed in it may sit idle like a session on USB.
 struct UntilSignedIn {
     conn: std::net::TcpStream,
     signed_in: Arc<AtomicBool>,
+    until: std::time::Instant,
     waiting: Option<&'static std::sync::atomic::AtomicUsize>,
 }
 
@@ -248,6 +250,12 @@ impl std::io::Read for UntilSignedIn {
         if self.waiting.is_some() && self.signed_in.load(Ordering::SeqCst) {
             self.leave_waiting();
             self.conn.set_read_timeout(None)?;
+        } else if self.waiting.is_some() {
+            let left = self.until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.conn.set_read_timeout(Some(left))?;
         }
         self.conn.read(buf)
     }

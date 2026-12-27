@@ -20,6 +20,8 @@ const DIR: &str = "/dev/lumen/wifid/supplicant";
 pub struct Ctrl {
     sock: UnixDatagram,
     local: PathBuf,
+    /// Nobody serves the other end any more: the supplicant ended.
+    gone: std::cell::Cell<bool>,
 }
 
 impl Drop for Ctrl {
@@ -43,7 +45,7 @@ impl Ctrl {
         let local = dir.join(format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_file(&local);
         let sock = UnixDatagram::bind(&local).map_err(|e| at(&local, e))?;
-        let c = Ctrl { sock, local };
+        let c = Ctrl { sock, local, gone: Default::default() };
         std::os::unix::fs::chown(&c.local, None, Some(gid)).map_err(|e| at(&c.local, e))?;
         std::fs::set_permissions(&c.local, std::fs::Permissions::from_mode(0o660)).map_err(|e| at(&c.local, e))?;
         c.sock.connect(control).map_err(|e| format!("{}: {e}", control.display()))?;
@@ -52,7 +54,14 @@ impl Ctrl {
 
     /// Sends `cmd`, returns the reply. Events that arrive meanwhile (an attached socket) are skipped.
     pub fn request(&self, cmd: &str) -> Result<String, String> {
-        self.sock.send(cmd.as_bytes()).map_err(|e| format!("{}: {e}", verb(cmd)))?;
+        // An answer that came after its question was given up would be taken for this one's, and every later one
+        // for the next.
+        self.empty()?;
+        self.sock.send(cmd.as_bytes()).map_err(|e| {
+            use std::io::ErrorKind::{ConnectionRefused, ConnectionReset, NotConnected};
+            self.gone.set(matches!(e.kind(), ConnectionRefused | ConnectionReset | NotConnected));
+            format!("{}: {e}", verb(cmd))
+        })?;
         let end = Instant::now() + REPLY_TIME;
         loop {
             let msg = self.recv(end).map_err(|e| format!("{}: {e}", verb(cmd)))?;
@@ -60,6 +69,19 @@ impl Ctrl {
                 return Ok(msg);
             }
         }
+    }
+
+    /// The last question found nobody at the other end. (A datagram socket's end says nothing by itself.)
+    pub fn gone(&self) -> bool {
+        self.gone.get()
+    }
+
+    /// Throws away what waits on the socket.
+    fn empty(&self) -> Result<(), String> {
+        self.sock.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let mut b = [0u8; 16];
+        while self.sock.recv(&mut b).is_ok() {}
+        self.sock.set_nonblocking(false).map_err(|e| e.to_string())
     }
 
     /// `request`, expecting `OK`.
@@ -255,6 +277,24 @@ pub fn network(ssid: &[u8], passphrase: Option<&str>) -> Result<Vec<(&'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_supplicant_that_ended_is_seen_at_the_next_question() {
+        let at = |n: &str| std::env::temp_dir().join(format!("lumen-wpa-{}-{n}", std::process::id()));
+        let (theirs, ours) = (at("theirs"), at("ours"));
+        [&theirs, &ours].iter().for_each(|p| drop(std::fs::remove_file(p)));
+        let supplicant = UnixDatagram::bind(&theirs).unwrap();
+        let sock = UnixDatagram::bind(&ours).unwrap();
+        sock.connect(&theirs).unwrap();
+        let c = Ctrl { sock, local: ours.clone(), gone: Default::default() };
+        supplicant.send_to(b"PONG", &ours).unwrap();
+        // (A late answer is thrown away; the question itself is heard.)
+        c.empty().unwrap();
+        assert!(!c.gone());
+        drop(supplicant);
+        assert!(c.request("PING").is_err() && c.gone());
+        let _ = std::fs::remove_file(&theirs);
+    }
 
     #[test]
     fn events_and_replies() {

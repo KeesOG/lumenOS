@@ -1,3 +1,77 @@
+# Audit 2026-12-27 (every system: does it do its work the simplest and fastest way, and is there a better one?)
+
+Asked by the maintainer. Every system read by one of six readers, the phone measured beside it; each finding is checked
+in the code again before it is changed. "Fixed" says how it was proven; the rest is open.
+
+**Measured first.** Screen off: all of Lumen 2 ms of processor time a second. Screen on, untouched: shell 125 ms/s (the
+moving sky), the maker's composer 86, sensors 29, init 11. Start-up without a PIN: home at 4.42 s after the kernel.
+The load of 19 the kernel shows is 19 of the maker's kernel threads, asleep in a way the kernel counts.
+
+| # | System | Finding | State |
+|---|---|---|---|
+| B1 | `vendorrc` `pathre.rs` | A path was held against 1436 patterns by the full state machine, some 0.5 s of init's loop at every start (which program is the thermal driver's half). The fixed text at a pattern's ends is compared first now. | Fixed: shell starts 3.61 → 3.28 s, home 4.42 → 4.00 s |
+| B2 | `init` main loop | Everything another thread handed over ran in one turn: the service managers' "ready" waited behind module loads (1.03 s). | Fixed: one piece of work a turn, and the loop says when something holds it over 50 ms. The managers are ready at 2.04 s |
+| B3 | `composer` `present.rs` | A composer that once draws the layer by the GPU keeps it so; the next frames send no picture for that: the screen freezes on such a phone. | Built: the layer is asked for again after such a frame; no phone here does it, untested on one |
+| B4 | `sm` | A binder number the kernel gives out again is not watched: a dead service stays listed. | Built: held until its death, as `hwsm` does |
+| B5 | `sensors`, shell | One failed reading ends the light for good; the shell may connect between `bind` and `listen` and not try again. | Built: an odd reading is passed over, a real error ends the service (init starts it again); the shell also looks at the last step of the socket's making |
+| B6 | `composer`, `screen` | The composer's "draw again" is not heard. | Built: the shell draws a new frame when the composer asks; the reference phone's never asks |
+| B7 | `screen` | Vsync callbacks run 60 times a second on a still screen; only the wait beside an unchanged frame uses them. | Fixed: the callbacks are off, the time comes from the last frame's own fence. The composer's process 86 → 61 ms/s |
+| B8 | `sensors` | 60 readings a second while the phone lies still; IIO opens three files a reading. | Fixed: 15 readings a second after 2 s of rest, 60 again with the first that moves the light; IIO keeps its files open. 29 → 21 ms/s |
+| B9 | `screen` dma-buf path | The last frame before a pause is never shown (fallback path, no composer). | Built: shown when nothing follows. The path runs on no phone here |
+| B10 | `display` | A one-buffer fbdev is taken before mode setting with two. | Built: mode setting first when fbdev has one buffer |
+| B11 | `wifid` | With the screen off, a new join or lease runs with the sleep filter on, and the chip is not told the new address: fits the silence seen 12-20. | Built: filter off, exchange, address set, filter on; also after a radio start |
+| B12 | `wifid` | One failed DHCP leaves "joining" for good; nothing tries again. | Built: again after 5 s, 10 s … 30 min; tests |
+| B13 | `wifid`, `init` | A lease renewal that wakes the phone may fall asleep in the middle. | Built: held awake for the exchange |
+| B14 | `wifid` | After a silent supplicant every answer is one off; a radio that did not start is not started again. | Fixed: late answers thrown away, a radio that failed tried 6 times; a supplicant ended by hand on the phone: the radio was up and online again 10 s after the next question. One that crashes is noticed at the next question (each sleep and wake asks), not before |
+| B15 | `wifid` | A wrong-key report deletes a saved network; a typo replaces the good password. | Built: what was saved comes back |
+| B16 | `appd` | The app on screen starts with a worse memory score (900) than frozen ones (800): the kernel ends it first. | Built: 700, held to `life` by a test |
+| B17 | `appd` | A local process that sends and never reads holds appd (its answer waits); clients without limit. | Built: only root and the shell are let in |
+| B18 | shell, `appd` | After appd ends once no app opens until the shell restarts. | Fixed: appd ended by hand on the phone: the shell had its list again 0.2 s later |
+| B19 | `lumd` | Before sign-in the time limit is per read: one byte every 7 s holds a place and keeps the phone awake. | Built: 8 s for all it says before sign-in |
+| B20 | `appd` | A restarted appd leaves the old verity maps; an install checks and mounts twice. | Part: the old maps are let go of at the start. An install still checks and mounts twice: the check comes before anything changes, on purpose |
+| B21 | `appproto` | Each read clears 64 KiB; a page is one packet a property. | Part: one buffer kept, 128 messages a frame. Open: many messages in one packet (protocol change; measure first) |
+| B22 | shell switcher | A card two places away is new when the switcher opens and grows out of its home icon: painted whole in one frame. Likely the 1 to 3 late frames. | Built: such a card has no icon mark and lies beside the screen. The late frames stayed: B58 |
+| B23 | shell lock | (a) screen off and on within one turn: not locked; (b) a waiting "lock" can be replaced by another question; (c) the Wi-Fi mark on the lock screen opens its sheet. | Built: (a) and (c), and a finger held at screen off is let go of. (b) cannot happen: the loop takes the lock in the turn that sets it |
+| B24 | shell | An app's 32 commits in a frame copy its whole tree 32 times. | Built: a commit ends the app's budget for that frame |
+| B25 | shell | An installed, updated or removed app does not show while any app is kept open. | Built: taken when no window is open; the apps kept out of sight are told their new places |
+| B26 | shell | The battery is read on the frame loop (the maker's gauge); cards and city are written there. | Built: a thread of its own reads the battery and writes the files |
+| B27 | shell | An app just put away rebuilds the home for 5 s; the loop wakes every second for nothing; the clock is formatted every frame. | Part: the loop sleeps to the next minute or the next change of a card. An app put away still rebuilds the home while it saves (a few frames, none late) |
+| B28 | `input` | A touch device that goes away leaves its finger down. | Built: its fingers lift with it |
+| B29 | shell `main.rs` | One loop of 900 lines: deadlines, apps, pacing, kept files and the lock belong in units of their own. | Open: a rewrite of its own, no fault behind it. To be done with the jobs (D139), which add to the same loop |
+| B30 | `init` log socket | The maker's libraries wake init for each log line, nearly all thrown away. | Open, measured: init 7 ms/s in all with the screen on, nothing with it off. A slower reader would lose lines of the maker's at start-up (the socket holds ten) |
+| B31 | `init` services | A start that failed (no memory for a fork) was never tried again; one that never worked was tried without pause. | Built: waits as after a crash loop |
+| B32 | `init` services | A service asked for while its last process was still ending was forgotten; one could start during the shutdown. | Built |
+| B33 | `props` | One area of 128 KiB for all properties; a 2023 phone's files alone take 115. Full = silently lost. Long `ro.*` refused; five property files of newer phones not read. | Built: 512 KiB (the empty part a hole in the file), long `ro.*`, the files |
+| B34 | `vendorrc` `sepolicy.rs` | Which programs are a driver's half: the label looked up before the cheap questions, twice for each service. | Fixed: cheap questions first, each asked once; a test holds it to the same answers |
+| B35 | `init` firmware | The vendor's folders replaced the platform's: 262 phones of the corpus leave `/vendor/firmware` out. `/vendor/etc/ueventd.rc` not read. | Built: both, tests |
+| B36 | `init` firmware | A driver that asks for firmware while the modules load waited until after the PIN. | Fixed: answered from when the partitions are mounted |
+| B37 | `init` shutdown | Overlays whose writable half is in /data (D114) kept /data in use at power-off: no clean end, key still loaded. | Built, test; to be seen on the phone |
+| B38 | `init` PIN pad | Two thumbs: the second down before the first is up lost a digit. | Built, test |
+| B39 | `init` hardening | A maker's script could set the kernel's switches back (three makers in the corpus do). | Built: refused and logged. A maker's program running as root still can |
+| B40 | `init` device events | When events were lost only a line said so. | Built: the nodes are set from sysfs |
+| B41 | `ui` | A colour that changes with every frame was not shown until it stopped. | Fixed, test |
+| B42 | `render` | The light rim of a second card could be drawn from a glass pane's points; textures of apps freed at teardown. | Built |
+| B43 | `render` | A shadow counted 16 times too dear in the paint-ahead budget. | Built |
+| B44 | `render` | Shared pages never freed: a card that changes size takes a new place each frame. | Fixed: a slot given back at the end of its shelf is used again, an empty page starts over, pages nobody uses are freed; tests |
+| B45 | `render` | Texture places in half precision: soft text possible on Mali, Adreno, Xclipse with tall screens. | Built: full precision for the places in text and layers. The reference phone's chip computes them so anyway: no slower |
+| B46 | `ui`, `text` | Texts copied three times a build; the weight search done again for each label. | Open, measured: the toolkit takes 1.0 ms of a frame on the phone, texts 7 % of a build (SPEED.md): nothing to win that shows |
+| B47 | `render` | The glyph atlas is 1024² on every screen; group versions hashed several times a frame; full clears missing on own textures. | Open: no screen has filled the atlas; to be sized by the screen when one does |
+| B48 | `init` start-up | The vendor's setup (0.27 s) runs after the PIN though it needs nothing from /data. | Fixed: beside the PIN screen. Shell started 3.61 → 2.18 s, home 4.42 → 2.90 s after the kernel. The driver modules load on a thread too, in the scripts' order (test) |
+| B49 | `init` settled | Wi-Fi and sensors wait for all of a maker's one-shots and helpers, without an end; which one is not said. | Part: the log names the job waited for. Whether each service should wait only for its own driver: open |
+| B50 | `init` managers | After a manager's crash a HAL init started itself is not started again. | Built: ended and started again with their manager, as Android's do |
+| B51 | `init` ueventd | The maker's `/sys` permission lines (on 391 of 393 phones) are skipped: a HAL as `system` may not write its light or sensor files. | open, DECISION |
+| B52 | `init` properties | `persist.*` is lost at each start: a maker's daemon starts as on day one. | open, DECISION |
+| B53 | `init` disk (fscrypt path) | The key goes into one thread's keyring: services would not have it. Never run on a phone. | Built: made before the first thread. No phone here encrypts by file |
+| B54 | `init` vendor | A vendor without VNDK (Pixel 6, 9 on Android 15+) stops the vendor's setup. | open, needs design |
+| B55 | `init` set-up mode | If the bridge ends in set-up mode the screen waits for ever. | Built: the bridge is started again while an image is waited for |
+| B56 | `init` | Each device event wakes the loop; boot parameters read again for each partition. | Part: the boot parameters are read once. The wake for each event stays: init 7 ms/s in all |
+| B57 | `screen` | A failed "vsync off" leaves the panel on; the whole screen is always reported as changed; a screenshot may read an unfinished frame. | Part: no vsync to turn off any more; a screenshot waits for its frame. The whole screen is still reported as changed: only panels with a memory of their own gain by less |
+| B58 | shell switcher | Two late frames of 1155 (before: 1 to 3), both as the switcher opens: the GPU takes 20 ms, for three glass backdrops and two whole windows at once. | open: the next thing to look at |
+
+**Not read:** the tools for developers (xtask, lum, corpus, probe, sim), the set-up from a PC (installer, bootimg,
+fastboot, usbhost) and the signature code (crypto, imgsig, modlist).
+"Built" = tested on the PC and running on the reference phone, where the fault itself could not be brought about.
+
 # Audit 2026-12-20 (the code itself: what it does, and whether it can be better)
 
 Asked by the maintainer after the maker-program work (D116): read the core systems' code, the firmware-related

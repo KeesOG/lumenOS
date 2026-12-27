@@ -111,14 +111,21 @@ impl Display for Memory {
 /// Opens the best display this device offers. Order and fallbacks per D17; more backends join here.
 pub fn open() -> io::Result<Box<dyn Display>> {
     let mut errs = Vec::new();
+    let mut single = None;
     match fbdev::Fbdev::open() {
-        Ok(d) => return Ok(Box::new(d)),
+        Ok(d) if d.mode().buffers > 1 => return Ok(Box::new(d)),
+        // One buffer is drawn into while it is shown: only when nothing better answers (a mode-setting driver's
+        // own stand-in for fbdev has one, and two through its real interface).
+        Ok(d) => single = Some(d),
         Err(e) => errs.push(format!("fbdev: {e}")),
     }
-    // A kernel without fbdev (Google's generic kernel): the mode-setting interface.
+    // Also a kernel without fbdev (Google's generic kernel): the mode-setting interface.
     match kms::Kms::open() {
         Ok(d) => return Ok(Box::new(d)),
         Err(e) => errs.push(format!("kms: {e}")),
+    }
+    if let Some(d) = single {
+        return Ok(Box::new(d));
     }
     Err(io::Error::new(io::ErrorKind::NotFound, errs.join("; ")))
 }

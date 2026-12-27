@@ -26,6 +26,8 @@ pub trait Motion: Send {
         let _ = on;
         Ok(())
     }
+    /// About this many readings a second from now on, while it is on.
+    fn set_rate(&mut self, rate: u32) -> Result<(), String>;
 }
 
 /// The best source this phone has, reading about `rate` times a second.

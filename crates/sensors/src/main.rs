@@ -7,6 +7,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::{Duration, Instant};
 
 use sensors::light;
 
@@ -14,8 +15,12 @@ use sensors::light;
 const SOCKET: &str = "/dev/lumen/sensors/light";
 /// Readings a second: near the screen's own pace, so that the light moves with the hand and not after it.
 const RATE: u32 = 60;
-/// Smoothing per reading at `RATE` (about 0.12 s): the light glides, a hand's tremor does not show.
-const SMOOTH: f32 = 0.13;
+/// Readings a second once the light has stood still for [`STILL`]: a phone on a table is asked less often, and is
+/// back at `RATE` with the first reading that moves the light.
+const RESTING: u32 = 15;
+const STILL: Duration = Duration::from_secs(2);
+/// Smoothing (s): the light glides, a hand's tremor does not show.
+const SMOOTH: f32 = 0.12;
 /// The design's light, as the renderer's `LIGHT` (render is not linked here).
 const REST: [f32; 2] = [-0.45, -0.893];
 
@@ -68,15 +73,20 @@ fn serve() -> Result<(), String> {
                 continue;
             }
         }
+        m.set_rate(RATE)?;
         m.set_active(true)?;
         println!("sensors  on: the light goes to the shell");
         let r = feed(&mut *m, client);
         m.set_active(false)?;
         println!("sensors  off");
-        if let Err(e) = r {
-            println!("sensors  {e}");
-        }
+        // The sensor failed: init starts the service again, and its new socket brings the shell back.
+        r?;
     }
+}
+
+/// How far a reading that comes `after` the last one moves the smoothed value: the same glide at any rate.
+fn smoothing(after: Duration) -> f32 {
+    1.0 - (-after.as_secs_f32() / SMOOTH).exp()
 }
 
 /// Sends the light to one client until it goes away.
@@ -87,11 +97,22 @@ fn feed(m: &mut dyn sensors::Motion, mut client: UnixStream) -> Result<(), Strin
     // What of the last record the socket did not take yet: finished before a new one starts, so the shell
     // always reads whole records.
     let mut rest: Vec<u8> = vec![];
+    let (mut read, mut moved, mut resting) = (Instant::now(), Instant::now(), false);
     loop {
         let [x, y, z] = m.next()?;
-        g = [g[0] + (x - g[0]) * SMOOTH, g[1] + (y - g[1]) * SMOOTH, g[2] + (z - g[2]) * SMOOTH];
+        let now = Instant::now();
+        let k = smoothing(now.duration_since(std::mem::replace(&mut read, now)));
+        g = [g[0] + (x - g[0]) * k, g[1] + (y - g[1]) * k, g[2] + (z - g[2]) * k];
         let l = light::from_gravity(g, REST);
         let to = sent.map_or(Some(l), |s| light::follow(s, l, light::step(g)));
+        if to.is_some() {
+            moved = now;
+        }
+        let still = now.duration_since(moved) >= STILL;
+        if still != resting {
+            m.set_rate(if still { RESTING } else { RATE })?;
+            resting = still;
+        }
         if let Some(l) = to.filter(|_| rest.is_empty()) {
             rest = light::encode(l).to_vec();
             sent = Some(l);
@@ -112,5 +133,18 @@ fn feed(m: &mut dyn sensors::Motion, mut client: UnixStream) -> Result<(), Strin
             Err(e) if e.kind() == ErrorKind::WouldBlock => {}
             Ok(_) | Err(_) => return Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_glide_is_the_same_at_any_rate() {
+        let left = |rate: u32| (0..rate).fold(1.0, |v, _| v * (1.0 - smoothing(Duration::from_secs(1) / rate)));
+        assert!((left(RATE) - left(RESTING)).abs() < 1e-4);
+        assert!((smoothing(Duration::from_secs(1) / RATE) - 0.13).abs() < 0.001, "a step at the full rate");
+        assert_eq!(smoothing(Duration::ZERO), 0.0);
     }
 }

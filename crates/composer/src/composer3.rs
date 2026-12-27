@@ -3,7 +3,7 @@
 //! flags), sent in one `executeCommands`; the `CommandResultPayload`s come back as the same [`Reply`]s the HIDL
 //! stream gives. Fields are written in the frozen version 1 layout: newer services read older parcelables (the
 //! size says where they end), so version 1 is enough for what Lumen asks.
-use crate::client::{Backend, Mode, Output, hotplug, refreshed, text, vsynced};
+use crate::client::{Backend, Mode, Output, hotplug, refreshed, text};
 use crate::commands::{Batch, Cmd, Reply};
 use binder::aidl::{self, Level, ServiceManager, Wire};
 use binder::hidl::{Handle, Native};
@@ -28,13 +28,11 @@ mod method {
     pub const REGISTER_CALLBACK: u32 = 27;
     pub const SET_CLIENT_TARGET_SLOT_COUNT: u32 = 34;
     pub const SET_POWER_MODE: u32 = 38;
-    pub const SET_VSYNC_ENABLED: u32 = 40;
 }
 /// `IComposerCallback` methods.
 mod callback {
     pub const HOTPLUG: u32 = 1;
     pub const REFRESH: u32 = 2;
-    pub const VSYNC: u32 = 4;
     /// Version 3: `onHotplugEvent(long display, DisplayHotplugEvent event)`, CONNECTED = 0.
     pub const HOTPLUG_EVENT: u32 = 8;
     pub const LAST: u32 = 9;
@@ -150,10 +148,6 @@ impl Backend for Aidl {
 
     fn set_power(&self, display: u64, on: bool) -> Result<(), String> {
         self.on_display(display, method::SET_POWER_MODE, &[if on { POWER_ON } else { POWER_OFF }])
-    }
-
-    fn set_vsync(&self, display: u64, on: bool) -> Result<(), String> {
-        self.on_display(display, method::SET_VSYNC_ENABLED, &[on as i32])
     }
 
     fn set_client_target_slots(&self, display: u64, n: u32) -> Result<(), String> {
@@ -422,7 +416,6 @@ impl Object for Callback {
             callback::HOTPLUG => hotplug(display, d.i32().map_err(bad)? != 0),
             callback::HOTPLUG_EVENT => hotplug(display, d.i32().map_err(bad)? == 0),
             callback::REFRESH => refreshed(),
-            callback::VSYNC => vsynced(d.i64().map_err(bad)?),
             _ => {}
         }
         // The two-way ones (hotplug) want a status.

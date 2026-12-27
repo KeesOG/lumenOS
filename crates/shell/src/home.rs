@@ -1000,6 +1000,8 @@ impl App for Home {
                 self.picker = None;
                 self.picked = Some(choice);
             }
+            // (The status bar is there on the lock screen too: whoever holds the phone locked gets no list.)
+            Msg::WifiOpen if self.lock.is_some() => {}
             Msg::WifiOpen => {
                 self.taps += 1;
                 self.wifi_sheet = Some(WifiSheet::default());

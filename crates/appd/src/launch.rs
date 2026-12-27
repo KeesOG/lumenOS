@@ -105,8 +105,9 @@ const APP_LIMITS: [(i32, u64); 3] = [
     (6 /* RLIMIT_NPROC */, 256),   // threads: a loop that makes them ends at the app, not at the phone
     (7 /* RLIMIT_NOFILE */, 1024), // descriptors (kernel memory)
 ];
-/// When memory runs out the kernel ends an app before any system service (theirs stay at 0).
-const APP_OOM_SCORE: &[u8] = b"900";
+/// When memory runs out the kernel ends an app before any system service (theirs stay at 0), and one that runs
+/// after every frozen one: `life::scores` gives a running app the same number (a test holds them together).
+pub(crate) const APP_OOM_SCORE: &[u8] = b"700";
 const EINVAL: i32 = 22;
 
 /// A descriptor moved to 10 or above (close-on-exec), so the child's renumbering to 0-4 cannot overwrite it.

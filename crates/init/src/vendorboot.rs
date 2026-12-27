@@ -47,10 +47,30 @@ pub struct VendorBoot {
     /// The sets being settled came from the vendor's own processes: their blocks may start the vendor's helpers
     /// (D79), as the vendor's chain expects (a driver reports ready, its helper starts).
     by_vendor: bool,
+    /// Sets whose blocks have not run yet, each with whether it came from the vendor's own processes.
+    queue: std::collections::VecDeque<(String, String, bool)>,
+    /// Sets settled since the queue was last empty.
+    chained: usize,
+    /// Loads a module away from init's loop, which goes on meanwhile; [`VendorBoot::loaded`] is told how it went.
+    /// None: loaded in place.
+    pub loader: Option<fn(Step)>,
+    /// The set whose blocks wait for a module being loaded.
+    paused: Option<Chain>,
     /// Driver helpers (D80): services started by the vendor's chain in a block that loads a kernel module.
     helpers: Vec<String>,
     /// Processes that have set a property (a helper's report, D80).
     reported: Vec<i32>,
+}
+
+/// The blocks a property set satisfied, as far as they have run.
+struct Chain {
+    set: String,
+    by_vendor: bool,
+    since: Instant,
+    blocks: usize,
+    /// The lines still to run, each with whether its block loads a module.
+    lines: std::collections::VecDeque<(Vec<String>, bool)>,
+    tally: Tally,
 }
 
 /// What a run of `on` blocks did, for one log line.
@@ -328,12 +348,60 @@ impl VendorBoot {
         t
     }
 
+    fn step_of(&self, line: &[String]) -> Result<Step, String> {
+        let get = |n: &str| self.props.get(n);
+        vendorrc::step(line, &|s| vendorrc::props::expand(s, &get))
+    }
+
+    /// Runs the chain's lines in order; false when it now waits for a module.
+    fn advance(&mut self, v: &Scripts, names: &Names, c: &mut Chain) -> bool {
+        self.by_vendor = c.by_vendor;
+        while let Some((line, loads)) = c.lines.pop_front() {
+            if let Some(load) = self.loader
+                && let Ok(s @ Step::Insmod { .. }) = self.step_of(&line)
+            {
+                load(s);
+                return false;
+            }
+            self.block(v, names, &[line], loads, &mut c.tally);
+        }
+        true
+    }
+
+    /// The module the blocks waited for is loaded, or was refused: they go on.
+    pub fn loaded(&mut self, v: &Scripts, n: &Names, r: Result<Done, String>) -> Starts {
+        if let Some(mut c) = self.paused.take() {
+            match r {
+                Ok(Done::Applied) => c.tally.applied += 1,
+                Ok(Done::Missing) => c.tally.missing += 1,
+                Ok(Done::Left(k)) => *c.tally.left.entry(k).or_default() += 1,
+                Err(e) => c.tally.failed.push(e),
+            }
+            self.go_on(v, n, c);
+            self.settle(v, n);
+            self.by_vendor = false;
+        }
+        std::mem::take(&mut self.starts)
+    }
+
+    /// A module is being loaded for the vendor's chain: the boot has not settled.
+    pub fn loading(&self) -> bool {
+        self.paused.is_some()
+    }
+
+    fn go_on(&mut self, v: &Scripts, n: &Names, mut c: Chain) {
+        if !self.advance(v, n, &mut c) {
+            self.paused = Some(c);
+            return;
+        }
+        let ms = c.since.elapsed().as_secs_f64() * 1e3;
+        log(&format!("vendor on {}: {} blocks, {} ({ms:.1} ms)", c.set, c.blocks, c.tally));
+        self.follow(v, n, &c.tally.events, 0);
+    }
+
     fn block(&mut self, v: &Scripts, names: &Names, block: &[Vec<String>], loads: bool, t: &mut Tally) {
         for line in block {
-            let step = {
-                let get = |n: &str| self.props.get(n);
-                vendorrc::step(line, &|s| vendorrc::props::expand(s, &get))
-            };
+            let step = self.step_of(line);
             let mut leave = |k: String| *t.left.entry(k).or_default() += 1;
             match step {
                 Err(e) => t.failed.push(e),
@@ -370,32 +438,56 @@ impl VendorBoot {
         self.helpers.iter().any(|h| h == name) && !self.reported.contains(&pid)
     }
 
-    /// Runs the property blocks each set since the last call satisfies, in order, until none is left.
+    /// Runs the property blocks each set since the last call satisfies, in order, until none is left or one waits
+    /// for a module: the rest follow when it is loaded, in the same order.
     fn settle(&mut self, v: &Scripts, n: &Names) {
         if !self.live {
             self.props.changed.clear();
             return;
         }
-        let mut chain = 0;
-        while let Some((name, value)) = self.props.changed.pop_front() {
-            chain += 1;
-            if chain > MAX_CHAIN {
+        let asked = self.by_vendor;
+        loop {
+            let by_vendor = self.by_vendor;
+            self.queue.extend(std::mem::take(&mut self.props.changed).into_iter().map(|(n, v)| (n, v, by_vendor)));
+            if self.paused.is_some() {
+                break;
+            }
+            let Some((name, value, by_vendor)) = self.queue.pop_front() else {
+                self.chained = 0;
+                break;
+            };
+            self.chained += 1;
+            if self.chained > MAX_CHAIN {
                 log(&format!(
                     "vendor: more than {MAX_CHAIN} property sets in a chain (a loop in the scripts?); rest dropped"
                 ));
-                self.props.changed.clear();
-                return;
+                self.queue.clear();
+                self.chained = 0;
+                break;
             }
             let (blocks, _) = self.blocks(v, |a, get| a.on_set(&name, &value, get));
             if blocks.is_empty() {
                 continue;
             }
-            let t = Instant::now();
-            let tally = self.run_blocks(v, n, &blocks);
-            let ms = t.elapsed().as_secs_f64() * 1e3;
-            log(&format!("vendor on {name}={value}: {} blocks, {tally} ({ms:.1} ms)", blocks.len()));
-            self.follow(v, n, &tally.events, 0);
+            let c = Chain {
+                set: format!("{name}={value}"),
+                by_vendor,
+                since: Instant::now(),
+                blocks: blocks.len(),
+                lines: blocks
+                    .into_iter()
+                    .flat_map(|b| {
+                        // A daemon a block starts next to a kernel module it loads is that driver's helper (D80).
+                        let loads = b.iter().any(|l| l.first().is_some_and(|w| w == "insmod"));
+                        b.into_iter().map(move |l| (l, loads))
+                    })
+                    .collect(),
+                tally: Tally::default(),
+            };
+            self.by_vendor = by_vendor;
+            self.go_on(v, n, c);
         }
+        self.by_vendor = asked;
     }
 
     /// The vendor services of `class` that are not disabled, for the supervisor to start.
@@ -534,6 +626,11 @@ pub fn run(step: &Step, names: &Names, root: &Path) -> Result<Done, String> {
         && gadget(&p)
     {
         return Ok(Done::Left("USB gadget (Lumen's)".into()));
+    }
+    if let Step::Write { path, .. } = step
+        && crate::harden::ours(path)
+    {
+        return Ok(Done::Left("kernel hardening (Lumen's)".into()));
     }
     let r: io::Result<()> = match step {
         Step::Write { path, value } => write(&at(path), value.as_bytes()),
@@ -678,12 +775,37 @@ mod tests {
         assert!(me("chown nosuchuser /sys/x").is_err());
         assert_eq!(me("write /config/usb_gadget/g1/UDC \"\""), Ok(Done::Left("USB gadget (Lumen's)".into())));
         assert_eq!(me("write /config/usb_gadgetx 1"), Ok(Done::Missing), "only the gadget tree itself");
+        for p in ["/proc/sys/kernel/kptr_restrict", "/proc/sys//fs/suid_dumpable", "/proc/sys/vm/../kernel/sysrq"] {
+            assert_eq!(me(&format!("write {p} 0")), Ok(Done::Left("kernel hardening (Lumen's)".into())), "{p}");
+        }
         assert_eq!(me("restorecon /data"), Ok(Done::Left("restorecon".into())));
         assert!(me("setprop a b").is_err(), "not a setup step");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// D80: a daemon started next to a module load is its driver's helper until it sets a property.
+    #[test]
+    fn the_chain_waits_for_its_module_and_keeps_its_order() {
+        let mut scripts = Scripts::default();
+        scripts.parse(
+            "/vendor/etc/init/x.rc",
+            "service one /vendor/bin/true\n class main\nservice two /vendor/bin/true\n class main\n\
+             on property:a=1\n insmod /m.ko\n start one\non property:b=1\n start two\n",
+        );
+        let names = Names::android();
+        let mut b = VendorBoot { live: true, loader: Some(|_| ()), ..VendorBoot::default() };
+        for p in ["a", "b"] {
+            b.props.changed.push_back((p.into(), "1".into()));
+            b.by_vendor = true;
+            b.settle(&scripts, &names);
+            b.by_vendor = false;
+        }
+        assert!(b.loading() && b.starts.is_empty(), "both wait: the second set comes after the first's blocks");
+        let started = b.loaded(&scripts, &names, Ok(Done::Applied));
+        assert_eq!(started, ["one", "two"]);
+        assert!(!b.loading() && b.queue.is_empty() && b.props.changed.is_empty());
+        assert!(b.loaded(&scripts, &names, Ok(Done::Applied)).is_empty(), "a word nobody waits for changes nothing");
+    }
+
     #[test]
     fn no_writable_copy_without_open_data_or_for_a_name_that_is_a_path() {
         // On the build machine Lumen's data is not a mount of its own (or absent): refused before anything is made.
@@ -693,6 +815,7 @@ mod tests {
         assert!(!std::path::Path::new(COPIES).exists());
     }
 
+    /// D80: a daemon started next to a module load is its driver's helper until it sets a property.
     #[test]
     fn driver_helpers_from_the_blocks() {
         let mut scripts = Scripts::default();

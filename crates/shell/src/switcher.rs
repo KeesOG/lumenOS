@@ -207,7 +207,13 @@ impl Home {
             };
             let (x, y) = (away * self.step(), RAISE + up);
             let still = |v: View<Msg>| if s.held.is_some() { v.spring(Spring::NONE) } else { v };
-            windows.push(still(self.window(tile, true).scale(CARD).offset(x, y)));
+            let mut card = self.window(tile, true).scale(CARD).offset(x, y);
+            if self.open != Some(tile) {
+                // It lies where it lies: with its icon's mark a card that is new here flew out of the icon, and was
+                // painted whole in the very frame the cards open in.
+                card.morph = None;
+            }
+            windows.push(still(card));
             if let Some(who) = self.who(tile) {
                 windows.push(still(who.offset(x, y).key(NAME + tile as u64)));
             }

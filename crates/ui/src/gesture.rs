@@ -35,6 +35,10 @@ impl Recogniser {
         Recogniser { slop, down: None, dragging: false, trail: vec![] }
     }
 
+    pub fn slop(&self) -> f32 {
+        self.slop
+    }
+
     /// Every finger down now (empty: all lifted) at `time_ns`; the gestures this makes.
     pub fn touch(&mut self, time_ns: u64, points: &[input::Point]) -> Vec<Gesture> {
         let mut out = vec![];

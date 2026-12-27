@@ -15,7 +15,7 @@ pub mod gralloc;
 pub mod present;
 
 use binder::hidl::Native;
-pub use client::{Composer, Mode, vsync};
+pub use client::{Composer, Mode, on_refresh};
 pub use present::Presenter;
 use std::ffi::c_void;
 use std::time::Duration;

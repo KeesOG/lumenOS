@@ -104,6 +104,15 @@ pub fn apply(root: &Path, dev: bool) -> (String, Vec<String>) {
 
 /// What the boot's [`apply`] did: switches set, not in this kernel, refused (the health report, D111).
 static APPLIED: std::sync::OnceLock<(usize, usize, usize)> = std::sync::OnceLock::new();
+/// Whether the switch at `path` is one of these: a maker's script does not set it back (some do, at every start:
+/// the kernel's log and addresses opened, dumps of processes that hold keys allowed).
+pub fn ours(path: &str) -> bool {
+    let Some(p) = path.strip_prefix("/proc/sys/") else { return false };
+    let plain: Vec<&str> = p.split('/').filter(|w| !w.is_empty() && *w != ".").collect();
+    let p = plain.join("/");
+    // (A way through `..` is none a script needs.)
+    plain.contains(&"..") || ALWAYS.iter().chain([&PTRACE_DEV]).any(|s| s.path == p)
+}
 
 pub fn applied() -> Option<(usize, usize, usize)> {
     APPLIED.get().copied()

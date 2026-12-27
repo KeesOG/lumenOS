@@ -109,7 +109,7 @@ fn section(name: &str, apex: Option<&str>, vndk: &str, llndk: &[String]) -> Stri
 }
 
 /// Property files in load order (the first value of a name wins, as for Android's ro.*): the vendor's world first.
-const PROP_FILES: [&str; 7] = [
+const PROP_FILES: [&str; 12] = [
     "/vendor/default.prop",
     "/vendor/build.prop",
     "/odm/etc/build.prop",
@@ -117,6 +117,12 @@ const PROP_FILES: [&str; 7] = [
     "/system/build.prop",
     "/system/etc/prop.default",
     "/product/build.prop",
+    // Where phones since Android 11 keep them.
+    "/odm/build.prop",
+    "/vendor_dlkm/etc/build.prop",
+    "/system_ext/etc/build.prop",
+    "/system_ext/build.prop",
+    "/product/etc/build.prop",
 ];
 
 /// Writes /dev/__properties__ from the boot parameters and the partitions' property files; returns the count.
@@ -133,9 +139,13 @@ fn write_properties() -> io::Result<usize> {
     }
     // bionic speaks the request format of init's property service (SETPROP2) when the area says so.
     n += usize::from(area.add("ro.property_service.version", "2"));
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     let tmp = "/dev/__properties__.new";
-    fs::write(tmp, area.bytes())?;
+    let whole = area.bytes();
+    let mut f = fs::File::create(tmp)?;
+    f.write_all(whole.get(..area.filled()).unwrap_or(&whole))?;
+    f.set_len(whole.len() as u64)?;
     fs::set_permissions(tmp, fs::Permissions::from_mode(0o444))?;
     fs::rename(tmp, "/dev/__properties__")?;
     Ok(n)
@@ -259,27 +269,29 @@ pub fn storage_ready() {
     STORAGE.1.notify_all();
 }
 
-/// `firmware_directories` from the vendor's ueventd.rc files, else ueventd's defaults.
+/// Where firmware is looked for: the platform's own folders, then those the vendor's ueventd.rc files name with
+/// `firmware_directories` (most name only what comes on top: 262 phones of the corpus leave /vendor/firmware out).
 pub fn firmware_dirs(rc: &str) -> Vec<String> {
-    let dirs: Vec<String> = rc
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("firmware_directories"))
-        .flat_map(|v| v.split_whitespace().map(String::from))
-        .collect();
-    if dirs.is_empty() {
-        ["/etc/firmware/", "/odm/firmware/", "/vendor/firmware/", "/firmware/image/"].map(String::from).to_vec()
-    } else {
-        dirs
+    let platform = ["/etc/firmware/", "/odm/firmware/", "/vendor/firmware/", "/firmware/image/"];
+    let mut dirs: Vec<String> = platform.map(String::from).to_vec();
+    for l in rc.lines() {
+        let mut words = l.split_whitespace();
+        if words.next() == Some("firmware_directories") {
+            for d in words {
+                if !dirs.iter().any(|x| x == d) {
+                    dirs.push(d.into());
+                }
+            }
+        }
     }
+    dirs
 }
 
 /// The folders firmware is served from on this phone, as its vendor's ueventd files name them.
 pub fn firmware_folders() -> Vec<String> {
-    let rc = ["/vendor/ueventd.rc", "/odm/ueventd.rc", "/ueventd.rc"]
-        .iter()
-        .filter_map(|f| fs::read_to_string(f).ok())
-        .collect::<String>();
-    firmware_dirs(&rc)
+    let files = vendorrc::ueventd::FILES.iter().chain(&["/ueventd.rc"]);
+    let rc: Vec<String> = files.filter_map(|f| fs::read_to_string(f).ok()).collect();
+    firmware_dirs(&rc.join("\n"))
 }
 
 /// A firmware file by `name` in the first of `dirs` that has it: opened without waiting and only when it is
@@ -365,8 +377,10 @@ mod tests {
 
     #[test]
     fn firmware_dirs_from_rc() {
-        let rc = "# x\nfirmware_directories /etc/firmware/ /vendor/firmware/\n/dev/null 0666 root root\n";
-        assert_eq!(firmware_dirs(rc), ["/etc/firmware/", "/vendor/firmware/"]);
+        let rc = "# x\nfirmware_directories /vendor/firmware/ /vendor/firmware_mnt/image/\n/dev/null 0666 root root\n\
+                  firmware_directories_x /no/\n";
+        assert_eq!(firmware_dirs(rc).len(), 5);
+        assert_eq!(firmware_dirs(rc).last().map(String::as_str), Some("/vendor/firmware_mnt/image/"));
         assert_eq!(firmware_dirs("").len(), 4);
     }
 

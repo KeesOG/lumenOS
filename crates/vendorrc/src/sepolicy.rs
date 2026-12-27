@@ -349,6 +349,28 @@ impl Policy {
         self.writes.iter().any(|(s, t)| self.is(ty, t, 0) && self.is(domain, s, 0))
     }
 
+    /// Who may write files of one of `types`: the domains and attributes the rules name, each once.
+    pub fn writers(&self, types: &[&str]) -> Vec<&str> {
+        let types: Vec<&str> = types.iter().map(|t| self.resolve(t)).collect();
+        // A target stands in many rules: judged once.
+        let mut targets: HashMap<&str, bool> = HashMap::new();
+        let mut out: Vec<&str> = self
+            .writes
+            .iter()
+            .filter(|(_, t)| *targets.entry(t).or_insert_with(|| types.iter().any(|ty| self.is(ty, t, 0))))
+            .map(|(s, _)| s.as_str())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Whether `domain` is one of `names`, or in an attribute that is.
+    pub fn is_any(&self, domain: &str, names: &[&str]) -> bool {
+        let domain = self.resolve(domain);
+        names.iter().any(|n| self.is(domain, n, 0))
+    }
+
     /// The capabilities the policy lets `domain` use (its own rules and those of the attributes it is in).
     /// None: the policy does not hold this domain to its rules.
     pub fn capabilities(&self, domain: &str) -> Option<u64> {
@@ -718,13 +740,7 @@ impl Rules {
     /// the policy does not mark as a HAL's server (those start on demand, whatever their script declares).
     pub fn driver_half(&self, s: &crate::Service, dirs: &[&str]) -> bool {
         let types: Vec<&str> = dirs.iter().flat_map(|d| self.policy.types_under("sysfs", d)).collect();
-        self.driver_half_of(s, &types)
-    }
-
-    /// As [`Rules::driver_half`], for a driver whose files carry `types` (the labels of what the kernel shows
-    /// of it on this phone, [`Policy::label_of`]).
-    pub fn driver_half_of(&self, s: &crate::Service, types: &[&str]) -> bool {
-        self.own_daemon(s).is_some_and(|domain| types.iter().any(|t| self.policy.may_write(&domain, t)))
+        self.own_daemon(s).is_some_and(|domain| self.policy.is_any(&domain, &self.policy.writers(&types)))
     }
 
     /// The most capabilities service `s` can ever need: those the vendor's policy lets its domain use. On
@@ -748,14 +764,15 @@ impl Rules {
     /// off, of a class Android starts, not a HAL's server by its script or by the policy (those start on
     /// demand), not a shell.
     pub fn own_daemon(&self, s: &crate::Service) -> Option<String> {
-        let path = s.argv.first()?;
-        let domain = self.domain_of_start(path, s.seclabel.as_deref())?;
-        let own = !s.disabled
+        // What the script says first: a label is looked up among all of the policy's.
+        let boots = !s.disabled
             && s.interfaces.is_empty()
             && s.registers.is_empty()
-            && s.classes.iter().any(|c| BOOT_CLASSES.contains(&c.as_str()))
-            && !self.policy.is_a(&domain, HAL_SERVERS)
-            && !self.files.label(path).is_some_and(|l| SHELLS.contains(&l));
+            && s.classes.iter().any(|c| BOOT_CLASSES.contains(&c.as_str()));
+        let path = s.argv.first().filter(|_| boots)?;
+        let domain = self.domain_of_start(path, s.seclabel.as_deref())?;
+        let own =
+            !self.policy.is_a(&domain, HAL_SERVERS) && !self.files.label(path).is_some_and(|l| SHELLS.contains(&l));
         own.then_some(domain)
     }
 
@@ -871,6 +888,12 @@ mod tests {
         assert_eq!(p.label_of("sysfs", "/devices/virtual/net"), None, "only the root's label: not its own");
         assert_eq!(p.label_of("proc", "/devices/virtual/thermal"), None);
         assert!(p.may_write("heat", "sysfs_heat"));
+        // Asked the other way round, the answer is the same.
+        for d in ["heat", "cool", "init", "nobody"] {
+            for t in ["sysfs_heat", "node", "sysfs", "nothing"] {
+                assert_eq!(p.is_any(d, &p.writers(&[t])), p.may_write(d, t), "{d} {t}");
+            }
+        }
         // May write the label of all of sysfs, may only read this directory's own: not its writer.
         assert!(!p.may_write("cool", "sysfs_heat"));
         p.read("(type node)(allow heat node (chr_file (ioctl read write open)))(allow cool node (chr_file (read)))");
