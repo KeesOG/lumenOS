@@ -10,6 +10,7 @@ description = "Lumen's hwbinder service manager: the context manager of /dev/hwb
 lsys = { path = "../lsys" }
 binder = { path = "../binder" }
 vintf = { path = "../vintf" }
+vendorrc = { path = "../vendorrc" }
 
 [lints]
 workspace = true

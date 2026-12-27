@@ -195,6 +195,25 @@ impl Parcel {
 
     /// A binder this process holds as `handle`, passed on with the stability word it came with (a service
     /// manager hands a HAL out as the HAL marked itself). `None`: null.
+    /// A service (or none) in the union newer managers answer with, as AIDL writes a value that is there: a one before
+    /// each structure, the arm's number, and a structure's length, itself counted, at its head.
+    pub fn aidl_service(&mut self, wire: Wire, union: Union, held: Option<(u32, u32)>) {
+        self.i32(1);
+        self.i32(0);
+        if union == Union::Binder {
+            return self.aidl_remote(wire, held);
+        }
+        self.i32(1);
+        let at = self.len();
+        self.i32(0);
+        self.aidl_remote(wire, held);
+        self.bool(false);
+        let size = (self.data.len().saturating_sub(at) as i32).to_le_bytes();
+        if let Some(head) = self.data.get_mut(at..at.saturating_add(4)) {
+            head.copy_from_slice(&size);
+        }
+    }
+
     pub fn aidl_remote(&mut self, wire: Wire, held: Option<(u32, u32)>) {
         match held {
             Some((handle, word)) => {
@@ -379,8 +398,22 @@ pub struct Codes {
     pub register_client_callback: Option<u32>,
     pub try_unregister_service: Option<u32>,
     pub get_service_debug_info: Option<u32>,
+    /// `getService2` and `checkService2`: the service inside a union.
+    pub get2: Option<u32>,
+    pub check2: Option<u32>,
+    /// How that union is written; None: this release has none.
+    pub union: Option<Union>,
     /// Replies begin with a `binder::Status` (the AIDL service manager, Android 11+).
     pub status: bool,
+}
+
+/// The union newer managers answer a lookup with (AOSP `android/os/Service.aidl`), by what its first arm holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Union {
+    /// The binder (Android 15's first quarterly release).
+    Binder,
+    /// A structure of the binder and whether its service is a lazy one (from the second on).
+    WithMetadata,
 }
 
 /// A service manager method, by the name its code stands for.
@@ -388,6 +421,9 @@ pub struct Codes {
 pub enum Method {
     Get,
     Check,
+    /// As the two above, answered with the union.
+    Get2,
+    Check2,
     Add,
     List,
     RegisterForNotifications,
@@ -408,7 +444,10 @@ impl Codes {
         use Method as M;
         let all = [
             (Some(self.get), M::Get),
-            (Some(self.check), M::Check),
+            // (Android 15's quarterly releases: `checkService` itself answers with the union.)
+            (Some(self.check), if self.union.is_some() && self.check2.is_none() { M::Check2 } else { M::Check }),
+            (self.get2, M::Get2),
+            (self.check2, M::Check2),
             (Some(self.add), M::Add),
             (Some(self.list), M::List),
             (self.register_for_notifications, M::RegisterForNotifications),
@@ -423,6 +462,58 @@ impl Codes {
             (self.get_service_debug_info, M::GetServiceDebugInfo),
         ];
         all.into_iter().find(|(c, _)| *c == Some(code)).map(|(_, m)| m)
+    }
+
+    /// The codes of this phone's libbinder, the library its drivers call the manager with. Android 15 changed them in
+    /// a quarterly release, under the same version number: from 15 on, what is in the library's own text says it.
+    pub fn of_phone(wire: Wire) -> Codes {
+        let c = Codes::for_sdk(wire.sdk);
+        if wire.sdk < 35 {
+            return c;
+        }
+        let part = if wire.vendor { "vendor" } else { "system" };
+        let library = ["lib64", "lib"].iter().find_map(|l| std::fs::read(format!("/{part}/{l}/libbinder.so")).ok());
+        match library {
+            Some(text) => c.with_library(&text),
+            // Not to be read: as the first release of that number.
+            None if wire.sdk == 35 => c,
+            None => c.moved(true, Union::WithMetadata),
+        }
+    }
+
+    fn with_library(self, text: &[u8]) -> Codes {
+        let has = |name: &[u8]| text.windows(name.len()).any(|w| w == name);
+        if !has(b"BpServiceManager11getService2E") {
+            return self;
+        }
+        let union = if has(b"ServiceWithMetadata") { Union::WithMetadata } else { Union::Binder };
+        self.moved(has(b"BpServiceManager13checkService2E"), union)
+    }
+
+    /// Android 14's codes with `getService2` put in after the first method, and `checkService2` after the next.
+    fn moved(self, check2: bool, union: Union) -> Codes {
+        let by = if check2 { 2 } else { 1 };
+        let on = |c: Option<u32>| c.and_then(|c| c.checked_add(by));
+        Codes {
+            get: 1,
+            get2: Some(2),
+            check: 3,
+            check2: check2.then_some(4),
+            union: Some(union),
+            add: self.add.saturating_add(by),
+            list: self.list.saturating_add(by),
+            register_for_notifications: on(self.register_for_notifications),
+            unregister_for_notifications: on(self.unregister_for_notifications),
+            is_declared: on(self.is_declared),
+            get_declared_instances: on(self.get_declared_instances),
+            updatable_via_apex: on(self.updatable_via_apex),
+            get_updatable_names: on(self.get_updatable_names),
+            get_connection_info: on(self.get_connection_info),
+            register_client_callback: on(self.register_client_callback),
+            try_unregister_service: on(self.try_unregister_service),
+            get_service_debug_info: on(self.get_service_debug_info),
+            status: self.status,
+        }
     }
 
     pub fn for_sdk(sdk: u32) -> Codes {
@@ -441,6 +532,9 @@ impl Codes {
             register_client_callback: None,
             try_unregister_service: None,
             get_service_debug_info: None,
+            get2: None,
+            check2: None,
+            union: None,
             status: false,
         };
         if sdk <= 29 {
@@ -497,7 +591,7 @@ pub struct ServiceManager {
 impl ServiceManager {
     pub fn open(dev: &str, wire: Wire) -> std::io::Result<ServiceManager> {
         let binder = Binder::open(dev)?;
-        Ok(ServiceManager { binder, wire, codes: Codes::for_sdk(wire.sdk), looper: std::sync::Once::new() })
+        Ok(ServiceManager { binder, wire, codes: Codes::of_phone(wire), looper: std::sync::Once::new() })
     }
 
     /// `dev`'s manager in the encoding the phone's partitions say it speaks.
@@ -567,6 +661,12 @@ impl ServiceManager {
         let mut d = r.reader();
         if self.codes.status {
             d.aidl_status()?;
+        }
+        if self.codes.method(code) == Some(Method::Check2) {
+            // The union: there, its arm, and for the newer one the structure's own two words.
+            for _ in 0..if self.codes.union == Some(Union::WithMetadata) { 4 } else { 2 } {
+                d.i32()?;
+            }
         }
         // The reference is taken while the reply, which holds one too, is alive.
         Ok(match d.aidl_binder(self.wire)? {
@@ -732,6 +832,44 @@ mod tests {
         let mut got = got;
         assert_eq!(got[0].fds.pop().unwrap().into_raw_fd(), fd);
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn the_quarterly_releases_codes_come_from_the_library() {
+        let lib = |names: &[&str]| Codes::for_sdk(35).with_library(names.join("\0").as_bytes());
+        let get2 = "_ZN7android2os16BpServiceManager11getService2ERKNSt3__112basic";
+        let check2 = "_ZN7android2os16BpServiceManager13checkService2ERKNSt3__112basic";
+        let meta = "_ZTVN7android2os19ServiceWithMetadataE";
+        assert_eq!(lib(&["_ZN7android2os16BpServiceManager10addServiceE"]), Codes::for_sdk(35));
+        // The methods as AOSP lists them, from code 1 on.
+        use Method as M;
+        let order = |c: Codes| (1..=6).map(|n| c.method(n)).collect::<Vec<_>>();
+        let first = lib(&[get2]);
+        assert_eq!(first.union, Some(Union::Binder));
+        let want = [M::Get, M::Get2, M::Check2, M::Add, M::List, M::RegisterForNotifications];
+        assert_eq!(order(first), want.map(Some));
+        assert_eq!((first.is_declared, first.get_service_debug_info), (Some(8), Some(15)));
+        assert_eq!(lib(&[get2, meta]).union, Some(Union::WithMetadata));
+        let sixteen = lib(&[get2, check2, meta]);
+        assert_eq!(order(sixteen), [M::Get, M::Get2, M::Check, M::Check2, M::Add, M::List].map(Some));
+        assert_eq!((sixteen.is_declared, sixteen.get_service_debug_info), (Some(9), Some(16)));
+        assert_eq!(sixteen.method(17), None);
+    }
+
+    #[test]
+    fn a_service_in_its_union() {
+        let w = Wire { sdk: 36, vendor: false };
+        let words = |u| {
+            let mut p = Parcel::default();
+            p.aidl_service(w, u, None);
+            let mut d = p.reader();
+            let head: Vec<i32> = (0..if u == Union::Binder { 2 } else { 4 }).map(|_| d.i32().unwrap()).collect();
+            assert!(matches!(d.aidl_binder(w).unwrap().0, Obj::Null));
+            (head, d.remaining(), p.len())
+        };
+        assert_eq!(words(Union::Binder), (vec![1, 0], 0, 8 + 28));
+        // The structure: its length word, a binder with its stability word, the flag.
+        assert_eq!(words(Union::WithMetadata), (vec![1, 0, 1, 4 + 28 + 4], 4, 12 + 4 + 28 + 4));
     }
 
     #[test]

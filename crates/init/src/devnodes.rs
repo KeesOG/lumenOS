@@ -65,6 +65,16 @@ fn add(get: &dyn Fn(&str) -> Option<String>, kind: u32) -> io::Result<(bool, boo
     {
         lock(&path);
     }
+    // Shared memory's device goes by a second name with this start's number in it, the one Android's C library opens
+    // since 10 (AOSP `init/devices.cpp`, `HandleAshmemUevent`).
+    if node
+        && name == "ashmem"
+        && let Ok(id) = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        && node_name(id.trim())
+    {
+        let second = format!("ashmem{}", id.trim());
+        let _ = lsys::make_node(&format!("/dev/{second}"), kind, 0o666, ma, mi);
+    }
     if node {
         changed();
     }
@@ -314,6 +324,42 @@ pub fn listener() -> io::Result<fs::File> {
     Ok(fs::File::from(lsys::uevent_socket()?))
 }
 
+/// The three devices drivers talk to each other over.
+const BINDERS: [&str; 3] = ["binder", "hwbinder", "vndbinder"];
+
+/// Kernels with a filesystem for binder (`CONFIG_ANDROID_BINDERFS`: Google's generic ones and most makers' since 4.14)
+/// make its devices only in a mount of it: mounted, each linked where the drivers open it and open to all, as binder
+/// itself says who may call whom. None: this kernel makes them itself.
+pub fn binder() -> Option<String> {
+    let known = std::fs::read_to_string("/proc/filesystems").unwrap_or_default();
+    known.lines().any(|l| l.split_whitespace().last() == Some("binder")).then(|| {
+        const AT: &str = "/dev/binderfs";
+        // (Without `nodev`: its files are devices.)
+        let mounted = std::fs::create_dir_all(AT).and_then(|()| lsys::mount_fs("binder", AT, "binder", 0, ""));
+        if let Err(e) = mounted {
+            return format!("binder's filesystem: {e}: no driver can be spoken to");
+        }
+        link_binders(std::path::Path::new(AT), std::path::Path::new("/dev"))
+    })
+}
+
+fn link_binders(from: &std::path::Path, dev: &std::path::Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut made, mut failed) = (vec![], vec![]);
+    for name in BINDERS {
+        let (real, link) = (from.join(name), dev.join(name));
+        let _ = std::fs::remove_file(&link);
+        let done = std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o666))
+            .and_then(|()| std::os::unix::fs::symlink(&real, &link));
+        match done {
+            Ok(()) => made.push(name.to_string()),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    let failed = if failed.is_empty() { String::new() } else { format!("; not there: {}", failed.join(", ")) };
+    format!("binder's filesystem: {}{failed}", made.join(", "))
+}
+
 /// The kernel's device events, served on a thread of their own (D117): nodes are made and firmware requests
 /// answered whatever init's loop is busy with (a driver being loaded there may ask for its firmware and wait
 /// for the answer). The loop is told of each event through `tell`.
@@ -393,6 +439,19 @@ impl Hotplug {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binders_devices_are_linked_where_drivers_open_them() {
+        let root = std::env::temp_dir().join(format!("lumen-binderfs-{}", std::process::id()));
+        let (from, dev) = (root.join("binderfs"), root.join("dev"));
+        [&from, &dev].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        ["binder", "hwbinder"].iter().for_each(|n| std::fs::write(from.join(n), n).unwrap());
+        std::fs::write(dev.join("binder"), "stale").unwrap();
+        let line = link_binders(&from, &dev);
+        assert!(line.contains("binder, hwbinder; not there: vndbinder"), "{line}");
+        assert_eq!(std::fs::read_to_string(dev.join("binder")).unwrap(), "binder");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn only_the_phones_own_whole_disks_are_hidden() {

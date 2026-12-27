@@ -166,6 +166,9 @@ const STORAGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The partitions a phone without `super` keeps its system and vendor files on (Treble's names), in mount order.
 const PLAIN: [&str; 6] = ["system", "vendor", "odm", "product", "system_ext", PROGRAMS];
 
+/// The partitions of a phone that are mounted over what a ramdisk has at their place.
+const COVERS: [&str; 6] = ["vendor", "odm", "vendor_dlkm", "odm_dlkm", "system_dlkm", "product"];
+
 /// The partition that holds Lumen's programs (D103), a logical one in `super` or a plain one by that name. It
 /// is opened only through dm-verity with the root from the signed ramdisk, and mounted where the ramdisk would
 /// otherwise carry the programs itself.
@@ -586,9 +589,11 @@ fn mount_at(
         _ => format!("/{at}"),
     };
     // The partition table names its partitions and is not verified yet (D19): one called "dev", "proc" or "lumen"
-    // must not be mounted over ours. A mount point is a directory with nothing in it.
+    // must not be mounted over ours. A mount point is a directory with nothing in it, but for the partitions Android
+    // itself has: a maker's ramdisk may bring files for its recovery where those go (`/vendor_dlkm/etc`), and they are
+    // covered.
     fs::create_dir_all(&target)?;
-    if fs::read_dir(&target)?.next().is_some() {
+    if !COVERS.contains(&at) && fs::read_dir(&target)?.next().is_some() {
         return Err(other(format!("{target} is in use: not mounted")));
     }
     let opts = if fs_type == "ext4" { "noload" } else { "" }; // read-only image: never replay a journal

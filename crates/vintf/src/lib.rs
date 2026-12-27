@@ -13,6 +13,7 @@
     deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::arithmetic_side_effects)
 )]
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 mod xml;
 use xml::Element;
@@ -54,8 +55,25 @@ pub struct Manifest {
     pub files: Vec<PathBuf>,
 }
 
-/// Where manifests live, under a root (`/` on the phone).
-pub fn manifest_files(root: &Path) -> Vec<(PathBuf, Option<String>)> {
+/// Which of a maker's models this is: phones that share their software keep a manifest for each.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Model {
+    vendor: String,
+    odm: String,
+}
+
+impl Model {
+    /// As the phone's properties say it now. (Many makers' scripts set the first one while the phone starts.)
+    pub fn of(prop: &dyn Fn(&str) -> Option<String>) -> Model {
+        // A file's name is made of it.
+        let get = |n: &str| prop(n).filter(|v| !v.contains('/')).unwrap_or_default();
+        Model { vendor: get("ro.boot.product.vendor.sku"), odm: get("ro.boot.product.hardware.sku") }
+    }
+}
+
+/// Where the manifests of the phone's drivers live, under a root (`/` on the phone), in the order of Android's own
+/// reader (`VintfObject`): of one partition's lists the first there is, and every fragment.
+pub fn manifest_files(root: &Path, model: &Model) -> Vec<(PathBuf, Option<String>)> {
     let mut out = vec![];
     let mut one = |p: PathBuf, apex: Option<String>| {
         if p.is_file() {
@@ -75,14 +93,30 @@ pub fn manifest_files(root: &Path) -> Vec<(PathBuf, Option<String>)> {
             out(p, apex.clone());
         }
     };
-    for part in ["vendor", "odm", "system", "system_ext", "product"] {
-        one(root.join(part).join("etc/vintf/manifest.xml"), None);
+    let first = |names: &[(&str, &str)]| {
+        names
+            .iter()
+            .filter_map(|(file, sku)| match (file.contains("{}"), sku.is_empty()) {
+                (true, true) => None,
+                _ => Some(root.join(file.replace("{}", sku))),
+            })
+            .find(|p| p.is_file())
+    };
+    let vendor = first(&[
+        ("vendor/etc/vintf/manifest_{}.xml", &model.vendor),
+        ("vendor/etc/vintf/manifest.xml", ""),
+        ("vendor/manifest.xml", ""), // Android 8
+    ]);
+    let odm = first(&[
+        ("odm/etc/vintf/manifest_{}.xml", &model.odm),
+        ("odm/etc/vintf/manifest.xml", ""),
+        ("odm/etc/manifest_{}.xml", &model.odm),
+        ("odm/etc/manifest.xml", ""),
+    ]);
+    for (list, part) in [(vendor, "vendor"), (odm, "odm")] {
+        list.into_iter().for_each(|p| one(p, None));
         dir(root.join(part).join("etc/vintf/manifest"), None, &mut one);
     }
-    // Android 8: one file per partition.
-    one(root.join("vendor/manifest.xml"), None);
-    one(root.join("odm/etc/manifest.xml"), None);
-    one(root.join("system/manifest.xml"), None);
     // Vendor APEXes (activated under /apex, by name; `@version` directories are the same APEX again).
     let mut apexes: Vec<PathBuf> =
         std::fs::read_dir(root.join("apex")).into_iter().flatten().flatten().map(|e| e.path()).collect();
@@ -98,14 +132,23 @@ pub fn manifest_files(root: &Path) -> Vec<(PathBuf, Option<String>)> {
 }
 
 impl Manifest {
-    /// Every manifest under `root`, merged.
-    pub fn load(root: &Path) -> Manifest {
+    /// Every manifest of the drivers of this `model` under `root`, merged.
+    pub fn load(root: &Path, model: &Model) -> Manifest {
         let mut m = Manifest::default();
-        for (p, apex) in manifest_files(root) {
+        for (p, apex) in manifest_files(root, model) {
             if let Ok(s) = std::fs::read_to_string(&p) {
                 m.add(&s, apex.as_deref());
                 m.files.push(p);
             }
+        }
+        // Android's own list: of its services none runs here, and a driver told that one is declared waits for it for
+        // ever. Its libraries that a program loads into itself do work (`android.hidl.memory`).
+        if let Ok(s) = std::fs::read_to_string(root.join("system/etc/vintf/manifest.xml"))
+            .or_else(|_| std::fs::read_to_string(root.join("system/manifest.xml")))
+        {
+            let mut android = Manifest::default();
+            android.add(&s, None);
+            m.entries.extend(android.entries.into_iter().filter(|e| e.transport == Some(Transport::Passthrough)));
         }
         m
     }
@@ -132,8 +175,9 @@ impl Manifest {
         };
         let apex = hal.attr("updatable-via-apex").or(apex).map(str::to_string);
         let versions: Vec<(u32, u32)> = hal.children("version").filter_map(|v| version(v.text())).collect();
+        let mut found = vec![];
         let mut add = |version: (u32, u32), interface: &str, instance: &str| {
-            let e = Entry {
+            found.push(Entry {
                 format,
                 package: package.to_string(),
                 version,
@@ -141,10 +185,7 @@ impl Manifest {
                 instance: instance.to_string(),
                 transport,
                 apex: apex.clone(),
-            };
-            if !self.entries.contains(&e) {
-                self.entries.push(e);
-            }
+            });
         };
         let declared = if versions.is_empty() { vec![(0, 0)] } else { versions };
         for i in hal.children("interface") {
@@ -167,6 +208,18 @@ impl Manifest {
             };
             if let Some((iface, inst)) = rest.split_once('/') {
                 add(v, iface, inst);
+            }
+        }
+        // A later list may take an earlier one's place: for the major versions it names, or, naming no instance and
+        // no version, for the whole driver (`HalManifest::shouldAdd`, `ManifestHal::isDisabledHal`).
+        if hal.attr("override") == Some("true") {
+            let all = format == Format::Aidl || (found.is_empty() && hal.children("version").next().is_none());
+            let majors: Vec<u32> = declared.iter().map(|v| v.0).chain(found.iter().map(|e| e.version.0)).collect();
+            self.entries.retain(|e| e.package != package || !(all || majors.contains(&e.version.0)));
+        }
+        for e in found {
+            if !self.entries.contains(&e) {
+                self.entries.push(e);
             }
         }
     }
@@ -214,6 +267,45 @@ impl Manifest {
             .filter(|e| e.format == Format::Aidl && e.package == package && e.interface == iface)
             .map(|e| e.instance.clone())
             .collect()
+    }
+}
+
+/// The manifest as it is now: a maker's script may say which model the phone is after the managers started, and then
+/// that model's list counts.
+pub struct Live {
+    root: PathBuf,
+    prop: fn(&str) -> Option<String>,
+    /// Changes with every property set.
+    stamp: fn() -> Option<u32>,
+    read: Mutex<Read>,
+}
+
+struct Read {
+    stamp: Option<u32>,
+    model: Model,
+    manifest: Arc<Manifest>,
+}
+
+impl Live {
+    pub fn new(root: &Path, prop: fn(&str) -> Option<String>, stamp: fn() -> Option<u32>) -> Live {
+        let at = stamp();
+        let model = Model::of(&prop);
+        let manifest = Arc::new(Manifest::load(root, &model));
+        Live { root: root.to_path_buf(), prop, stamp, read: Mutex::new(Read { stamp: at, model, manifest }) }
+    }
+
+    pub fn now(&self) -> Arc<Manifest> {
+        let at = (self.stamp)();
+        let mut read = self.read.lock().unwrap_or_else(|p| p.into_inner());
+        if read.stamp != at {
+            let model = Model::of(&self.prop);
+            if read.model != model {
+                read.manifest = Arc::new(Manifest::load(&self.root, &model));
+                read.model = model;
+            }
+            read.stamp = at;
+        }
+        read.manifest.clone()
     }
 }
 
@@ -281,6 +373,23 @@ mod tests {
     }
 
     #[test]
+    fn a_later_list_takes_an_earlier_ones_place() {
+        let hal = |attr: &str, inner: &str| {
+            format!(
+                "<manifest><hal format=\"hidl\"{attr}><name>a.b</name><transport>hwbinder</transport>{inner}</hal></manifest>"
+            )
+        };
+        let mut m = Manifest::default();
+        m.add(&hal("", "<fqname>@1.0::IX/default</fqname><fqname>@2.0::IX/default</fqname>"), None);
+        m.add(&hal(" override=\"true\"", "<fqname>@1.1::IX/other</fqname>"), None);
+        assert_eq!(m.transport("a.b@1.0::IX", "default"), None);
+        assert_eq!(m.instances("a.b@1.0::IX"), ["other"]);
+        assert_eq!(m.instances("a.b@2.0::IX"), ["default"]);
+        m.add(&hal(" override=\"true\"", ""), None);
+        assert!(m.entries.is_empty(), "taken away whole");
+    }
+
+    #[test]
     fn aidl_entries_and_apex() {
         let mut m = Manifest::default();
         m.add(VENDOR, None);
@@ -308,8 +417,29 @@ mod tests {
             "<manifest><hal format=\"aidl\"><name>android.hardware.graphics.composer3</name><fqname>IComposer/default</fqname></hal></manifest>",
         );
         w("apex/com.vendor.gfx@1/etc/vintf/gfx.xml", "<manifest/>");
-        let m = Manifest::load(&root);
-        assert_eq!(m.files.len(), 3);
+        w("system/etc/vintf/manifest.xml", VENDOR);
+        let hal = |n: &str| {
+            format!("<manifest><hal format=\"aidl\"><name>{n}</name><fqname>IX/default</fqname></hal></manifest>")
+        };
+        w("vendor/etc/vintf/manifest_big.xml", &hal("big"));
+        w("odm/etc/manifest.xml", &hal("odm.old"));
+        w("odm/etc/vintf/manifest_two.xml", &hal("odm.two"));
+        // A model's own list takes the place of the common one; fragments count for all.
+        let props = |n: &str| match n {
+            "ro.boot.product.vendor.sku" => Some("big".to_string()),
+            "ro.boot.product.hardware.sku" => Some("two".to_string()),
+            _ => None,
+        };
+        let m = Manifest::load(&root, &Model::of(&props));
+        assert!(m.aidl("big.IX/default").is_some() && m.aidl("odm.two.IX/default").is_some());
+        assert!(m.aidl("odm.old.IX/default").is_none() && m.transport("a.b@1.0::IX", "default").is_some());
+        assert!(m.aidl("android.hardware.power.IPower/default").is_none());
+        // A model without a list of its own has the common one.
+        assert!(Manifest::load(&root, &Model::of(&|_| Some("else".into()))).aidl("odm.old.IX/default").is_some());
+        assert_eq!(Model::of(&|_| Some("../x".into())), Model::default());
+        std::fs::remove_dir_all(root.join("odm")).unwrap();
+        let m = Manifest::load(&root, &Model::default());
+        assert_eq!(m.files.len(), 3, "not Android's own");
         assert_eq!(m.transport("a.b@1.0::IX", "default"), Some(Transport::Hwbinder));
         let gfx = m.aidl("android.hardware.graphics.composer3.IComposer/default").unwrap();
         assert_eq!(gfx.apex.as_deref(), Some("com.vendor.gfx"));

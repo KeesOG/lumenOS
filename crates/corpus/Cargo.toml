@@ -10,6 +10,7 @@ description = "Dev tool (D91): runs every vendor-edge reader over the unpacked f
 apex = { path = "../apex" }
 avb = { path = "../avb" }
 bootimg = { path = "../bootimg" }
+gles = { path = "../gles" }
 lp = { path = "../lp" }
 modlist = { path = "../modlist" }
 vendorrc = { path = "../vendorrc" }

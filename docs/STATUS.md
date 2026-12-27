@@ -1,12 +1,11 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D146
+**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D147
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
 - 0 late frames of 4,219 in the last run: apps, home, switcher (docs/SPEED.md part 6).
-- Corpus: 393 phones (378 Lineage) read by Lumen's readers; 396 gaps, 378 of them no full policy in the files.
-  No second phone has run it.
+- Corpus: 393 phones (378 Lineage) read; 396 gaps, 378 of them no full policy. No second phone has run it.
 ## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md)
 - Glass and one light for every app, one-space navigation with morphs, home cards + library, living type,
   haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
@@ -25,7 +24,8 @@
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
 5. Whole-system audit (12-27, AUDIT.md B1–B61): home 4.42 → 2.90 s after the kernel. Driver
-   system audited (AUDIT.md V): 26 items, next V1–V4. Open: B21, B27, B29, B30, B46, B47, B60. B54 (D146): built, unrun.
+   system audited (AUDIT.md V): 32 items, start-up blockers fixed, next V5.
+   Open: B21, B27, B29, B30, B46, B47, B60. B54 (D146): built, unrun.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

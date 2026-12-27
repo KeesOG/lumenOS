@@ -159,6 +159,9 @@ fn main() {
         }
         Err(e) => log(&format!("/dev: {e}")),
     }
+    if let Some(l) = devnodes::binder() {
+        log(&l);
+    }
     let logsink = logsink::bind().map_err(|e| log(&format!("log socket: {e}")));
     let power_sock = shutdown::bind().map_err(|e| log(&format!("power socket: {e}"))).ok();
     let prop_sock = propsvc::bind().map_err(|e| log(&format!("property service: {e}"))).ok();

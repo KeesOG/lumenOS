@@ -17,7 +17,7 @@ const WANT: [&str; 2] = ["android.hardware.graphics.allocator", "android.hardwar
 pub fn run(secs: u64) {
     let t0 = Instant::now();
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
-    let manifest = Manifest::load(Path::new("/"));
+    let manifest = Manifest::load(Path::new("/"), &vintf::Model::of(&vendorrc::prop));
     // The newest declared version of each wanted package, over hwbinder.
     let mut targets = vec![];
     for pkg in WANT {

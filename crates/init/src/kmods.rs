@@ -104,13 +104,15 @@ pub fn first_stage() -> (Vec<String>, usize) {
     (lines, 0)
 }
 
-/// The modules on the partitions, after storage: the load lists of `vendor_dlkm` and `odm_dlkm`, and of `vendor`
+/// The modules on the partitions, after storage: the load lists of `system_dlkm` (the generic kernel's own, which the
+/// maker's need: `rfkill` for Wi-Fi), `vendor_dlkm` and `odm_dlkm`, and of `vendor`
 /// when it has its own (each directory once: on many phones `/vendor/lib/modules` is a link to `vendor_dlkm`'s).
 pub fn partitions() -> Vec<String> {
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let mut seen = Vec::new();
     let mut lines = Vec::new();
-    for dir in ["/vendor_dlkm/lib/modules", "/odm_dlkm/lib/modules", "/vendor/lib/modules"] {
+    for dir in ["/system_dlkm/lib/modules", "/vendor_dlkm/lib/modules", "/odm_dlkm/lib/modules", "/vendor/lib/modules"]
+    {
         let Ok(real) = fs::canonicalize(dir) else { continue };
         if seen.contains(&real) {
             continue;

@@ -58,8 +58,8 @@ struct Manager {
     binder: Arc<Binder>,
     wire: Wire,
     codes: aidl::Codes,
-    /// Empty on `/dev/vndbinder` (vndservicemanager declares nothing).
-    manifest: vintf::Manifest,
+    /// None on `/dev/vndbinder` (vndservicemanager declares nothing).
+    manifest: Option<vintf::Live>,
     vintf_checks: bool,
     registry: Mutex<Registry<Held>>,
     watched: Mutex<HashSet<u32>>,
@@ -75,6 +75,10 @@ fn tell_init(line: &str) {
 }
 
 impl Manager {
+    fn declared(&self) -> Arc<vintf::Manifest> {
+        self.manifest.as_ref().map(|m| m.now()).unwrap_or_default()
+    }
+
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry<Held>> {
         self.registry.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -137,14 +141,21 @@ impl Manager {
             }
         };
         match m {
-            Method::Get | Method::Check => {
+            Method::Get | Method::Check | Method::Get2 | Method::Check2 => {
                 let name = d.string16().map_err(malformed)?.unwrap_or_default();
                 let found = self.registry().get(&name).map(|s| (s.binder.handle, s.word));
-                if found.is_none() && m == Method::Get && registry::valid_name(&name) && lsys::initlink::plain(&name) {
+                if found.is_none()
+                    && matches!(m, Method::Get | Method::Get2)
+                    && registry::valid_name(&name)
+                    && lsys::initlink::plain(&name)
+                {
                     tell_init(&format!("start aidl/{name}"));
                 }
                 ok(r);
-                r.aidl_remote(self.wire, found);
+                match self.codes.union.filter(|_| matches!(m, Method::Get2 | Method::Check2)) {
+                    Some(u) => r.aidl_service(self.wire, u, found),
+                    None => r.aidl_remote(self.wire, found),
+                }
             }
             Method::Add => {
                 let name = self.name(d)?;
@@ -157,7 +168,7 @@ impl Manager {
                 let priority = d.i32().unwrap_or(aidl::PRIORITY_ALL);
                 if self.vintf_checks
                     && self.wire.level_of(word) == Level::Vintf as u32
-                    && self.manifest.aidl(&name).is_none()
+                    && self.declared().aidl(&name).is_none()
                 {
                     return fail(aidl::EX_ILLEGAL_ARGUMENT, format!("{name} is VINTF-stable but not declared"));
                 }
@@ -212,23 +223,23 @@ impl Manager {
             Method::IsDeclared => {
                 let name = d.string16().map_err(malformed)?.unwrap_or_default();
                 ok(r);
-                r.bool(self.manifest.aidl(&name).is_some());
+                r.bool(self.declared().aidl(&name).is_some());
             }
             Method::GetDeclaredInstances => {
                 let ty = d.string16().map_err(malformed)?.unwrap_or_default();
-                let v = self.manifest.aidl_instances(&ty);
+                let v = self.declared().aidl_instances(&ty);
                 ok(r);
                 r.aidl_strings(Some(&v.iter().map(String::as_str).collect::<Vec<_>>()));
             }
             Method::UpdatableViaApex => {
                 let name = d.string16().map_err(malformed)?.unwrap_or_default();
                 ok(r);
-                r.string16(self.manifest.aidl(&name).and_then(|e| e.apex.as_deref()));
+                r.string16(self.declared().aidl(&name).and_then(|e| e.apex.as_deref()));
             }
             Method::GetUpdatableNames => {
                 let apex = d.string16().map_err(malformed)?.unwrap_or_default();
                 let v: Vec<String> = self
-                    .manifest
+                    .declared()
                     .entries
                     .iter()
                     .filter(|e| e.format == vintf::Format::Aidl && e.apex.as_deref() == Some(apex.as_str()))
@@ -328,8 +339,16 @@ fn main() {
     let t = std::time::Instant::now();
     let wire = Wire::for_device(&dev, &vendorrc::prop);
     let vnd = dev.ends_with("vndbinder");
-    let manifest = if vnd { vintf::Manifest::default() } else { vintf::Manifest::load(std::path::Path::new(&root)) };
-    let declared = manifest.entries.iter().filter(|e| e.format == vintf::Format::Aidl).count();
+    let manifest =
+        (!vnd).then(|| vintf::Live::new(std::path::Path::new(&root), vendorrc::prop, vendorrc::props::stamp));
+    let declared = manifest
+        .as_ref()
+        .map(|m| m.now())
+        .unwrap_or_default()
+        .entries
+        .iter()
+        .filter(|e| e.format == vintf::Format::Aidl)
+        .count();
     log(&format!(
         "{dev}: Android SDK {} wire ({}), {declared} AIDL instances declared",
         wire.sdk,
@@ -342,7 +361,7 @@ fn main() {
     let m = Arc::new(Manager {
         binder: binder.clone(),
         wire,
-        codes: aidl::Codes::for_sdk(wire.sdk),
+        codes: aidl::Codes::of_phone(wire),
         manifest,
         vintf_checks: !vnd,
         registry: Mutex::default(),

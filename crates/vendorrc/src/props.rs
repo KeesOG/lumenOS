@@ -11,19 +11,20 @@ pub fn prop(name: &str) -> Option<String> {
     }
     let boot_key = if name == "ro.hardware" { Some("hardware") } else { name.strip_prefix("ro.boot.") };
     if let Some(k) = boot_key
-        && let Some(v) = std::fs::read_to_string("/proc/cmdline").ok().and_then(|c| boot_arg(&c, k))
+        && let Some((_, v)) = props::boot::pairs(&props::boot::handover()).find(|(name, _)| *name == k)
     {
-        return Some(v);
+        return Some(v.into_owned());
     }
     ["/vendor/build.prop", "/vendor/default.prop", "/odm/etc/build.prop", "/system/build.prop"]
         .iter()
         .find_map(|f| std::fs::read_to_string(f).ok().and_then(|t| build_prop(&t, name)))
 }
 
-/// `androidboot.<key>=value` of a kernel command line.
-pub fn boot_arg(cmdline: &str, key: &str) -> Option<String> {
-    let want = format!("androidboot.{key}=");
-    cmdline.split_whitespace().find_map(|w| w.strip_prefix(want.as_str())).map(str::to_string)
+/// A number that changes with every property set: the published area's own count of them.
+pub fn stamp() -> Option<u32> {
+    let mut head = [0u8; 8];
+    std::fs::File::open("/dev/__properties__").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).ok()?;
+    head.last_chunk().map(|b| u32::from_le_bytes(*b))
 }
 
 /// The last `name=value` of a build.prop text (later lines override earlier ones).
@@ -74,10 +75,6 @@ mod tests {
 
     #[test]
     fn sources() {
-        let c = "console=ttyS0 androidboot.hardware=mt6765 androidboot.hardwarex=no androidboot.slot=";
-        assert_eq!(boot_arg(c, "hardware").as_deref(), Some("mt6765"));
-        assert_eq!(boot_arg(c, "slot").as_deref(), Some(""));
-        assert_eq!(boot_arg(c, "mode"), None);
         let t = "# c\nro.a=1\nro.ab=2\n ro.a = 3 \n";
         assert_eq!(build_prop(t, "ro.a").as_deref(), Some("3"));
         assert_eq!(build_prop(t, "ro.b"), None);

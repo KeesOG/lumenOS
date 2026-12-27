@@ -26,9 +26,9 @@ const KERNEL: &str = "kernel-6.6-lz4";
 const VENDOR_RAMDISK: &str = "initramfs.img";
 const SOURCE: &str = "https://android.googlesource.com/kernel/prebuilts";
 /// The phone's own storage is on the PCI devices at 5 (virtio) and 6 (a USB controller); another USB controller
-/// at 7 is the "card slot".
+/// at 7 is the "card slot". (A list as bootconfig writes one, and newer MediaTek bootloaders.)
 const BOOTCONFIG: &str = "androidboot.slot_suffix = \"_a\"\nandroidboot.hardware = \"virt\"\n\
-                          androidboot.boot_devices = \"0000:00:05.0,0000:00:06.0\"\n";
+                          androidboot.boot_devices = \"0000:00:05.0\", \"0000:00:06.0\"\n";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Disk {
@@ -286,6 +286,9 @@ pub fn run(device: &str) -> R<()> {
     for d in ["dev", "proc", "sys", "tmp", "lumen"] {
         a.dir(d);
     }
+    // A maker's ramdisk may have files where a partition goes: it is mounted over them.
+    a.dir("vendor");
+    a.file("vendor/in-the-ramdisk", 0o644, b"");
     a.char_dev("dev/console", 0o600, 5, 1);
     let init = build_as(device, "lumen-init", true)?;
     a.file("init", 0o755, &fs::read(&init).map_err(|e| format!("{}: {e}", init.display()))?);
@@ -579,6 +582,8 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     let mut proof = vec![
         line("Lumen's init as PID 1", &["Lumen", "starting"])?,
         line("the vendor's modules loaded from the ramdisk", &["kernel modules: /lib/modules", "loaded"])?,
+        // The generic kernel makes binder's devices only in its filesystem.
+        line("binder's devices", &["binder's filesystem: binder, hwbinder, vndbinder"])?,
     ];
     if late {
         proof.push(line(

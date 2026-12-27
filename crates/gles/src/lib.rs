@@ -240,6 +240,24 @@ pub struct NativeTarget {
     pub fbo: GLuint,
 }
 
+/// The driver among the `files` of a driver folder, as Android's loader looks: for each name the phone gives (`tags`),
+/// one library with all of it (`libGLES_mali.so`: Arm's, on every maker's Mali phones), else one for each interface;
+/// then whichever is there. Android's own software renderer is no driver.
+pub fn driver_among(files: &[String], tags: &[String]) -> Option<(String, String)> {
+    let has = |n: &str| files.iter().any(|f| f == n);
+    let of = |t: &str| {
+        let (one, egl, gles) = (format!("libGLES_{t}.so"), format!("libEGL_{t}.so"), format!("libGLESv2_{t}.so"));
+        if has(&one) { Some((one.clone(), one)) } else { (has(&egl) && has(&gles)).then_some((egl, gles)) }
+    };
+    let mut there: Vec<&str> = files
+        .iter()
+        .filter_map(|f| f.strip_prefix("libGLES_").or_else(|| f.strip_prefix("libEGL_"))?.strip_suffix(".so"))
+        .filter(|t| !matches!(*t, "android" | "swiftshader" | "angle"))
+        .collect();
+    there.sort_unstable();
+    tags.iter().map(String::as_str).chain(there).find_map(of)
+}
+
 /// Where the EGL and GLES libraries are on this device, found from the system, never from a device literal.
 pub fn find_driver() -> Result<(String, String), String> {
     #[cfg(target_os = "android")]
@@ -248,18 +266,14 @@ pub fn find_driver() -> Result<(String, String), String> {
         if let Some(t) = android_prop("ro.hardware.egl") {
             tags.push(t);
         }
+        if let Some(t) = android_prop("ro.board.platform") {
+            tags.push(t);
+        }
         for dir in ["/vendor/lib64/egl", "/system/lib64/egl"] {
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if let Some(t) = n.strip_prefix("libEGL_").and_then(|t| t.strip_suffix(".so")) {
-                    tags.push(t.to_string());
-                }
-            }
-            for t in &tags {
-                let (egl, gles) = (format!("{dir}/libEGL_{t}.so"), format!("{dir}/libGLESv2_{t}.so"));
-                if Path::new(&egl).exists() && Path::new(&gles).exists() {
-                    return Ok((egl, gles));
-                }
+            let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            let files: Vec<String> = files.map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            if let Some((egl, gles)) = driver_among(&files, &tags) {
+                return Ok((format!("{dir}/{egl}"), format!("{dir}/{gles}")));
             }
         }
         Err("no vendor EGL driver found in /vendor/lib64/egl or /system/lib64/egl".into())
@@ -623,5 +637,27 @@ impl Context {
             }
             Ok(p)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_driver_in_one_file_or_two() {
+        let pick = |files: &[&str], tags: &[&str]| {
+            let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            super::driver_among(&own(files), &own(tags))
+        };
+        let two = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(pick(&["libGLES_mali.so"], &["mali"]), two("libGLES_mali.so", "libGLES_mali.so"));
+        assert_eq!(
+            pick(&["libGLES_mali.so", "libGLES_android.so"], &["mt6785"]),
+            two("libGLES_mali.so", "libGLES_mali.so")
+        );
+        let adreno = ["libEGL_adreno.so", "libGLESv1_CM_adreno.so", "libGLESv2_adreno.so", "libq3dtools_adreno.so"];
+        assert_eq!(pick(&adreno, &["adreno"]), two("libEGL_adreno.so", "libGLESv2_adreno.so"));
+        assert_eq!(pick(&adreno, &[]), two("libEGL_adreno.so", "libGLESv2_adreno.so"));
+        assert_eq!(pick(&["libEGL_x.so"], &["x"]), None, "half a driver");
+        assert_eq!(pick(&["libGLES_android.so"], &[]), None);
     }
 }

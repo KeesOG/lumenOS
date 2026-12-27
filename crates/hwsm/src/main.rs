@@ -43,7 +43,7 @@ impl PartialEq for Held {
 
 struct Manager {
     binder: Arc<Binder>,
-    manifest: vintf::Manifest,
+    manifest: vintf::Live,
     book: Mutex<Book<Held>>,
     /// Handles whose death we already watch.
     watched: Mutex<HashSet<u32>>,
@@ -144,7 +144,7 @@ impl Manager {
                 match found {
                     Some(h) => r.handle(h),
                     None => {
-                        if self.manifest.transport(&fq, &inst) == Some(vintf::Transport::Hwbinder)
+                        if self.manifest.now().transport(&fq, &inst) == Some(vintf::Transport::Hwbinder)
                             && lsys::initlink::plain(&fq)
                             && lsys::initlink::plain(&inst)
                         {
@@ -162,7 +162,7 @@ impl Manager {
             }
             code::GET_TRANSPORT => {
                 let (fq, inst) = (d.hidl_string().or_else(bad)?, d.hidl_string().or_else(bad)?);
-                let t = match self.manifest.transport(&fq, &inst) {
+                let t = match self.manifest.now().transport(&fq, &inst) {
                     Some(vintf::Transport::Hwbinder) => hidl::Transport::Hwbinder,
                     Some(vintf::Transport::Passthrough) => hidl::Transport::Passthrough,
                     None => hidl::Transport::Undeclared,
@@ -175,7 +175,7 @@ impl Manager {
                 r.hidl_strings(&v.iter().map(String::as_str).collect::<Vec<_>>());
             }
             code::LIST_MANIFEST_BY_INTERFACE => {
-                let v = self.manifest.instances(&d.hidl_string().or_else(bad)?);
+                let v = self.manifest.now().instances(&d.hidl_string().or_else(bad)?);
                 r.hidl_strings(&v.iter().map(String::as_str).collect::<Vec<_>>());
             }
             code::REGISTER_FOR_NOTIFICATIONS => {
@@ -236,8 +236,9 @@ fn main() {
         }
     }
     let t = std::time::Instant::now();
-    let manifest = vintf::Manifest::load(std::path::Path::new(&root));
-    log(&format!("{} manifest files, {} HAL instances declared", manifest.files.len(), manifest.entries.len()));
+    let manifest = vintf::Live::new(std::path::Path::new(&root), vendorrc::prop, vendorrc::props::stamp);
+    let now = manifest.now();
+    log(&format!("{} manifest files, {} HAL instances declared", now.files.len(), now.entries.len()));
     let binder = match Binder::open(hidl::HWBINDER) {
         Ok(b) => b,
         Err(e) => return log(&format!("{}: {e}", hidl::HWBINDER)),

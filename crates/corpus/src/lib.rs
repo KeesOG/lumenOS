@@ -614,7 +614,7 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
         ),
     );
 
-    let m = vintf::Manifest::load(root);
+    let m = vintf::Manifest::load(root, &vintf::Model::default());
     let count = |f: vintf::Format| m.entries.iter().filter(|e| e.format == f).count();
     let state = if m.entries.is_empty() { State::Gap } else { State::Ok };
     r.put(
@@ -644,6 +644,22 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
             missing.join(" ")
         ),
     );
+
+    // The graphics driver, as `gles` picks it.
+    let folder = root.join("vendor/lib64/egl");
+    let files: Vec<String> = std::fs::read_dir(&folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    if !files.is_empty() {
+        let tags: Vec<String> = ["ro.hardware.egl", "ro.board.platform"].iter().filter_map(|n| lookup(n)).collect();
+        match gles::driver_among(&files, &tags) {
+            Some((egl, gles)) => r.put("egl", State::Ok, format!("{egl} {gles}")),
+            None => r.put("egl", State::Gap, format!("no driver among [{}]", files.join(" "))),
+        }
+    }
 
     // Who serves the AIDL drivers the manifest declares: by a script's `interface` line, else by the policy (B61).
     let (mut by_script, mut by_policy, mut nobody) = (0usize, vec![], vec![]);

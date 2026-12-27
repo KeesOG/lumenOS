@@ -733,10 +733,10 @@ AOSP = android.googlesource.com/platform, LOS = github.com/LineageOS.
 
 | # | Where | What fails | Phones | State, source |
 |---|---|---|---|---|
-| V1 | `gles` `find_driver` | A GPU driver in one file (`libGLES_mali.so`) is never found: no screen. | 62 | Open, CRITICAL, next. AOSP `frameworks/native` `opengl/libs/EGL/Loader.cpp` (8.0 to main): `libGLES_X` before the split names |
-| V2 | `props` `boot.rs` | A bootconfig list (`"a", "b"`) keeps its quotes: the disk is not recognised, the phone does not start. | newer MediaTek | Open, CRITICAL. AOSP `system/core` `fs_mgr/fs_mgr_fstab.cpp` (12, 14) |
-| V3 | `init` `storage.rs` | `/vendor_dlkm`, `/odm_dlkm`, `/odm` are refused where the ramdisk of `vendor_boot` already has files there: their modules never load. | 3 of 5 images; up to 84 | Open, CRITICAL. LOS `android_device_google_zuma` `BoardConfig-common.mk` |
-| V4 | `init` `kmods.rs` | `system_dlkm` is never loaded; Wi-Fi modules need `rfkill` from it (Pixel 9). | 94 name it | Open, HIGH |
+| V1 | `gles` `find_driver` | A GPU driver in one file (`libGLES_mali.so`) is never found: no screen. | 62 | Fixed: one file before the pair, for each name the phone gives, then whichever is there. All 5 driver folders in the corpus give a driver (2 of them one file). AOSP `frameworks/native` `opengl/libs/EGL/Loader.cpp` (8.0 to main) |
+| V2 | `props` `boot.rs` | A bootconfig list (`"a", "b"`) keeps its quotes: the disk is not recognised, the phone does not start. | newer MediaTek | Fixed: bootconfig is read by line, its lists joined with commas as Android's init does. Seen on the virtual phone. AOSP `system/core` `fs_mgr/fs_mgr_fstab.cpp` (12, 14) |
+| V3 | `init` `storage.rs` | `/vendor_dlkm`, `/odm_dlkm`, `/odm` are refused where the ramdisk of `vendor_boot` already has files there: their modules never load. | 3 of 5 images; up to 84 | Fixed: the partitions Android itself has are mounted over what the ramdisk has there; any other name still needs an empty place. `/vendor` seen on the virtual phone. LOS `android_device_google_zuma` `BoardConfig-common.mk` |
+| V4 | `init` `kmods.rs` | `system_dlkm` is never loaded; Wi-Fi modules need `rfkill` from it (Pixel 9). | 94 name it | Fixed: loaded first (no phone with one has run it) |
 | V5 | `init` modules | Modules named only by scripts or `init.insmod.*.cfg` are not loaded (touch, sound, Wi-Fi). | 210 | Open, HIGH (part of U3) |
 | V6 | `wifid` | The first wireless interface by name was taken: `p2p0` before `wlan0`. | 276 name `p2p0` | Fixed: the maker's `wifi.interface`, else `wlan0`. AOSP `hardware/interfaces` `wifi_chip.cpp` (10, main) |
 | V7 | `wifihal`, `vendorrc::wifi` | Wi-Fi drivers and supplicants with AIDL only are not spoken to. | 5 of 15 | Open, HIGH. AOSP `compatibility_matrix.8.xml` |
@@ -759,3 +759,17 @@ AOSP = android.googlesource.com/platform, LOS = github.com/LineageOS.
 | V24 | makers' shell scripts | Processor tuning and a few plain writes in them are lost (D63). | 373 | Open: the plain writes and `modprobe` in our own code |
 | V25 | `power` | The processor floor is judged by a value that newer kernels change a moment later. | not counted | Open |
 | V26 | start pictures (KMS) | The picture may go black between start and shell when the card is closed. | not counted | Open: try on the virtual phone |
+| V27 | `init` | Kernels with a filesystem for binder make its devices only in a mount of it; it was never mounted: no driver could be spoken to at all. | 8 of 11 readable stock kernels; every generic kernel 5.4 to 6.12 | Fixed; seen on the virtual phone (kernel 6.6), a fixed part of its test. AOSP `rootdir/init.rc`, kernel `drivers/android/binderfs.c` |
+| V28 | `sm`, `binder` | The service manager's codes changed inside Android 15 (first quarterly release) and again in 16: drivers would call the wrong method. | every 15 QPR1 and newer | Fixed: from 15 on the phone's own `libbinder.so` says which. Tested on the encoding only, no such phone has run it. AOSP `IServiceManager.aidl`, `Service.aidl` (15, 15 QPR1, QPR2, 16, QPR1, QPR2) |
+| V29 | `vintf`, `sm`, `hwsm` | The driver lists of a phone's own model (`manifest_<sku>.xml`) were not read, nor `override`; a maker's script may name the model after the managers started. | 9 of 15 stock, 3 of them lose core drivers; 162 | Fixed: Android's order, read again when the model's name changes. AOSP `libvintf` `VintfObject.cpp`, `HalManifest.cpp` (10, 13, 16) |
+| V30 | `vintf` | Android's own services were called declared though none runs: a driver that asks waits for ever. | 350 name `suspend` | Half fixed: they are no longer called declared (libraries loaded into a program still are). Open: a small wake-lock service of our own (`ISystemSuspend`) for drivers that insist |
+| V31 | `init` `vendor.rs` | The linker's name spaces for vendor programs are not exactly Android's: `vndk` misses its own `hw` folder; which are visible differs. | not counted | Open, MEDIUM. AOSP `linkerconfig` `vendordefault.cc` |
+| V32 | `init` `devnodes.rs` | `/dev/ashmem<start's number>` was not made; Android's C library opens that name since 10. | 10 and newer | Fixed. AOSP `init/devices.cpp` |
+
+Audit of the fixes themselves (D141). **Speed:** a manager reads 8 bytes per question to see whether a property changed,
+the lists only when the model's name did; the start of the reference phone is unchanged (`hwsm` serves in 13.0 ms).
+**Code flow:** one reader of the boot line and bootconfig for init, properties and vendor scripts (the scripts' own is
+gone). **Security:** a model's name with a `/` in it is refused, as a file's name is made of it; binder's nodes are open
+to all as in Android, who may call whom stays the managers' and D147's work; a partition by any other name still cannot
+be mounted over ours. **Better ways:** what a phone's library says beats a version number (V28); where else a number
+decides is worth a look.

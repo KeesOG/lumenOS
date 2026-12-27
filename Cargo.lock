@@ -455,6 +455,7 @@ dependencies = [
  "apex",
  "avb",
  "bootimg",
+ "gles",
  "lp",
  "modlist",
  "vendorrc",
@@ -901,6 +902,7 @@ version = "0.1.0"
 dependencies = [
  "binder",
  "lsys",
+ "vendorrc",
  "vintf",
 ]
 

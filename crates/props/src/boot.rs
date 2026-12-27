@@ -2,6 +2,7 @@
 //! bootconfig (`/proc/bootconfig`, `X = "V"` lines). This module is the one reader of them; the rest of Lumen asks
 //! [`Boot`] in its own terms. The text is the bootloader's (foreign): every word is checked, nothing indexes it.
 
+use std::borrow::Cow;
 use std::fs;
 
 const PREFIX: &str = "androidboot.";
@@ -64,8 +65,8 @@ impl Boot {
                         |d: &&str| !d.is_empty() && d.split('/').all(|c| !c.is_empty() && c != "." && c != "..");
                     b.boot_devices = v.split(',').map(str::trim).filter(piece).map(str::to_string).collect();
                 }
-                "verifiedbootstate" => state = Some(v),
-                "vbmeta.device_state" => lock = Some(v),
+                "verifiedbootstate" => state = Some(v.into_owned()),
+                "vbmeta.device_state" => lock = Some(v.into_owned()),
                 "mode" => b.by_charger |= v == "charger",
                 // The first part of the boot reason names what turned the phone on.
                 "bootreason" => {
@@ -74,7 +75,7 @@ impl Boot {
                 _ => {}
             }
         }
-        b.start_check = start_check(state, lock);
+        b.start_check = start_check(state.as_deref(), lock.as_deref());
         b
     }
 }
@@ -103,27 +104,44 @@ pub fn handover() -> String {
         + &fs::read_to_string("/proc/bootconfig").unwrap_or_default()
 }
 
-/// Every `androidboot.X=V` as (X, V), quotes taken off. Bootconfig's `X = "V"` reads the same.
-pub fn pairs(text: &str) -> impl Iterator<Item = (&str, &str)> {
-    let mut words = text.split_whitespace().peekable();
-    std::iter::from_fn(move || {
-        while let Some(w) = words.next() {
-            let Some(rest) = w.strip_prefix(PREFIX) else { continue };
-            let (k, v) = match rest.split_once('=') {
-                Some((k, v)) => (k, v),
-                // Bootconfig: `X = "V"` as three words.
-                None if words.peek() == Some(&"=") => {
-                    words.next();
-                    (rest, words.next().unwrap_or(""))
-                }
-                None => continue,
-            };
-            if !k.is_empty() {
-                return Some((k, v.trim_matches('"')));
-            }
+/// Every `androidboot.X=V` as (X, V), quotes taken off. A line of bootconfig (`X = "V"`) reads the same, and its lists
+/// (`X = "a", "b"`) as Android's init gives them on: `a,b`.
+pub fn pairs(text: &str) -> impl Iterator<Item = (&str, Cow<'_, str>)> {
+    text.lines().flat_map(|line| {
+        let mut w = line.trim_start().splitn(3, char::is_whitespace);
+        if let (Some(k), Some("="), v) = (w.next(), w.next(), w.next()) {
+            let own = k.strip_prefix(PREFIX).filter(|k| !k.is_empty());
+            return own.map(|k| (k, listed(v.unwrap_or("").trim()))).into_iter().collect::<Vec<_>>();
         }
-        None
+        line.split_whitespace()
+            .filter_map(|w| w.strip_prefix(PREFIX)?.split_once('='))
+            .filter(|(k, _)| !k.is_empty())
+            .map(|(k, v)| (k, Cow::Borrowed(v.trim_matches('"'))))
+            .collect()
     })
+}
+
+/// A bootconfig value: one, quoted or not, or several with commas between them.
+fn listed(v: &str) -> Cow<'_, str> {
+    let mut parts = vec![];
+    let mut rest = v;
+    while let Some(q) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+        let inner = rest.get(1..).unwrap_or("");
+        let Some((one, after)) = inner.split_once(q) else {
+            parts.push(inner); // not closed: what there is
+            rest = "";
+            break;
+        };
+        parts.push(one);
+        rest = after.trim_start().strip_prefix(',').unwrap_or("").trim_start();
+    }
+    if !rest.is_empty() {
+        parts.push(rest);
+    }
+    match parts.as_slice() {
+        [one] => Cow::Borrowed(one),
+        many => Cow::Owned(many.join(",")),
+    }
 }
 
 #[cfg(test)]
@@ -193,13 +211,31 @@ mod tests {
     }
 
     #[test]
+    fn bootconfigs_lists() {
+        let t = "androidboot.boot_devices = \"bootdevice\", \"soc/112b0000.ufshci\", \"112b0000.ufshci\"\n\
+                 androidboot.serialno = \"a b\"\nandroidboot.mode = normal\nandroidboot.x = \"open\nandroidboot.y =\n\
+                 console=tty0 androidboot.z=1 androidboot.w=\"2\"\n";
+        let got: Vec<(&str, String)> = pairs(t).map(|(k, v)| (k, v.into_owned())).collect();
+        let want = [
+            ("boot_devices", "bootdevice,soc/112b0000.ufshci,112b0000.ufshci"),
+            ("serialno", "a b"),
+            ("mode", "normal"),
+            ("x", "open"),
+            ("y", ""),
+            ("z", "1"),
+            ("w", "2"),
+        ];
+        assert_eq!(got, want.map(|(k, v)| (k, v.to_string())));
+    }
+
+    #[test]
     fn broken_handover() {
         for bad in
             ["", "androidboot.", "androidboot.=x", "androidboot.mode", "androidboot.mode =", "= = =", "\u{0}\u{ff}"]
         {
             assert_eq!(Boot::parse(bad), Boot::default(), "{bad:?}");
         }
-        assert_eq!(pairs("androidboot.serialno=").collect::<Vec<_>>(), [("serialno", "")]);
+        assert_eq!(pairs("androidboot.serialno=").collect::<Vec<_>>(), [("serialno", Cow::Borrowed(""))]);
         assert_eq!(Boot::parse("androidboot.serialno=").serial, None);
     }
 }
