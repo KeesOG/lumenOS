@@ -17,9 +17,10 @@ pub use gesture::{Gesture, Recogniser};
 pub use spring::{Spring, Value};
 pub use view::*;
 
+use render::{FastMap as HashMap, FastSet};
 use render::{LayerId, Mode, Paint, Rect, Scene};
 use scroll::Scroller;
-use std::collections::HashMap;
+use std::rc::Rc;
 
 /// An app: its state, the messages that change it, and the view of it.
 pub trait App {
@@ -68,7 +69,7 @@ struct Item<M> {
     /// The thing it stands for or is part of (D122): the id and the path of the view marked with it.
     morph: Option<(u64, u64)>,
     /// Paths of this view and its ancestors (a fling moves all of them).
-    line: Vec<u64>,
+    line: Rc<[u64]>,
     /// The scrolling view it is in (innermost), and the lazy list it is a row of (or inside a row of).
     under: Option<u64>,
     list: Option<u64>,
@@ -342,7 +343,7 @@ impl<A: App> Ui<A> {
             unit,
             size,
             items: vec![],
-            live: HashMap::new(),
+            live: HashMap::default(),
             dying: vec![],
             groups: vec![],
             order: vec![],
@@ -354,7 +355,7 @@ impl<A: App> Ui<A> {
             tap: None,
             drag: None,
             else_drag: None,
-            scrolls: HashMap::new(),
+            scrolls: HashMap::default(),
             scroll_order: vec![],
             held: None,
             scrolled: false,
@@ -362,12 +363,12 @@ impl<A: App> Ui<A> {
             fling: None,
             now: 0.0,
             press: None,
-            weights: HashMap::new(),
+            weights: HashMap::default(),
             lifted: None,
             dragging: None,
             following: false,
-            ghosts: HashMap::new(),
-            fresh: HashMap::new(),
+            ghosts: HashMap::default(),
+            fresh: HashMap::default(),
             hold: None,
             feel: None,
         }
@@ -392,7 +393,7 @@ impl<A: App> Ui<A> {
 
     /// Each scrolling view's offset for what is in it (pixels, whole ones) and its clip on screen, at `t`.
     fn scroll_fx(&self, t: f64) -> HashMap<u64, ([f32; 2], Rect)> {
-        let mut fx: HashMap<u64, ([f32; 2], Rect)> = HashMap::new();
+        let mut fx: HashMap<u64, ([f32; 2], Rect)> = HashMap::default();
         for p in &self.scroll_order {
             let Some(s) = self.scrolls.get(p) else { continue };
             let outer = s.outer.and_then(|o| fx.get(&o).copied());
@@ -772,8 +773,10 @@ impl<A: App> Ui<A> {
         if self.weights.values().any(|v| !v.settled(t)) {
             (moving, self.dirty) = (true, true);
         }
-        for l in self.live.values().chain(self.dying.iter().map(|(_, l)| l)) {
-            moving |= l.v.iter().any(|v| !v.settled(t));
+        for l in self.live.values_mut().chain(self.dying.iter_mut().map(|(_, l)| l)) {
+            for v in &mut l.v {
+                moving |= v.rest(t);
+            }
         }
         moving |= self.scrolls.values().any(|s| s.s.moving(t));
         moving |= self.groups.iter().any(|g| g.stage < 2 || !g.faded(t));
@@ -786,13 +789,13 @@ impl<A: App> Ui<A> {
             !gone
         });
         if self.dying.len() != before {
-            let ids: std::collections::HashSet<LayerId> = self.scene.layers().map(|(id, _)| id).collect();
+            let ids: FastSet<LayerId> = self.scene.layers().map(|(id, _)| id).collect();
             self.order.retain(|id| ids.contains(id));
         }
         self.swap_fresh(t);
         let fx = self.scroll_fx(t);
         // Groups carried as one picture (D122): how far along each is, and how far its members move with it.
-        let mut carried: HashMap<LayerId, [f32; 2]> = HashMap::new();
+        let mut carried: HashMap<LayerId, [f32; 2]> = HashMap::default();
         for g in &mut self.groups {
             let p = if g.faded(t) { g.to } else { g.fade.at(t).0 }.clamp(0.0, 1.0);
             // Shown from this frame on (`place_groups` starts it): it is at its first place in this one already.
@@ -886,7 +889,7 @@ impl<A: App> Ui<A> {
         if self.groups.is_empty() {
             return;
         }
-        let mut boxes: HashMap<LayerId, Rect> = HashMap::new();
+        let mut boxes: HashMap<LayerId, Rect> = HashMap::default();
         let mode = self.scene.mode;
         for (_, l) in self.scene.layers() {
             if let Some(g) = l.group.filter(|_| l.opacity > 0.0 && l.paint().shown(mode)) {
@@ -983,19 +986,19 @@ impl<A: App> Ui<A> {
             }
         }
         self.groups.retain(|g| !ended.iter().any(|e| e.0 == g.id));
-        let ids: std::collections::HashSet<LayerId> = self.scene.layers().map(|(id, _)| id).collect();
+        let ids: FastSet<LayerId> = self.scene.layers().map(|(id, _)| id).collect();
         self.order.retain(|id| ids.contains(id));
     }
 
     fn rebuild(&mut self, t: f64) {
         let mut view = self.app.view();
-        let mut built = HashMap::new();
+        let mut built = HashMap::default();
         let before = self.scroll_fx(t);
         let near = |p: u64| self.scrolls.get(&p).map(|s| (s.s.at(t).0, s.s.view));
         expand(&mut view, 0, 0, &near, self.size, self.unit, &mut built);
         // Living type (D127): each text at the weight it has reached; layout measures it there.
         let pressed = self.press.and_then(|(p, _, shown)| shown.then_some(p));
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = FastSet::default();
         weigh(&mut view, 0, 0, false, &mut Weigh { t, pressed, weights: &mut self.weights, seen: &mut seen });
         self.weights.retain(|p, _| seen.contains(p));
         let frames =
@@ -1016,7 +1019,7 @@ impl<A: App> Ui<A> {
         };
         flatten(&view, 0, root, &[], &mut cx);
         // Scrolling views: kept by path (new ones start at their start), their frames moved like layers.
-        let old: std::collections::HashSet<u64> = self.scrolls.keys().copied().collect();
+        let old: FastSet<u64> = self.scrolls.keys().copied().collect();
         let mut order = vec![];
         for it in &items {
             let Some((axis, max, len)) = it.scroll else { continue };
@@ -1043,14 +1046,14 @@ impl<A: App> Ui<A> {
         let fling = self.fling.take();
         // Rows a list builds or drops as it scrolls just come and go (the list was there already).
         let instant = |list: Option<u64>| list.is_some_and(|p| old.contains(&p));
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = FastSet::default();
         let mut order = vec![];
         let first = !self.built;
         self.built = true;
         let mode = self.scene.mode;
         // Subtrees arriving (D35): each new view under no other new one, with the layers of its subtree when they fade
         // in; more than one fade in as a group. New views under a group still fading in join it.
-        let old_lines: HashMap<u64, Vec<u64>> = self.items.iter().map(|it| (it.path, it.line.clone())).collect();
+        let old_lines: HashMap<u64, Rc<[u64]>> = self.items.iter().map(|it| (it.path, it.line.clone())).collect();
         let fades =
             |it: &Item<A::Msg>| !first && it.spring.response > 0.0 && mode == Mode::Beautiful && !instant(it.list);
         let layers_of = |it: &Item<A::Msg>| {
@@ -1061,7 +1064,7 @@ impl<A: App> Ui<A> {
         let top_new = |it: &Item<A::Msg>| it.line.iter().copied().find(|p| !old_lines.contains_key(p));
         let mut arriving: HashMap<u64, LayerId> =
             self.groups.iter().filter(|g| !g.leaving && g.rest.is_none()).map(|g| (g.root, g.id)).collect();
-        let mut sizes: HashMap<u64, usize> = HashMap::new();
+        let mut sizes: HashMap<u64, usize> = HashMap::default();
         for it in items.iter().filter(|it| !old_lines.contains_key(&it.path) && fades(it)) {
             // A new view is on its own line, so it has a top new path (its own at least).
             *sizes.entry(top_new(it).unwrap_or(it.path)).or_default() += layers_of(it);
@@ -1093,7 +1096,7 @@ impl<A: App> Ui<A> {
         };
         // A thing that holds glass is carried as one picture (its group): glass that moved by itself would be made
         // anew in every frame, its backdrop blurred again.
-        let glassy = |list: &[Item<A::Msg>]| -> std::collections::HashSet<u64> {
+        let glassy = |list: &[Item<A::Msg>]| -> FastSet<u64> {
             let glass = list.iter().filter(|it| it.fill.is_some_and(|f| f.glass.is_some()));
             glass.filter_map(|it| Some(it.morph?.1)).collect()
         };
@@ -1112,15 +1115,16 @@ impl<A: App> Ui<A> {
                 }
             }
         }
-        let mut grouped = std::collections::HashSet::new();
+        let mut grouped = FastSet::default();
         let shade = self.app.shade().clamp(0.0, 1.0);
         // A lifted view's layers go over all others (under what is leaving).
         let mut top = vec![];
+        let mut want: Vec<(Role, Paint, [f32; 2], [f32; 2])> = Vec::with_capacity(4);
         for it in &items {
             let flung = fling.filter(|f| it.line.contains(&f.0));
             let lifted = self.lifted.is_some_and(|p| it.line.contains(&p));
             let order = if lifted { &mut top } else { &mut order };
-            let mut want: Vec<(Role, Paint, [f32; 2], [f32; 2])> = vec![];
+            // (One list for all views, emptied by each: no allocation a view.)
             if let Some(f) = it.fill {
                 if f.elevation > 0.0 {
                     let blur = f.elevation * self.unit;
@@ -1156,7 +1160,7 @@ impl<A: App> Ui<A> {
                 let off = [r.x + (r.w + 0.5) * 0.5, r.y + r.h * 0.5];
                 want.push((Role::Label, paint, off, [r.w + 0.5, r.h]));
             }
-            for (role, paint, off, size) in want {
+            for (role, paint, off, size) in want.drain(..) {
                 let key = (it.path, role);
                 seen.insert(key);
                 // The label's offset scales with the view; the shadow's drop does not.
@@ -1311,17 +1315,17 @@ impl<A: App> Ui<A> {
         order.extend(top);
         // Subtrees leaving fade out where they are, on top, then go: as a group (D35) when more than one layer goes
         // with the removed view under no other removed one.
-        let now: std::collections::HashSet<u64> = items.iter().map(|it| it.path).collect();
+        let now: FastSet<u64> = items.iter().map(|it| it.path).collect();
         let top_gone = |p: u64| old_lines.get(&p).and_then(|line| line.iter().copied().find(|q| !now.contains(q)));
         // In the order they were drawn in (they stay over each other as they were).
         let mut gone: Vec<_> = self.live.keys().filter(|k| !seen.contains(k)).copied().collect();
         let rank: HashMap<LayerId, usize> = self.order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         gone.sort_by_key(|k| self.live.get(k).and_then(|l| rank.get(&l.id)).copied().unwrap_or(usize::MAX));
-        let mut sizes: HashMap<u64, usize> = HashMap::new();
+        let mut sizes: HashMap<u64, usize> = HashMap::default();
         for k in &gone {
             *sizes.entry(top_gone(k.0).unwrap_or(k.0)).or_default() += 1;
         }
-        let mut leaving: HashMap<u64, LayerId> = HashMap::new();
+        let mut leaving: HashMap<u64, LayerId> = HashMap::default();
         for k in gone {
             let Some(mut l) = self.live.remove(&k) else { continue };
             if let Some(g) = self.ghosts.remove(&k) {
@@ -1511,7 +1515,7 @@ struct Weigh<'a> {
     t: f64,
     pressed: Option<u64>,
     weights: &'a mut HashMap<u64, Value>,
-    seen: &'a mut std::collections::HashSet<u64>,
+    seen: &'a mut FastSet<u64>,
 }
 
 /// Living type (D127): gives every text view with a weight (or one that firms up) its font at the weight it has
@@ -1572,8 +1576,8 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
     let c = [c0[0] + v.offset[0] * unit, c0[1] + v.offset[1] * unit];
     let centre = [c[0] * x.s + x.t[0], c[1] * x.s + x.t[1]];
     let scale = x.s * v.scale * press;
-    let mut line = line.to_vec();
-    line.push(path);
+    // (Shared by all that hold it: the view, and what is kept of it for the next build.)
+    let line: Rc<[u64]> = line.iter().copied().chain([path]).collect();
     // The label sits in the content box: offset from the view's centre, in unscaled pixels.
     let label = v.label.clone().map(|lb| {
         let [l, t, r, b] = v.padding.map(|p| p * unit);

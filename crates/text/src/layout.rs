@@ -41,6 +41,8 @@ impl Layout {
 /// One glyph of a paragraph before lines: id, advance (kerning included), source byte index, whether it is a space.
 struct Shaped {
     id: u16,
+    /// The glyph's own advance, no kerning: where its right edge is.
+    own: f32,
     adv: f32,
     cluster: usize,
     space: bool,
@@ -54,13 +56,14 @@ fn shape(font: &Font, text: &str, start: usize, scale: f32) -> Vec<Shaped> {
     while let (Some(rest), Some(&(cluster, c))) = (ids.get(i..), chars.get(i)) {
         let Some(&own) = rest.first() else { break };
         let (id, n) = font.ligature(rest).unwrap_or((own, 1));
-        out.push(Shaped { id, adv: 0.0, cluster, space: c.is_whitespace() });
+        out.push(Shaped { id, own: 0.0, adv: 0.0, cluster, space: c.is_whitespace() });
         i += n.max(1);
     }
     let mut next = out.iter().skip(1).map(|g| g.id).collect::<Vec<_>>().into_iter();
     for g in &mut out {
         let kern = next.next().map_or(0, |n| font.kerning(g.id, n));
-        g.adv = (font.advance(g.id) as f32 + kern as f32) * scale;
+        let own = font.advance(g.id) as f32;
+        (g.own, g.adv) = (own * scale, (own + kern as f32) * scale);
     }
     out
 }
@@ -89,7 +92,7 @@ pub fn layout(font: &Font, text: &str, size: f32, max_width: f32) -> Layout {
             // Where the word would end: the right edge of its last glyph, summed the way the glyphs are placed and
             // the line's width is reported below. So a text laid out again in the width it measured to breaks at
             // the same places (a sum in another order differs in the last bit, and wrapped a lone word).
-            let edge = |from: f32, g: &Shaped| from + font.advance(g.id) as f32 * scale;
+            let edge = |from: f32, g: &Shaped| from + g.own;
             let (mut end, mut right) = (x, x);
             for g in word {
                 right = edge(end, g);

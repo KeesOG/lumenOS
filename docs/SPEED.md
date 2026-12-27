@@ -124,3 +124,26 @@ Both drawing changes are held to the every-pixel version by tests (at most one s
 Still open: SHA-2 and Argon2 (5, 6), text layout and SipHash (7), `bootreason=kernel_panic` after a normal
 restart. The glyph pass in assembly (candidate B) is no longer needed for a frame to be on time.
 
+## 5. Second audit, 2026-12-27
+Tool: `cpuprof` (dev only) samples every process and the kernel on the phone while it is used; `tools/cpuprof.py`
+names the functions. Numbers: BENCH.md, "Second speed audit". Reference phone only.
+
+**Where the time goes in use** (apps opened and closed, switcher, Settings): shell 45 %, the maker's composer 25 %,
+one app 12 %, all the rest under 4 % each. In the shell most is the kernel and the maker's GL driver; its own code
+is about a quarter of its share. So assembly cannot make moving frames much cheaper; it makes text that appears,
+living type, icons and the start-up quicker.
+
+**Done**
+- *Hash maps.* The toolkit's and renderer's maps used SipHash. Now a keyed multiply with secrets drawn in each
+  process (`render::fast`): apps choose some of the keys, so a hash without a secret would let one app stall the
+  shell. A first version spread ids badly with some secrets; a test over hundreds of them now guards that.
+- *Fewer allocations* in a rebuild; springs at rest are no longer worked out.
+- *Drivers that log without end.* An accelerometer library wrote about 50 lines a second, each through init into
+  the kernel's log. Each tag now has a budget (10 lines per 10 s, 100 for warnings and errors) and what is left out
+  is counted. Init's share of busy time 4.2 % -> 0.5 %. Holds for any maker's driver.
+- *Assembly:* start-up light and sky at four pixels a step, glyph coverage, edges, curves, font deltas.
+
+**Tried, no gain, taken out:** measuring each box once per layout (0.62 ms either way).
+**Looked at, not worth assembly:** springs (0.013 ms a frame in all), text layout (1 us a character, only for text
+not seen before), PNG (dev only), hashing and PIN stretch (crypto, D16).
+**Open:** memory management is still about 30 % of a rebuild; the vendor's composer and the GPU bound moving frames.

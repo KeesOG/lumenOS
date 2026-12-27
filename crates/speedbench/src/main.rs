@@ -73,7 +73,43 @@ fn kernel_sha256(data: &[u8]) -> Option<[u8; 32]> {
     }
 }
 
+/// `speedbench toolkit SECONDS`: only rebuilds of the home, over and over, to profile (`cpuprof` beside it).
+fn toolkit(secs: f64) {
+    let Ok(mut ui) = shell::new_ui(720.0, 1560.0, 2.0, render::Mode::Beautiful) else { return };
+    let (began, mut n) = (std::time::Instant::now(), 0u64);
+    while began.elapsed().as_secs_f64() < secs {
+        n += 1;
+        ui.with(|_| {});
+        ui.frame(n * 16_666_667);
+    }
+    line("toolkit: home rebuilt, on average", secs * 1e3 / n as f64, format!("{n} times"));
+}
+
+/// `speedbench glyphs|living|layout SECONDS`: only glyphs, of the plain font or of the variable one moved, or only
+/// text laid out, to profile.
+fn glyphs(secs: f64, living: bool, layout: bool) {
+    let plain = include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec();
+    let var = include_bytes!("../../../data/fonts/inter/InterVariable.ttf").to_vec();
+    let Ok(font) = text::Font::new(if living { var } else { plain }) else { return };
+    let font = if living { font.with(&[(*b"wght", 650.0), (*b"opsz", 20.0)]) } else { font };
+    let chars: Vec<u16> = (' '..='~').map(|c| font.glyph(c)).collect();
+    let began = std::time::Instant::now();
+    while layout && began.elapsed().as_secs_f64() < secs {
+        black_box(text::layout(&font, black_box("A thief who copies the storage then cannot try PINs."), 26.0, 600.0));
+    }
+    while began.elapsed().as_secs_f64() < secs {
+        black_box(chars.iter().map(|g| text::rasterize(&font, *g, 36.0, 0.0).data.len()).sum::<usize>());
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "toolkit") {
+        return toolkit(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5.0));
+    }
+    if let Some(which @ ("glyphs" | "living" | "layout")) = args.get(1).map(String::as_str) {
+        return glyphs(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5.0), which == "living", which == "layout");
+    }
     println!(
         "speedbench on {} ({} cores)",
         std::env::consts::ARCH,
@@ -164,6 +200,36 @@ fn main() {
     let fast = best(200, || text::raster::coverage_for_bench(black_box(&acc), &mut cov, true));
     line("glyph coverage sum, 64x64, Rust", slow, String::new());
     line("glyph coverage sum, 64x64, NEON", fast, format!("{:.1}x", slow / fast));
+    // A glyph's edges and curves (D129): a ring of 64 points as a 40 px glyph has them, and a curve of 8 points.
+    let ring: Vec<[f32; 2]> = (0..=64)
+        .map(|i| {
+            let a = i as f32 / 64.0 * std::f32::consts::TAU;
+            [20.0 + 18.0 * a.cos(), 20.0 + 18.0 * a.sin()]
+        })
+        .collect();
+    let mut cells = text::raster::Raster::new(40, 40);
+    let mut edges = |fast| {
+        best(50, || {
+            for _ in 0..100 {
+                text::raster::lines_for_bench(&mut cells, black_box(&ring), fast);
+            }
+        })
+    };
+    let (slow, fast) = (edges(false), edges(true));
+    line("glyph edges, 100 rings of 64, Rust", slow, String::new());
+    line("glyph edges, 100 rings of 64, NEON", fast, format!("{:.1}x", slow / fast));
+    let mut pts = [[0.0f32; 2]; 8];
+    let mut curve = |fast| {
+        best(50, || {
+            for _ in 0..1000 {
+                let c = black_box([1.0, 2.0, 30.0, 4.0, 35.0, 38.0]);
+                text::raster::curve_for_bench(&c, 0.125, black_box(&mut pts), fast);
+            }
+        })
+    };
+    let (slow, fast) = (curve(false), curve(true));
+    line("glyph curves, 1000 of 8 points, Rust", slow, String::new());
+    line("glyph curves, 1000 of 8 points, NEON", fast, format!("{:.1}x", slow / fast));
     // Where a glyph's time goes: reading the outline from the font, and adding its edges to the cells.
     struct Count(usize);
     impl text::Outline for Count {

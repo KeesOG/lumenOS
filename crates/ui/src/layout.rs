@@ -2,8 +2,8 @@
 //! gets). Everything here is in pixels: units times `unit`.
 
 use crate::view::{Axis, Cross, Label, Main, Size, View};
+use render::FastMap;
 use render::Rect;
-use std::collections::HashMap;
 
 /// A view's frame in pixels, in pre-order (a view, then its children's subtrees).
 pub fn layout<M>(root: &View<M>, frame: Rect, unit: f32) -> Vec<Rect> {
@@ -18,12 +18,15 @@ pub fn layout_with<M>(root: &View<M>, frame: Rect, unit: f32, texts: &mut Texts)
     out
 }
 
+/// How a text is set: font, pixel size, width limit.
+type Set = (render::FontKey, u32, u32);
+
 /// What text measured to: (font, pixel size, width limit, text) -> laid-out width and height. Holds what the last
 /// two layouts used, so it stays the size of what is on screen.
 #[derive(Default)]
 pub struct Texts {
-    now: HashMap<(render::FontKey, u32, u32, String), [f32; 2]>,
-    last: HashMap<(render::FontKey, u32, u32, String), [f32; 2]>,
+    now: FastMap<Set, FastMap<String, [f32; 2]>>,
+    last: FastMap<Set, FastMap<String, [f32; 2]>>,
     /// Text laid out (not found) since this was made: for tests and logs.
     pub misses: u64,
 }
@@ -34,19 +37,20 @@ impl Texts {
     }
 
     fn size(&mut self, lb: &Label, px: f32, max_w: f32) -> [f32; 2] {
-        let key = (lb.font.key(), px.to_bits(), max_w.to_bits(), lb.text.clone());
-        if let Some(&s) = self.now.get(&key) {
+        // (Found by the text itself, no copy made: this is asked several times for each text of every build.)
+        let set = (lb.font.key(), px.to_bits(), max_w.to_bits());
+        if let Some(&s) = self.now.get(&set).and_then(|m| m.get(&lb.text)) {
             return s;
         }
-        let s = match self.last.remove(&key) {
-            Some(s) => s,
+        let (text, s) = match self.last.get_mut(&set).and_then(|m| m.remove_entry(&lb.text)) {
+            Some(kept) => kept,
             None => {
                 self.misses += 1;
                 let lay = text::layout(&lb.font.0, &lb.text, px, max_w);
-                [lay.width, lay.height]
+                (lb.text.clone(), [lay.width, lay.height])
             }
         };
-        self.now.insert(key, s);
+        self.now.entry(set).or_default().insert(text, s);
         s
     }
 }

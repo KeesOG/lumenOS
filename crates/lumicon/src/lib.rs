@@ -240,15 +240,14 @@ impl Pen {
         let d = |a: P, b: P, c: P| ((a.0 - 2.0 * b.0 + c.0).powi(2) + (a.1 - 2.0 * b.1 + c.1).powi(2)).sqrt();
         let dev = d(p0, c1, c2).max(d(c1, c2, p3));
         let n = ((dev * 15.0).sqrt().ceil() as usize).clamp(1, 64);
-        let mut prev = p0;
-        for i in 1..=n {
+        let mut pts = [[p0.0, p0.1]; 65];
+        for (i, to) in pts.iter_mut().enumerate().take(n.saturating_add(1)).skip(1) {
             let t = i as f32 / n as f32;
             let u = 1.0 - t;
             let (a, b, c, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-            let q = (a * p0.0 + b * c1.0 + c * c2.0 + e * p3.0, a * p0.1 + b * c1.1 + c * c2.1 + e * p3.1);
-            self.r.line(prev, q);
-            prev = q;
+            *to = [a * p0.0 + b * c1.0 + c * c2.0 + e * p3.0, a * p0.1 + b * c1.1 + c * c2.1 + e * p3.1];
         }
+        self.r.lines(pts.get(..=n).unwrap_or_default());
         self.at = p3;
     }
     fn close(&mut self) {

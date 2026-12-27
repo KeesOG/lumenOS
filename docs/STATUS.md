@@ -15,15 +15,15 @@
 ## Next, in order
 1. **X1 done** (docs/tasks/X1.md): touch to glass 36.5 → 28–32 ms, 0 late frames in 37 gesture runs. Next: V1.
 2. V1 step 1 built (glass, rim, shadows by one light, tier by GPU time). Apps stay open, frozen 5 s after hiding
-   (D139); the switcher (push up and hold); home cards from apps (D140). SDK step 5: `lumenapp::kit` (only changes sent), 5 apps on
-   it; apps drawn by the system lie on the sky, their cards glass, with no code. Next: glass bars over content,
-   morphs and the four parts (D126) in apps, live reload; jobs, notices.
+   (D139); the switcher; home cards from apps (D140). SDK step 5: `lumenapp::kit` (only changes sent), 5 apps on
+   it; the system lays them on the sky, their cards glass, with no code. Next: glass bars over content, morphs
+   and the four parts (D126) in apps, live reload; jobs, notices.
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
-5. D134: NEON glyphs 2.3x, icons 1.4x, light 1.3x, sky 1.2x: `crates/*/src/neon/*.S`, tested as arm64, audited.
+5. Speed audit 2 (12-27, SPEED.md part 5): new NEON for glyphs and light (light 3x), toolkit a third quicker.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

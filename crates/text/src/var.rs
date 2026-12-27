@@ -164,9 +164,9 @@ impl Var {
         d: &[u8],
         glyph: u16,
         coords: &Coords,
-        orig: &[(f32, f32)],
+        orig: &[[f32; 2]],
         ends: Option<&[usize]>,
-    ) -> Option<Vec<(f32, f32)>> {
+    ) -> Option<Vec<[f32; 2]>> {
         let g = self.gvar?;
         let axes = u16_(d, g.checked_add(4)?)? as usize;
         if axes != self.axes.len() {
@@ -188,7 +188,7 @@ impl Var {
         };
         let (a, b) = (off(glyph as usize)?, off(glyph as usize + 1)?);
         let n = orig.len();
-        let mut acc = vec![(0.0f32, 0.0f32); n];
+        let mut acc = vec![[0.0f32; 2]; n];
         if b <= a {
             return Some(acc); // this glyph does not vary
         }
@@ -204,6 +204,8 @@ impl Var {
             Points::All
         };
         let mut p = 4;
+        // (Kept from one tuple to the next: a glyph has dozens.)
+        let (mut dx, mut dy, mut own, mut touched) = (vec![], vec![], vec![], vec![]);
         for _ in 0..head & 0x0FFF {
             let size = u16_(data, p)? as usize;
             let index = u16_(data, p + 2)?;
@@ -237,21 +239,21 @@ impl Var {
             let points = if index & 0x2000 != 0 { &own_points } else { &shared_points };
             match points {
                 Points::All => {
-                    let dx = packed_deltas(tuple, &mut q, n)?;
-                    let dy = packed_deltas(tuple, &mut q, n)?;
-                    for (acc, (x, y)) in acc.iter_mut().zip(dx.iter().zip(&dy)) {
-                        *acc = (acc.0 + s * x, acc.1 + s * y);
-                    }
+                    packed_deltas(tuple, &mut q, n, &mut dx)?;
+                    packed_deltas(tuple, &mut q, n, &mut dy)?;
+                    add_scaled(&mut acc, &dx, &dy, s);
                 }
                 Points::Some(list) => {
-                    let dx = packed_deltas(tuple, &mut q, list.len())?;
-                    let dy = packed_deltas(tuple, &mut q, list.len())?;
-                    let mut own = vec![(0.0f32, 0.0f32); n];
-                    let mut touched = vec![false; n];
+                    packed_deltas(tuple, &mut q, list.len(), &mut dx)?;
+                    packed_deltas(tuple, &mut q, list.len(), &mut dy)?;
+                    own.clear();
+                    own.resize(n, [0.0f32; 2]);
+                    touched.clear();
+                    touched.resize(n, false);
                     for (&pt, (x, y)) in list.iter().zip(dx.iter().zip(&dy)) {
                         // A point number the glyph does not have names nothing.
                         if let (Some(o), Some(t)) = (own.get_mut(pt as usize), touched.get_mut(pt as usize)) {
-                            *o = (*x, *y);
+                            *o = [*x, *y];
                             *t = true;
                         }
                     }
@@ -259,7 +261,7 @@ impl Var {
                         infer(orig, &mut own, &touched, ends)?;
                     }
                     for (acc, o) in acc.iter_mut().zip(&own) {
-                        *acc = (acc.0 + s * o.0, acc.1 + s * o.1);
+                        *acc = [acc[0] + s * o[0], acc[1] + s * o[1]];
                     }
                 }
             }
@@ -338,29 +340,108 @@ fn packed_points(data: &[u8], mut at: usize) -> Option<(Points, usize)> {
     Some((Points::Some(points), at))
 }
 
-/// `count` packed deltas at `*at` (moved past them). `count` is a number of points the glyph was read with or
-/// of point numbers just read: never larger than the font file allows.
-fn packed_deltas(data: &[u8], at: &mut usize, count: usize) -> Option<Vec<f32>> {
-    let mut out = Vec::with_capacity(count);
+/// `count` packed deltas at `*at` (moved past them) into `out`, emptied first. `count` is a number of points the
+/// glyph was read with or of point numbers just read: never larger than the font file allows.
+fn packed_deltas(data: &[u8], at: &mut usize, count: usize, out: &mut Vec<f32>) -> Option<()> {
+    out.clear();
+    out.reserve(count);
     while out.len() < count {
         let control = *data.get(*at)?;
         *at += 1;
-        for _ in 0..(control & 0x3F) as usize + 1 {
-            if out.len() == count {
-                break;
-            }
-            out.push(if control & 0x80 != 0 {
-                0.0
-            } else if control & 0x40 != 0 {
-                *at += 2;
-                i16_(data, *at - 2)? as f32
-            } else {
-                *at += 1;
-                *data.get(*at - 1)? as i8 as f32
-            });
+        let run = ((control & 0x3F) as usize + 1).min(count - out.len());
+        if control & 0x80 != 0 {
+            out.resize(out.len() + run, 0.0);
+            continue;
         }
+        let size = if control & 0x40 != 0 { 2 } else { 1 };
+        let src = data.get(*at..at.checked_add(run * size)?)?;
+        *at += run * size;
+        let from = out.len();
+        out.resize(from + run, 0.0);
+        let to = out.get_mut(from..)?;
+        if size == 2 { widen16(src, to) } else { widen8(src, to) }
     }
-    Some(out)
+    Some(())
+}
+
+/// Signed bytes to floats, as many as both hold: whole groups of 8 in NEON on arm64 (D129), the rest and
+/// elsewhere [`widen8_ref`].
+fn widen8(src: &[u8], out: &mut [f32]) {
+    #[cfg(target_arch = "aarch64")]
+    let (src, out) = {
+        let n = src.len().min(out.len()) & !7;
+        if n > 0 {
+            // SAFETY: `n` is a multiple of 8, not 0; the assembly reads `n` bytes of `src` and writes `n` floats to
+            // `out`, and both hold at least that many.
+            unsafe { lumen_text_widen8_neon(src.as_ptr() as usize, out.as_mut_ptr() as usize, n) };
+        }
+        (src.get(n..).unwrap_or_default(), out.get_mut(n..).unwrap_or_default())
+    };
+    widen8_ref(src, out);
+}
+
+fn widen8_ref(src: &[u8], out: &mut [f32]) {
+    for (o, b) in out.iter_mut().zip(src) {
+        *o = *b as i8 as f32;
+    }
+}
+
+/// Signed 16-bit numbers (high byte first) to floats, as [`widen8`].
+fn widen16(src: &[u8], out: &mut [f32]) {
+    #[cfg(target_arch = "aarch64")]
+    let (src, out) = {
+        let n = (src.len() / 2).min(out.len()) & !7;
+        if n > 0 {
+            // SAFETY: `n` is a multiple of 8, not 0; the assembly reads `2 * n` bytes of `src` and writes `n` floats
+            // to `out`, and both hold at least that many.
+            unsafe { lumen_text_widen16_neon(src.as_ptr() as usize, out.as_mut_ptr() as usize, n) };
+        }
+        (src.get(2 * n..).unwrap_or_default(), out.get_mut(n..).unwrap_or_default())
+    };
+    widen16_ref(src, out);
+}
+
+fn widen16_ref(src: &[u8], out: &mut [f32]) {
+    for (o, b) in out.iter_mut().zip(src.as_chunks::<2>().0) {
+        *o = i16::from_be_bytes(*b) as f32;
+    }
+}
+
+/// Each point moved by its delta times `s`, as many as all three hold: whole groups of 4 in NEON on arm64 (D129),
+/// the rest and elsewhere [`add_scaled_ref`].
+fn add_scaled(acc: &mut [[f32; 2]], dx: &[f32], dy: &[f32], s: f32) {
+    #[cfg(target_arch = "aarch64")]
+    let (acc, dx, dy) = {
+        let n = acc.len().min(dx.len()).min(dy.len()) & !3;
+        if n > 0 {
+            // SAFETY: `n` is a multiple of 4, not 0; the assembly reads `n` floats of `dx` and of `dy` and reads and
+            // writes `n` pairs of `acc`, and each holds at least that many.
+            unsafe {
+                lumen_text_add_scaled_neon(acc.as_mut_ptr() as usize, dx.as_ptr() as usize, dy.as_ptr() as usize, n, s);
+            }
+        }
+        (acc.get_mut(n..).unwrap_or_default(), dx.get(n..).unwrap_or_default(), dy.get(n..).unwrap_or_default())
+    };
+    add_scaled_ref(acc, dx, dy, s);
+}
+
+fn add_scaled_ref(acc: &mut [[f32; 2]], dx: &[f32], dy: &[f32], s: f32) {
+    for (acc, (x, y)) in acc.iter_mut().zip(dx.iter().zip(dy)) {
+        *acc = [acc[0] + s * x, acc[1] + s * y];
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(include_str!("neon/widen8.S"), options(raw));
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(include_str!("neon/widen16.S"), options(raw));
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(include_str!("neon/add_scaled.S"), options(raw));
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn lumen_text_widen8_neon(src: usize, out: usize, n: usize);
+    fn lumen_text_widen16_neon(src: usize, out: usize, n: usize);
+    fn lumen_text_add_scaled_neon(acc: usize, dx: usize, dy: usize, n: usize, s: f32);
 }
 
 /// How much of a tuple applies at `coords`: 1 at its peak, falling to 0 at the default (or, with `between`, at
@@ -416,7 +497,7 @@ fn axis_scalar(v: f32, p: f32, range: Option<(f32, f32)>) -> f32 {
 
 /// Deltas for the points a tuple does not name (`touched` false), from the named ones before and after on the
 /// same contour: inside their span in proportion, outside it the nearer one's (the spec's "inferred deltas").
-fn infer(orig: &[(f32, f32)], delta: &mut [(f32, f32)], touched: &[bool], ends: &[usize]) -> Option<()> {
+fn infer(orig: &[[f32; 2]], delta: &mut [[f32; 2]], touched: &[bool], ends: &[usize]) -> Option<()> {
     let one = |c: f32, c1: f32, c2: f32, d1: f32, d2: f32| {
         if c1 == c2 {
             return if d1 == d2 { d1 } else { 0.0 };
@@ -452,7 +533,7 @@ fn infer(orig: &[(f32, f32)], delta: &mut [(f32, f32)], touched: &[bool], ends: 
             let mut j = start + (before - start + 1) % len;
             while j != cur {
                 let o = *orig.get(j)?;
-                *delta.get_mut(j)? = (one(o.0, o1.0, o2.0, d1.0, d2.0), one(o.1, o1.1, o2.1, d1.1, d2.1));
+                *delta.get_mut(j)? = [one(o[0], o1[0], o2[0], d1[0], d2[0]), one(o[1], o1[1], o2[1], d1[1], d2[1])];
                 j = start + (j - start + 1) % len;
             }
             before = cur;
@@ -556,22 +637,22 @@ mod tests {
     #[test]
     fn points_not_named_move_with_their_neighbours() {
         // A square contour 0..3 and a lone point 4 on its own contour; points 0 and 2 named.
-        let orig = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (50.0, 200.0), (7.0, 7.0)];
-        let mut delta = [(10.0, 0.0), (0.0, 0.0), (30.0, 40.0), (0.0, 0.0), (0.0, 0.0)];
+        let orig = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [50.0, 200.0], [7.0, 7.0]];
+        let mut delta = [[10.0, 0.0], [0.0, 0.0], [30.0, 40.0], [0.0, 0.0], [0.0, 0.0]];
         let touched = [true, false, true, false, false];
         infer(&orig, &mut delta, &touched, &[3, 4]).unwrap();
         // Point 1: x at the far end of the span (the far one's dx), y at the near end.
-        assert_eq!(delta[1], (30.0, 0.0));
+        assert_eq!(delta[1], [30.0, 0.0]);
         // Point 3: x halfway between the two, y beyond the span (the nearer one's).
-        assert_eq!(delta[3], (20.0, 40.0));
-        assert_eq!(delta[4], (0.0, 0.0), "a contour with no named point stays");
+        assert_eq!(delta[3], [20.0, 40.0]);
+        assert_eq!(delta[4], [0.0, 0.0], "a contour with no named point stays");
         // One named point moves its whole contour.
-        let mut delta = [(5.0, -5.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)];
+        let mut delta = [[5.0, -5.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]];
         infer(&orig[..4], &mut delta, &[true, false, false, false], &[3]).unwrap();
-        assert!(delta.iter().all(|d| *d == (5.0, -5.0)));
+        assert!(delta.iter().all(|d| *d == [5.0, -5.0]));
         // Contour ends that do not fit the points: refused, not followed.
-        assert!(infer(&orig, &mut [(0.0, 0.0); 5], &touched, &[9]).is_none());
-        assert!(infer(&orig, &mut [(0.0, 0.0); 5], &touched, &[3, 2]).is_none());
+        assert!(infer(&orig, &mut [[0.0, 0.0]; 5], &touched, &[9]).is_none());
+        assert!(infer(&orig, &mut [[0.0, 0.0]; 5], &touched, &[3, 2]).is_none());
     }
 
     #[test]
@@ -585,8 +666,45 @@ mod tests {
         assert!(packed_points(&[3, 0x02, 1], 0).is_none(), "cut short");
         // Deltas: 2 zeros, 2 bytes (-1, 5), 1 word (-300).
         let mut at = 0;
-        let d = packed_deltas(&[0x81, 0x01, 0xFF, 5, 0x40, 0xFE, 0xD4], &mut at, 5).unwrap();
+        let mut d = vec![9.0];
+        packed_deltas(&[0x81, 0x01, 0xFF, 5, 0x40, 0xFE, 0xD4], &mut at, 5, &mut d).unwrap();
         assert_eq!((d, at), (vec![0.0, 0.0, -1.0, 5.0, -300.0], 7));
-        assert!(packed_deltas(&[0x01, 1], &mut 0, 2).is_none(), "cut short");
+        assert!(packed_deltas(&[0x01, 1], &mut 0, 2, &mut vec![]).is_none(), "cut short");
+    }
+
+    /// D129: the three loops in NEON give the reference's numbers to the bit at every length, and leave what lies
+    /// past the shorter side alone.
+    #[test]
+    fn deltas_in_assembly_match_their_references() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let bits = |v: &[f32]| -> Vec<u32> { v.iter().map(|f| if f.is_nan() { 1 } else { f.to_bits() }).collect() };
+        for len in (0..=40).chain([64, 100]) {
+            let src: Vec<u8> = (0..len * 2).map(|_| rnd() as u8).collect();
+            let (mut fast, mut slow) = (vec![7.0f32; len + 3], vec![7.0f32; len + 3]);
+            widen8(&src[..len], &mut fast);
+            widen8_ref(&src[..len], &mut slow);
+            assert_eq!(bits(&fast), bits(&slow), "bytes, {len}");
+            widen16(&src, &mut fast);
+            widen16_ref(&src, &mut slow);
+            assert_eq!(bits(&fast), bits(&slow), "words, {len}");
+            let mut val = || match rnd() % 40 {
+                0 => f32::NAN,
+                1 => f32::INFINITY,
+                2 => -1e38,
+                v => v as f32 * 1.37 - 30.0,
+            };
+            let (dx, dy): (Vec<f32>, Vec<f32>) = (0..len).map(|_| (val(), val())).unzip();
+            let start: Vec<[f32; 2]> = (0..len + 3).map(|_| [val(), val()]).collect();
+            let (mut fast, mut slow) = (start.clone(), start);
+            add_scaled(&mut fast, &dx, &dy, 0.37);
+            add_scaled_ref(&mut slow, &dx, &dy, 0.37);
+            assert_eq!(bits(fast.as_flattened()), bits(slow.as_flattened()), "moved, {len}");
+        }
     }
 }

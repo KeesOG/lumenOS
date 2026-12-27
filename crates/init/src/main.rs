@@ -270,6 +270,7 @@ fn main() {
         watch("device events", devnodes::serve(sock, log, || post(Work::Devices)));
     }
     let logsink = logsink.ok();
+    let mut log_budget = logsink::Budget::default();
     if let Some(l) = &logsink {
         watch("log socket", poller.add(l, LOGSINK));
     }
@@ -385,7 +386,7 @@ fn main() {
                 }
                 LOGSINK => {
                     if let Some(l) = &logsink {
-                        logsink::ready(l, log);
+                        logsink::ready(l, &mut log_budget, log);
                     }
                 }
                 AGAIN => services.start_due(&poller),

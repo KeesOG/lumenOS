@@ -1,0 +1,10 @@
+[package]
+name = "cpuprof"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Dev tool (speed audit, docs/SPEED.md): samples where every process and the kernel spend their processor time."
+
+[lints]
+workspace = true

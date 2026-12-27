@@ -4,9 +4,9 @@
 //! Pixel coordinates are used as GL window coordinates as they are (y down in Lumen's terms): the screen paths
 //! read rows top first, so row 0 of every framebuffer is the top row, and cached textures follow the same rule.
 
+use crate::fast::{FastMap as HashMap, FastSet};
 use crate::{FrameStats, LayerId, Mode, Paint, Rect, Renderer, Scene};
 use gles::{Context, GLint, GLuint, Gl, c};
-use std::collections::HashMap;
 
 const VS_FULL: &str = "#version 300 es
 void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0; gl_Position = vec4(p, 0.0, 1.0); }";
@@ -851,7 +851,7 @@ impl Gles {
             x: 0,
             y: 0,
             shelf: 0,
-            map: HashMap::new(),
+            map: HashMap::default(),
             cpu: vec![0; (ATLAS * ATLAS) as usize],
             dirty: None,
         };
@@ -927,12 +927,12 @@ impl Gles {
             glass_edge,
             down_prog,
             edge_shader: true,
-            panes: HashMap::new(),
+            panes: HashMap::default(),
             spare: vec![],
             made: 0,
             pane_textures: 0,
             glass_lite: false,
-            cache: HashMap::new(),
+            cache: HashMap::default(),
             pages: vec![],
             waiting: vec![],
             starved: 0,
@@ -1422,7 +1422,7 @@ impl Gles {
     ) -> Result<HashMap<usize, (LayerId, Fold)>, String> {
         use std::hash::{Hash, Hasher};
         let mode = scene.mode;
-        let mut out: HashMap<usize, (LayerId, Fold)> = HashMap::new();
+        let mut out: HashMap<usize, (LayerId, Fold)> = HashMap::default();
         if mode == Mode::Beautiful {
             for &(i, _, _) in draws {
                 let Some(&(id, l, _)) = visible.get(i) else { continue };
@@ -1597,7 +1597,7 @@ impl Gles {
         }
         // Panes of layers no longer shown as glass give their textures back (one left out of this frame's damage
         // keeps its own).
-        let mut used: std::collections::HashSet<LayerId> = out.values().map(|v| v.0).collect();
+        let mut used: FastSet<LayerId> = out.values().map(|v| v.0).collect();
         // One left out of this frame's damage keeps its own.
         used.extend(
             visible
@@ -1689,7 +1689,7 @@ impl Gles {
             .iter()
             .filter(|(id, l)| matches!(l.paint(), Paint::Text { .. }) && self.stale(*id, l, mode))
             .collect();
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         for attempt in 0..2 {
             out.clear();
             let mut full = false;
@@ -1863,7 +1863,7 @@ impl Renderer for Gles {
             let version = scene.version_of(id, l);
             me.cache.get(&id).is_some_and(|cc| cc.version == version && cc.mode == scene.mode && cc.used == used)
         };
-        let urgent: std::collections::HashSet<LayerId> = shown
+        let urgent: FastSet<LayerId> = shown
             .iter()
             .filter(|(id, l, _)| is_group(l) && showing(l) && !current(self, *id, l))
             .flat_map(|(id, l, _)| scene.drawn_members(*id, l).map(|(m, _)| m))
@@ -1956,7 +1956,7 @@ impl Renderer for Gles {
         stats.painted += stale.len() as u32;
         // Groups (D35), from their members' caches once all are painted: a showing one at once, a hidden one ahead
         // while the budget lasts. The rest wait, and the toolkit holds their fade until they are ready.
-        let mut ready = std::collections::HashSet::new();
+        let mut ready = FastSet::default();
         self.waiting.clear();
         let layers_left = left.len();
         self.waiting.extend(left);
@@ -1988,7 +1988,7 @@ impl Renderer for Gles {
         self.starved = if hungry { self.starved.saturating_add(1) } else { 0 };
         // A group that isn't live yet but is painted, at opacity and scale 1 (one leaving, on the frame of its
         // removal), shows exactly its members' pixels: it is composed in their place, one layer for all of them.
-        let stands_in: std::collections::HashSet<LayerId> = shown
+        let stands_in: FastSet<LayerId> = shown
             .iter()
             .filter(|(id, l, _)| is_group(l) && !l.live && l.opacity >= 1.0 && l.scale == 1.0 && ready.contains(id))
             .map(|(id, _, _)| *id)

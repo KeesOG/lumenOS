@@ -255,12 +255,19 @@ impl Font {
             // The file's box is the default shape's: this one's is around its own points.
             let mut b = Around { lo: (f32::MAX, f32::MAX), hi: (f32::MIN, f32::MIN) };
             self.outline(glyph, &mut b);
-            let edge = |v: f32| v.clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-            return (b.lo.0 <= b.hi.0)
-                .then(|| [edge(b.lo.0.floor()), edge(b.lo.1.floor()), edge(b.hi.0.ceil()), edge(b.hi.1.ceil())]);
+            return b.edges();
         }
         let d = &self.data;
         Some([i16_(d, o + 2)?, i16_(d, o + 4)?, i16_(d, o + 6)?, i16_(d, o + 8)?])
+    }
+
+    /// `glyph`'s outline kept as it is sent, for a font whose points are moved (working them out is most of drawing
+    /// such a glyph, and both its box and its picture need them). None for any other font.
+    pub(crate) fn moved(&self, glyph: u16) -> Option<Kept> {
+        self.varied()?;
+        let mut k = Kept(Vec::with_capacity(64));
+        self.outline(glyph, &mut k);
+        Some(k)
     }
 
     fn glyph_data(&self, glyph: u16) -> Option<(usize, usize)> {
@@ -332,11 +339,11 @@ impl Font {
                 }
             }
             if let Some(v) = self.varied() {
-                let mut at: Vec<(f32, f32)> = parts.iter().map(|p| p.2).collect();
-                at.extend([(0.0, 0.0); 4]);
+                let mut at: Vec<[f32; 2]> = parts.iter().map(|p| [p.2.0, p.2.1]).collect();
+                at.extend([[0.0; 2]; 4]);
                 if let Some(moved) = v.glyph_deltas(&self.data, glyph, &self.coords, &at, None) {
                     for (part, by) in parts.iter_mut().zip(&moved) {
-                        part.2 = (part.2.0 + by.0, part.2.1 + by.1);
+                        part.2 = (part.2.0 + by[0], part.2.1 + by[1]);
                     }
                 }
             }
@@ -388,12 +395,13 @@ impl Font {
         let mut xs = coords(2, 16)?;
         let mut ys = coords(4, 32)?;
         if let Some(v) = self.varied() {
-            let mut at: Vec<(f32, f32)> = xs.iter().copied().zip(ys.iter().copied()).collect();
-            at.extend([(0.0, 0.0); 4]);
+            let mut at: Vec<[f32; 2]> = Vec::with_capacity(points + 4);
+            at.extend(xs.iter().zip(&ys).map(|(x, y)| [*x, *y]));
+            at.extend([[0.0; 2]; 4]);
             if let Some(moved) = v.glyph_deltas(&self.data, glyph, &self.coords, &at, Some(&ends)) {
                 for ((x, y), by) in xs.iter_mut().zip(ys.iter_mut()).zip(&moved) {
-                    *x += by.0;
-                    *y += by.1;
+                    *x += by[0];
+                    *y += by[1];
                 }
             }
         }
@@ -402,13 +410,12 @@ impl Font {
             if end < start || end >= points {
                 return None;
             }
-            let pts: Vec<(f32, f32, bool)> = (start..=end)
-                .map(|i| {
-                    let (x, y) = tf(*xs.get(i)?, *ys.get(i)?);
-                    Some((x, y, flags.get(i)? & 1 != 0))
-                })
-                .collect::<Option<_>>()?;
-            contour(&pts, out);
+            let (xs, ys, on) = (xs.get(start..=end)?, ys.get(start..=end)?, flags.get(start..=end)?);
+            let point = |i: usize| {
+                let (x, y) = tf(*xs.get(i)?, *ys.get(i)?);
+                Some((x, y, on.get(i)? & 1 != 0))
+            };
+            contour(xs.len(), point, out);
             start = end + 1;
         }
         Some(())
@@ -468,6 +475,58 @@ impl Around {
     }
 }
 
+impl Around {
+    fn edges(&self) -> Option<[i16; 4]> {
+        let edge = |v: f32| v.clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        (self.lo.0 <= self.hi.0)
+            .then(|| [edge(self.lo.0.floor()), edge(self.lo.1.floor()), edge(self.hi.0.ceil()), edge(self.hi.1.ceil())])
+    }
+}
+
+/// One step of an outline.
+enum Step {
+    Move(f32, f32),
+    Line(f32, f32),
+    Quad([f32; 4]),
+    Close,
+}
+
+/// An outline kept to be sent on more than once.
+pub(crate) struct Kept(Vec<Step>);
+
+impl Kept {
+    pub(crate) fn replay(&self, out: &mut impl Outline) {
+        for s in &self.0 {
+            match *s {
+                Step::Move(x, y) => out.move_to(x, y),
+                Step::Line(x, y) => out.line_to(x, y),
+                Step::Quad([cx, cy, x, y]) => out.quad_to(cx, cy, x, y),
+                Step::Close => out.close(),
+            }
+        }
+    }
+    pub(crate) fn bounds(&self) -> Option<[i16; 4]> {
+        let mut b = Around { lo: (f32::MAX, f32::MAX), hi: (f32::MIN, f32::MIN) };
+        self.replay(&mut b);
+        b.edges()
+    }
+}
+
+impl Outline for Kept {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.push(Step::Move(x, y));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.push(Step::Line(x, y));
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.0.push(Step::Quad([cx, cy, x, y]));
+    }
+    fn close(&mut self) {
+        self.0.push(Step::Close);
+    }
+}
+
 impl Outline for Around {
     fn move_to(&mut self, x: f32, y: f32) {
         self.add(x, y);
@@ -483,24 +542,21 @@ impl Outline for Around {
 }
 
 /// TrueType contour points (quadratic; between two off-curve points an on-curve midpoint is implied) to commands.
-fn contour(pts: &[(f32, f32, bool)], out: &mut impl Outline) {
-    let n = pts.len();
-    if n == 0 {
-        return;
-    }
+/// `point` gives each of the `n` (x, y, on the curve).
+fn contour(n: usize, point: impl Fn(usize) -> Option<(f32, f32, bool)>, out: &mut impl Outline) {
     // Start on an on-curve point (or the midpoint of the first two off-curve ones).
-    let first_on = pts.iter().position(|p| p.2);
-    let (sx, sy, from) = match first_on.and_then(|i| pts.get(i).map(|p| (p.0, p.1, i))) {
+    let first_on = (0..n).find_map(|i| point(i).filter(|p| p.2).map(|p| (p.0, p.1, i)));
+    let (sx, sy, from) = match first_on {
         Some(at) => at,
         None => {
-            let (Some(a), Some(b)) = (pts.first(), pts.last()) else { return };
+            let (Some(a), Some(b)) = (point(0), n.checked_sub(1).and_then(&point)) else { return };
             ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5, n - 1)
         }
     };
     out.move_to(sx, sy);
     let mut ctrl: Option<(f32, f32)> = None;
     // Once round, starting after `from`.
-    for &(x, y, on) in pts.iter().cycle().skip(from + 1).take(n) {
+    for (x, y, on) in (from + 1..n).chain(0..=from).filter_map(&point) {
         match (on, ctrl) {
             (true, None) => out.line_to(x, y),
             (true, Some((cx, cy))) => {

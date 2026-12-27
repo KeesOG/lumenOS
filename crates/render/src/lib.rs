@@ -12,7 +12,9 @@
 // The shell draws with this: a panic here ends the shell (it starts again at the lock screen). Tests exempt (O9).
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
 
+mod fast;
 pub mod gl;
+pub use fast::{FastMap, FastSet, FastState};
 
 /// A rectangle in pixels, y down.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

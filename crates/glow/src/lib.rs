@@ -298,11 +298,17 @@ impl Halo<'_> {
                 to -= 1;
             }
             let ok = self.shifts.iter().all(|s| *s <= 24) && self.g.to_srgb.len() == SRGB_STEPS;
-            if let Some(run) = part.get_mut(from..to).filter(|r| ok && !r.is_empty()) {
-                // SAFETY: `run` holds `run.len()` pixels of 4 bytes; every pixel's table step is at most
+            // Whole groups of 4 pixels; the up to 3 after them are the reference's.
+            let whole = from + to.saturating_sub(from) / 4 * 4;
+            let narrow = a.saturating_add(to) < 1 << 24;
+            if let Some(run) = part.get_mut(from..whole).filter(|r| ok && narrow && !r.is_empty()) {
+                // SAFETY: `run` holds `run.len()` pixels of 4 bytes, a multiple of 4 of them, not 0; every pixel's table step is at most
                 // that of the run's first or last pixel, both checked to leave the next step in the table;
                 // `to_srgb` has 4096 entries for an index clamped to 0..=4095.
                 unsafe { self.draw_neon(run.as_mut_ptr().cast(), run.len(), a.saturating_add(from), cx, dy) };
+                if let Some(rest) = part.get_mut(whole..) {
+                    self.draw_ref(rest, a.saturating_add(whole), cx, dy);
+                }
                 return;
             }
         }
@@ -322,11 +328,11 @@ impl Halo<'_> {
         }
     }
 
-    /// One pixel a step, its three channels in the lanes of a vector; the operations and their order are the
+    /// Four pixels a step, each channel of the four in a vector; the operations and their order are the
     /// reference's, so the bytes are too.
     ///
     /// # Safety
-    /// `n` > 0; `dst` writable for `n` pixels (4 bytes each); for every column `x` in `a..a + n` the table step
+    /// `n` a multiple of 4, not 0; `a + n` under 2^24; `dst` writable for `n` pixels (4 bytes each); for every column `x` in `a..a + n` the table step
     /// `((x - cx)^2 + dy^2) * scale`, truncated, is at most `table.len() - 2`; the channel shifts are at most
     /// 24; `to_srgb` holds 4096 bytes.
     #[cfg(target_arch = "aarch64")]
@@ -421,14 +427,12 @@ fn row_inside(n: usize, dx: f32, dy: f32, scale: f32, len: usize) -> bool {
     let far = |dx: f32| (dx * dx + dy * dy).sqrt();
     let last = dx + scale * n.saturating_sub(1) as f32;
     let reach = far(dx).max(far(last));
-    // The loop reaches its last pixel by adding `scale` n - 1 times, not by the one multiplication above (X1,
-    // the assembly's security audit: the two differ). Each add is off by at most 2^-24 of a number no larger
-    // than `reach`, so the loop's distances stay within `drift` of the row's true ones; under half a step is
-    // asked, and a whole step is left spare in the table.
-    let drift = n as f32 * reach * f32::EPSILON;
+    // (The loop works out pixel k the same way, `dx + k * scale`, so its last pixel is this one to the bit, and
+    // rounding keeps the order of those between. A pixel's number is a whole f32 below 2^24. A whole step is left
+    // spare in the table.)
     // `max` passes over a NaN: a row with a broken end must not count as its good end.
     let whole = far(dx).is_finite() && far(last).is_finite();
-    whole && drift < 0.5 && ((reach + 1.0) as usize).saturating_add(2) <= len
+    whole && n < 1 << 24 && ((reach + 1.0) as usize).saturating_add(2) <= len
 }
 
 /// What every row of one frame of the light shares: the radial table (coloured, white by distance in table
@@ -450,12 +454,20 @@ impl Row<'_> {
             let n = (src.len().min(dst.len())) / 4;
             let inside = row_inside(n, dx, dy, self.scale, self.table.len());
             if n > 0 && inside && self.shifts.iter().all(|s| *s <= 24) && self.g.to_srgb.len() == SRGB_STEPS {
-                // SAFETY: `src` and `dst` hold `n` pixels of 4 bytes; the loop's distances are monotonic from
-                // the row's nearest pixel outwards (adding `scale` keeps their order), so none is larger than
+                // `src` and `dst` hold `n` pixels of 4 bytes; the loop's distances are monotonic from
+                // the row's nearest pixel outwards (`dx + k * scale` keeps their order), so none is larger than
                 // at its ends, which are under `reach + 1` (above): the loop reads table steps `i` and `i + 1`
                 // with `i + 1 < table.len()`; `to_lin` has 256 entries for a byte, `to_srgb` 4096 for an
                 // index clamped to 0..=4095 (checked above).
-                unsafe { self.draw_neon(src.as_ptr(), dst.as_mut_ptr(), n, dx, dy) };
+                let whole = n / 4 * 4;
+                if whole > 0 {
+                    // SAFETY: above, for the first `whole` of the `n` pixels: a multiple of 4, not 0.
+                    unsafe { self.draw_neon(src.as_ptr(), dst.as_mut_ptr(), whole, dx, dy) };
+                }
+                // The up to 3 pixels after them are the reference's.
+                if let (Some(src), Some(dst)) = (src.get(whole * 4..), dst.get_mut(whole * 4..)) {
+                    self.draw_ref_from(whole, src, dst, dx, dy);
+                }
                 return;
             }
         }
@@ -463,11 +475,16 @@ impl Row<'_> {
     }
 
     /// The reference for [`Row::draw`]: one pixel at a time.
-    fn draw_ref(&self, src: &[u8], dst: &mut [u8], mut dx: f32, dy: f32) {
+    fn draw_ref(&self, src: &[u8], dst: &mut [u8], dx: f32, dy: f32) {
+        self.draw_ref_from(0, src, dst, dx, dy);
+    }
+
+    /// The same for the pixels from the row's `first` on (`dx` is still where the row starts).
+    fn draw_ref_from(&self, first: usize, src: &[u8], dst: &mut [u8], dx: f32, dy: f32) {
         let (g, [sr, sg, sb]) = (self.g, self.shifts);
-        for (s, d) in src.as_chunks::<4>().0.iter().zip(d_chunks(dst)) {
+        for (k, (s, d)) in src.as_chunks::<4>().0.iter().zip(d_chunks(dst)).enumerate() {
+            let dx = dx + (first + k) as f32 * self.scale;
             let r = (dx * dx + dy * dy).sqrt();
-            dx += self.scale;
             // Linear between table steps: no rings from the steps.
             let (i, t) = (r as usize, r.fract());
             let (Some(p), Some(q)) = (self.table.get(i), self.table.get(i + 1)) else { continue };
@@ -480,13 +497,12 @@ impl Row<'_> {
         }
     }
 
-    /// One pixel a step, its three channels in the lanes of a vector: the distance (square root), the table
-    /// step and the share between it and the next (one load of both steps, one multiply-add for coloured and
-    /// white together), the three channels read through the linear table, light added, clamped, and read back
+    /// Four pixels a step, each channel of the four in a vector: the distance (square root), the table step and
+    /// the share between it and the next (one load of both steps), the three channels read through the linear table, light added, clamped, and read back
     /// through the output table. The operations and their order are the reference's: the same bytes.
     ///
     /// # Safety
-    /// `n` > 0; `src` readable and `dst` writable for `n` pixels (4 bytes each); every pixel's distance
+    /// `n` a multiple of 4, not 0; `src` readable and `dst` writable for `n` pixels (4 bytes each); every pixel's distance
     /// `sqrt((dx + k * scale)^2 + dy^2)`, truncated, is at most `table.len() - 2`; the channel shifts are at
     /// most 24; `to_srgb` holds 4096 bytes.
     #[cfg(target_arch = "aarch64")]
@@ -667,10 +683,9 @@ mod tests {
         }
     }
 
-    /// D129: the NEON row gives the reference's bytes, for every pose, pixel layout, row length and start.
     /// X1, the assembly's security audit: whenever a row is given to the NEON loop, every table step the loop
-    /// reads (found here as the loop finds it: `dx` stepped by adding) is inside the table. Rows that end near
-    /// the table's end, long rows and far ones (where adding drifts most) are what this looks for.
+    /// reads (found here as the loop finds it: `dx + k * scale`) is inside the table. Rows that end near the
+    /// table's end, long rows and far ones (where rounding is coarsest) are what this looks for.
     #[test]
     fn a_row_given_to_the_neon_loop_reads_only_inside_the_table() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
@@ -699,15 +714,14 @@ mod tests {
                 continue;
             }
             given += 1;
-            let mut x = dx;
             for k in 0..n {
+                let x = dx + k as f32 * scale;
                 let r = (x * x + dy * dy).sqrt();
                 assert!(
                     (r as usize) + 1 < len,
                     "round {round}: pixel {k} of {n} reads step {} of {len}",
                     r as usize + 1
                 );
-                x += scale;
             }
         }
         assert!(given > 10_000 && refused > 10_000, "{given} given, {refused} refused");
@@ -720,6 +734,7 @@ mod tests {
         assert!(!row_inside(8, 0.0, 0.0, 1.0, 0));
     }
 
+    /// D129: the NEON row gives the reference's bytes, for every pose, pixel layout, row length and start.
     #[test]
     fn the_light_in_neon_is_the_reference_byte_for_byte() {
         use display::PixelFormat;

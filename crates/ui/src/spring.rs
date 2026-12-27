@@ -99,6 +99,16 @@ impl Value {
         x.abs() < REST && v.abs() < REST * 10.0
     }
 
+    /// Once it has come to rest it is its target and nothing else: what asks for it later (several times a frame,
+    /// for every layer) works nothing out. Whether it still moves.
+    pub fn rest(&mut self, t: f64) -> bool {
+        let moves = !self.settled(t);
+        if !moves {
+            (self.x0, self.v0) = (0.0, 0.0);
+        }
+        moves
+    }
+
     /// Moves toward `target` with `spring` from wherever it is at `t`, keeping its velocity.
     pub fn retarget(&mut self, target: f32, spring: Spring, t: f64) {
         let (x, v) = self.offset(t);

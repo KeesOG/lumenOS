@@ -459,6 +459,7 @@ rasters, which is scalar work.
 | start-up light, one frame, blooming | 8.17 ms | 6.37 ms | 1.3x |
 | start-up light, one frame, ripple far out | 10.99 ms | 8.53 ms | 1.3x |
 | sky with halo, the whole picture (once a start) | 38.6 ms | 31.5 ms | 1.2x |
+(Superseded 2026-12-27: four pixels a step, 3x; see the second speed audit below.)
 Byte for byte the reference's picture (tests run as arm64 under QEMU in `cargo xtask check`). Under D129's 2x
 bar: each pixel reads five table entries one at a time, which NEON on an A53 cannot gather faster. Kept because
 both run in the first process's start-up frames; a 2x there needs the tables gone (a closed form), not assembly.
@@ -475,3 +476,31 @@ both run in the first process's start-up frames; a 2x there needs the tables gon
 | draw 95 glyphs at 26 px / 58 px | 1.13 / 2.01 |
 | variable font (D127), 95 glyphs at 36 px: at rest / moved along weight and size | 1.41 / 3.06 |
 | draw an app icon, 104 px, 6 shapes | 1.13 (0.82 in NEON, above) |
+
+## Second speed audit: assembly and the toolkit (2026-12-27, `speedbench` on the reference phone, one A53 core)
+"Before" is the build of the morning. Rust and NEON columns are the same build, both ways.
+
+| what the phone does | before | now | gain |
+|---|---|---|---|
+| start-up light, the first picture | 44.6 ms | 21.3 ms | 2.1x |
+| start-up light, a frame blooming / ripple far out | 6.2 / 8.4 ms | 3.0 / 4.0 ms | 2.1x |
+| draw 95 glyphs at 26 px / 58 px | 1.13 / 2.00 ms | 0.88 / 1.40 ms | 1.3x / 1.4x |
+| draw 95 glyphs of the living font, at rest / moved | 1.41 / 3.09 ms | 1.07 / 1.61 ms | 1.3x / 1.9x |
+| app icon, 104 px | 0.82 ms | 0.57 ms | 1.4x |
+| home rebuilt, nothing changed (96 layers) | 0.91 ms | 0.62 ms | 1.5x |
+| Settings opens, first frame / rebuilt | 2.52 / 0.56 ms | 2.05 / 0.41 ms | 1.2x / 1.4x |
+
+| NEON (D129) | Rust | NEON | gain |
+|---|---|---|---|
+| sky with halo, 4 pixels a step (was 1) | 38.8 ms | 11.7 ms | 3.3x |
+| the light's rows, 4 pixels a step (was 1), blooming / far out | 8.7 / 11.8 ms | 3.0 / 4.0 ms | 2.9x / 3.0x |
+| glyph coverage sum, 64x64, 16 cells a step in integers (was 4, floats) | 0.035 ms | 0.009 ms | 4.0x |
+| glyph edges, 100 rings of 64 points | 0.86 ms | 0.70 ms | 1.2x |
+| glyph curves, 1000 of 8 points | 0.068 ms | 0.049 ms | 1.4x |
+
+Every loop gives the reference's result to the bit on random and broken input (tests run as arm64). The edges and
+curves are under D129's 2x bar and kept because every glyph runs them. The three loops for a moved font's deltas
+(`widen8`, `widen16`, `add_scaled`) have no line of their own; their gain is in "moved", with the outline worked out
+once instead of twice, which is the larger part.
+In use after the install: 1 late frame in 1,151 (opens, closes, switcher; the GPU took 18.8 ms), 0 in 314 cold;
+start-up light 0 late of 22, its first frame 19 ms after it starts.
