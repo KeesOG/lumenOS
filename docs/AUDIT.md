@@ -737,7 +737,7 @@ AOSP = android.googlesource.com/platform, LOS = github.com/LineageOS.
 | V2 | `props` `boot.rs` | A bootconfig list (`"a", "b"`) keeps its quotes: the disk is not recognised, the phone does not start. | newer MediaTek | Fixed: bootconfig is read by line, its lists joined with commas as Android's init does. Seen on the virtual phone. AOSP `system/core` `fs_mgr/fs_mgr_fstab.cpp` (12, 14) |
 | V3 | `init` `storage.rs` | `/vendor_dlkm`, `/odm_dlkm`, `/odm` are refused where the ramdisk of `vendor_boot` already has files there: their modules never load. | 3 of 5 images; up to 84 | Fixed: the partitions Android itself has are mounted over what the ramdisk has there; any other name still needs an empty place. `/vendor` seen on the virtual phone. LOS `android_device_google_zuma` `BoardConfig-common.mk` |
 | V4 | `init` `kmods.rs` | `system_dlkm` is never loaded; Wi-Fi modules need `rfkill` from it (Pixel 9). | 94 name it | Fixed: loaded first (no phone with one has run it) |
-| V5 | `init` modules | Modules named only by scripts or `init.insmod.*.cfg` are not loaded (touch, sound, Wi-Fi). | 210 | Open, HIGH (part of U3) |
+| V5 | `init` modules | Modules named only by scripts or `init.insmod.*.cfg` are not loaded (touch, sound, Wi-Fi). | 210 | Fixed: `vendorrc::modules` reads the makers' `modprobe` lines and loader scripts, `init` does them itself; `system_dlkm` lists found in the kernel-named folder (V4). Corpus: 4,758 such lines on 311 phones done, no script it holds left unread. The reference phone starts as before (same modules); no phone that needs this has run it. Open, LOW: 16k-page folder, `modules.audio.*.blocklist`, `wait`, Samsung's `wifi` argument, `modprobe -r` |
 | V6 | `wifid` | The first wireless interface by name was taken: `p2p0` before `wlan0`. | 276 name `p2p0` | Fixed: the maker's `wifi.interface`, else `wlan0`. AOSP `hardware/interfaces` `wifi_chip.cpp` (10, main) |
 | V7 | `wifihal`, `vendorrc::wifi` | Wi-Fi drivers and supplicants with AIDL only are not spoken to. | 5 of 15 | Open, HIGH. AOSP `compatibility_matrix.8.xml` |
 | V8 | `vendorrc::fstab` | The chips' firmware partitions (`/vendor/firmware_mnt`, `/vendor/dsp`, `/efs`, `/persist`) were not mounted; `noload` was given to every filesystem; `slotselect` was ignored. | 286; 108; 29 | Fixed: all places of the maker's own, read-only, each filesystem's own options, the slot's partition. LOS `fstab.qcom` of OnePlus, Xiaomi, Motorola; Google crosshatch |
@@ -773,6 +773,13 @@ gone). **Security:** a model's name with a `/` in it is refused, as a file's nam
 to all as in Android, who may call whom stays the managers' and D147's work; a partition by any other name still cannot
 be mounted over ours. **Better ways:** what a phone's library says beats a version number (V28); where else a number
 decides is worth a look.
+
+Audit of V5 (D141). **Speed:** each `start` line read up to 256 KB of the driver's program to learn that it is no
+script; now its first two bytes are read. **Code flow:** what a loader reports counted as the maker's word at a boot
+event but not in a chain Lumen's own set began, so the maker's service waiting for it stayed off; now the same in both.
+**Security:** only lines of the maker's scripts reach it, a loader can become only module loads, sets and writes such a
+script may ask for itself, and texts and lists have a size limit. **Better ways:** none found. `cargo xtask check` runs its
+PC and arm64 halves side by side.
 
 ## Audit of the project's structure, 2026-12-27
 

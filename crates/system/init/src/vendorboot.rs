@@ -56,6 +56,8 @@ pub struct VendorBoot {
     pub loader: Option<fn(Step)>,
     /// The set whose blocks wait for a module being loaded.
     paused: Option<Chain>,
+    /// Loaders (V5) the maker's scripts do not wait for: each runs as a chain of its own, in order.
+    aside: std::collections::VecDeque<Chain>,
     /// Driver helpers (D80): services started by the vendor's chain in a block that loads a kernel module.
     helpers: Vec<String>,
     /// Processes that have set a property (a helper's report, D80).
@@ -68,9 +70,19 @@ struct Chain {
     by_vendor: bool,
     since: Instant,
     blocks: usize,
-    /// The lines still to run, each with whether its block loads a module.
-    lines: std::collections::VecDeque<(Vec<String>, bool)>,
+    /// The lines still to run, each with where it comes from.
+    lines: std::collections::VecDeque<(Vec<String>, Of)>,
     tally: Tally,
+}
+
+/// Where a line of a chain comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Of {
+    Block,
+    /// A block that loads a kernel module: a daemon it starts is that driver's helper (D80).
+    LoadingBlock,
+    /// A maker's loader Lumen does itself (V5).
+    Loader,
 }
 
 /// What a run of `on` blocks did, for one log line.
@@ -362,6 +374,47 @@ impl VendorBoot {
         t
     }
 
+    /// The lines Lumen runs in place of a line that runs `modprobe` or a maker's loader script (V5).
+    fn loader_of(&self, v: &Scripts, line: &[String]) -> Option<vendorrc::modules::Loader> {
+        let get = |n: &str| self.props.get(n);
+        let read = |p: &str| {
+            let b = lsys::read_plain(Path::new(p), vendorrc::modules::TEXT_MOST).ok()?;
+            Some(String::from_utf8_lossy(&b).into_owned())
+        };
+        vendorrc::modules::loader(line, v, &|s| vendorrc::props::expand(s, &get), &|p| is_script(p), &read)
+    }
+
+    /// Runs a loader named by a block of a boot event: in place, as the lines after it need its modules, or aside
+    /// when the script goes on without it. What it reports comes from the maker's side (D79).
+    fn load_for_event(&mut self, v: &Scripts, n: &Names, l: vendorrc::modules::Loader, line: &[String], t: &mut Tally) {
+        if l.background && self.loader.is_some() {
+            self.aside.push_back(Chain {
+                set: line.join(" "),
+                by_vendor: true,
+                since: Instant::now(),
+                blocks: 1,
+                lines: l.lines.into_iter().map(|l| (l, Of::Loader)).collect(),
+                tally: Tally::default(),
+            });
+            return;
+        }
+        let asked = self.by_vendor;
+        self.take_changed();
+        self.by_vendor = true;
+        self.block(v, n, &l.lines, false, t);
+        self.take_changed();
+        self.by_vendor = asked;
+    }
+
+    /// The sets made so far wait for their blocks, each with whose it is. (Not before the property blocks are
+    /// live: those look at the values themselves.)
+    fn take_changed(&mut self) {
+        if self.live {
+            let by_vendor = self.by_vendor;
+            self.queue.extend(std::mem::take(&mut self.props.changed).into_iter().map(|(n, v)| (n, v, by_vendor)));
+        }
+    }
+
     fn step_of(&self, line: &[String]) -> Result<Step, String> {
         let get = |n: &str| self.props.get(n);
         vendorrc::step(line, &|s| vendorrc::props::expand(s, &get))
@@ -370,14 +423,29 @@ impl VendorBoot {
     /// Runs the chain's lines in order; false when it now waits for a module.
     fn advance(&mut self, v: &Scripts, names: &Names, c: &mut Chain) -> bool {
         self.by_vendor = c.by_vendor;
-        while let Some((line, loads)) = c.lines.pop_front() {
+        while let Some((line, of)) = c.lines.pop_front() {
+            if let Some(l) = self.loader_of(v, &line) {
+                for l in l.lines.into_iter().rev() {
+                    c.lines.push_front((l, Of::Loader));
+                }
+                continue;
+            }
             if let Some(load) = self.loader
-                && let Ok(s @ Step::Insmod { .. }) = self.step_of(&line)
+                && let Ok(s @ (Step::Insmod { .. } | Step::Modprobe(_) | Step::Modules(_))) = self.step_of(&line)
             {
                 load(s);
                 return false;
             }
-            self.block(v, names, &[line], loads, &mut c.tally);
+            if of == Of::Loader {
+                // What the maker's loader reports is the maker's word, whoever asked for it.
+                self.take_changed();
+                self.by_vendor = true;
+                self.block(v, names, &[line], false, &mut c.tally);
+                self.take_changed();
+                self.by_vendor = c.by_vendor;
+            } else {
+                self.block(v, names, &[line], of == Of::LoadingBlock, &mut c.tally);
+            }
         }
         true
     }
@@ -400,7 +468,7 @@ impl VendorBoot {
 
     /// A module is being loaded for the vendor's chain: the boot has not settled.
     pub fn loading(&self) -> bool {
-        self.paused.is_some()
+        self.paused.is_some() || !self.aside.is_empty()
     }
 
     fn go_on(&mut self, v: &Scripts, n: &Names, mut c: Chain) {
@@ -415,6 +483,10 @@ impl VendorBoot {
 
     fn block(&mut self, v: &Scripts, names: &Names, block: &[Vec<String>], loads: bool, t: &mut Tally) {
         for line in block {
+            if let Some(l) = self.loader_of(v, line) {
+                self.load_for_event(v, names, l, line, t);
+                continue;
+            }
             let step = self.step_of(line);
             let mut leave = |k: String| *t.left.entry(k).or_default() += 1;
             match step {
@@ -461,10 +533,13 @@ impl VendorBoot {
         }
         let asked = self.by_vendor;
         loop {
-            let by_vendor = self.by_vendor;
-            self.queue.extend(std::mem::take(&mut self.props.changed).into_iter().map(|(n, v)| (n, v, by_vendor)));
+            self.take_changed();
             if self.paused.is_some() {
                 break;
+            }
+            if let Some(c) = self.aside.pop_front() {
+                self.go_on(v, n, c);
+                continue;
             }
             let Some((name, value, by_vendor)) = self.queue.pop_front() else {
                 self.chained = 0;
@@ -493,7 +568,7 @@ impl VendorBoot {
                     .flat_map(|b| {
                         // A daemon a block starts next to a kernel module it loads is that driver's helper (D80).
                         let loads = b.iter().any(|l| l.first().is_some_and(|w| w == "insmod"));
-                        b.into_iter().map(move |l| (l, loads))
+                        b.into_iter().map(move |l| (l, if loads { Of::LoadingBlock } else { Of::Block }))
                     })
                     .collect(),
                 tally: Tally::default(),
@@ -527,6 +602,13 @@ const MS_RDONLY_DATA: u64 = 1 | 2 | 4 | 8;
 const COPIES: &str = "/data/lumen/vendor-data";
 /// Lumen's data, which must be open (mounted) for a copy to be kept.
 const DATA: &str = "/data";
+
+/// Whether the program at `path` is a script, by its first two bytes.
+fn is_script(path: &str) -> bool {
+    use std::io::Read;
+    let mut head = [0; 2];
+    lsys::open_plain(Path::new(path)).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"#!"
+}
 
 /// Whether Lumen's data is open: what is written there stays.
 fn data_open() -> bool {
@@ -685,6 +767,18 @@ pub fn run(step: &Step, names: &Names, root: &Path) -> Result<Done, String> {
         Step::Insmod { force, path, params } => {
             lsys::load_module_with(&at(path).to_string_lossy(), params, *force).map(|_| ())
         }
+        Step::Modprobe(m) => {
+            return crate::kmods::modprobe(m).map(|there| if there { Done::Applied } else { Done::Missing });
+        }
+        Step::Modules(dir) => {
+            return Ok(match crate::kmods::directory(dir) {
+                Some(l) => {
+                    log(&format!("kernel modules, asked by the maker's script: {l}"));
+                    Done::Applied
+                }
+                None => Done::Missing,
+            });
+        }
         Step::NotOurs(what) => return Ok(Done::Left(what.clone())),
         other => return Err(format!("{other:?}: not a setup step")),
     };
@@ -825,6 +919,51 @@ mod tests {
         assert_eq!(started, ["one", "two"]);
         assert!(!b.loading() && b.queue.is_empty() && b.props.changed.is_empty());
         assert!(b.loaded(&scripts, &names, Ok(Done::Applied)).is_empty(), "a word nobody waits for changes nothing");
+    }
+
+    #[test]
+    fn a_makers_loader_is_done_by_lumen() {
+        let dir = std::env::temp_dir().join(format!("lumen-loader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tmp");
+        let d = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("i.sh"), "#!/vendor/bin/sh\ninsmod $a\n").expect("write");
+        std::fs::write(dir.join("i.cfg"), "modprobe|none.ko\nsetprop|vendor.t.ready\n").expect("write");
+        let mut scripts = Scripts::default();
+        scripts.parse(
+            "/vendor/etc/init/x.rc",
+            &format!(
+                "service ins {d}/i.sh {d}/i.cfg\n oneshot\nservice hal /vendor/bin/true\n class main\n\
+                 on boot\n start ins\n\
+                 on fs\n exec_background - -- /vendor/bin/modprobe -a -d {d} none\n\
+                 on property:go=1\n start ins\n start hal\n\
+                 on property:vendor.t.ready=1\n start hal\n"
+            ),
+        );
+        let names = Names::android();
+        // At an event: in place, the lines after it wait. (There is no property area here to set its report in.)
+        let mut b = VendorBoot { live: true, loader: Some(|_| ()), ..VendorBoot::default() };
+        b.event(&scripts, &names, "boot", 0);
+        assert!(!b.loading() && b.starts.is_empty());
+        // What a loader reports counts as the maker's own word: it may start the maker's service (D79).
+        b.props.changed.push_back(("vendor.t.ready".into(), "1".into()));
+        b.by_vendor = true;
+        b.take_changed();
+        b.by_vendor = false;
+        b.settle(&scripts, &names);
+        assert_eq!(b.starts, ["hal"]);
+        // One nobody waits for: aside, and the boot has not settled until it is done.
+        b.starts.clear();
+        b.event(&scripts, &names, "fs", 0);
+        assert!(b.loading());
+        assert!(b.loaded(&scripts, &names, Ok(Done::Missing)).is_empty() && !b.loading());
+        // In a chain: the lines after it wait for its modules.
+        b.props.changed.push_back(("go".into(), "1".into()));
+        b.by_vendor = true;
+        b.settle(&scripts, &names);
+        assert!(b.loading() && b.starts.is_empty());
+        assert_eq!(b.loaded(&scripts, &names, Ok(Done::Applied)), ["hal"]);
+        assert!(is_script(&format!("{d}/i.sh")) && !is_script(&format!("{d}/i.cfg")) && !is_script(&d));
+        std::fs::remove_dir_all(&dir).expect("clean");
     }
 
     #[test]

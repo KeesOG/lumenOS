@@ -14,6 +14,7 @@ pub mod cgroups;
 pub mod elf;
 pub mod fstab;
 pub mod ids;
+pub mod modules;
 pub mod pathre;
 pub mod props;
 pub mod script;

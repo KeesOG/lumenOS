@@ -601,6 +601,36 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
     let verbs: Vec<String> = verbs.iter().map(|(v, n)| format!("{v}×{n}")).collect();
     r.put("commands", State::Ok, verbs.join(" "));
 
+    // Lines that run `modprobe` or a loader script: what Lumen does in their place (V5).
+    let expand = |s: &str| vendorrc::props::expand(s, &lookup);
+    let read = |p: &str| std::fs::read_to_string(root.join(p.trim_start_matches('/'))).ok();
+    let (mut understood, mut named, mut unread) = (0, 0, vec![]);
+    for l in scripts.actions.iter().flat_map(|a| &a.commands) {
+        if let Some(done) = vendorrc::modules::loader(l, &scripts, &expand, &|p| read(p).is_some(), &read) {
+            understood += 1;
+            let steps = done.lines.iter().filter_map(|l| vendorrc::step(l, &expand).ok());
+            named += steps
+                .map(|s| match s {
+                    vendorrc::Step::Modprobe(m) => m.names.len(),
+                    vendorrc::Step::Insmod { .. } => 1,
+                    _ => 0,
+                })
+                .sum::<usize>();
+        } else if let [verb, name] = &l[..]
+            && matches!(verb.as_str(), "start" | "exec_start")
+            && let Some(program) = scripts.service(name).and_then(|s| s.argv.first())
+            && (program.contains("insmod") || program.contains("modprobe"))
+        {
+            unread.push(format!("{name}{}", if read(program).is_some() { "" } else { " (script not in the corpus)" }));
+        }
+    }
+    if understood > 0 || !unread.is_empty() {
+        let state = if unread.iter().any(|u| !u.ends_with(')')) { State::Gap } else { State::Ok };
+        let text =
+            format!("{understood} lines done by Lumen, {named} modules named; not read: [{}]", unread.join(", "));
+        r.put("loaders", state, text);
+    }
+
     let (rules, warn) = vendorrc::ueventd::Rules::load_in(root);
     let state = if warn.is_empty() { State::Ok } else { State::Gap };
     r.put(

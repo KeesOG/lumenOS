@@ -24,7 +24,7 @@
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
 5. Whole-system audit (12-27, AUDIT.md B1–B61): home 4.42 → 2.90 s after the kernel. Driver
-   system audited (AUDIT.md V): 32 items, start-up blockers fixed, next V5.
+   system audited (AUDIT.md V): 32 items, start-up blockers and V5 fixed; next V7.
    Open: B21, B27, B29, B30, B46, B47, B60. B54 (D146): built, unrun.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale.

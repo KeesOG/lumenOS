@@ -212,6 +212,19 @@ fn check() -> R<()> {
         ));
     }
     quiet("fmt", Command::new("cargo").args(["fmt", "--all", "--check"]))?;
+    // Two lanes side by side, as neither needs the other: the PC's lints and tests, and what runs as arm64.
+    // (No more than two: each compiles, and the virtual phone is timed.)
+    std::thread::scope(|s| {
+        let arm64 = s.spawn(check_arm64);
+        let host = check_host();
+        host.and(arm64.join().unwrap_or_else(|_| Err("the arm64 checks panicked".into())))
+    })?;
+    println!("check: ok");
+    Ok(())
+}
+
+/// The lints and the PC's own tests.
+fn check_host() -> R<()> {
     // Both shapes (D42): release (no features) and dev (the bridge and its program directory compiled in).
     for (log, features) in [("clippy", None), ("clippy-dev", Some("--all-features"))] {
         let mut c = Command::new("cargo");
@@ -219,7 +232,11 @@ fn check() -> R<()> {
         quiet(log, &mut c)?;
     }
     quiet("test", Command::new("cargo").args(["test", "--workspace", "-q"]))?;
-    quiet("test-dev", Command::new("cargo").args(["test", "--workspace", "-q", "--all-features"]))?;
+    quiet("test-dev", Command::new("cargo").args(["test", "--workspace", "-q", "--all-features"]))
+}
+
+/// What runs as arm64: the assembly's tests and the virtual phone.
+fn check_arm64() -> R<()> {
     // Hand-written assembly (D129) is arm64 only: the crates that hold it run their tests as arm64 programs too,
     // under qemu's user mode where that is installed (the PC's own tests reach only the Rust reference).
     match arm64_runner() {
@@ -242,7 +259,6 @@ fn check() -> R<()> {
     } else {
         println!("check: the virtual phone was not run (its parts are not here: tools/corpus/virt-fetch.sh)");
     }
-    println!("check: ok");
     Ok(())
 }
 

@@ -107,6 +107,10 @@ pub enum Step {
         path: String,
         params: String,
     },
+    /// `modprobe`, by Lumen itself ([`crate::modules`]).
+    Modprobe(crate::modules::Modprobe),
+    /// All modules of a directory, by the maker's lists there (a line of [`crate::modules`], in no script).
+    Modules(String),
     Setprop {
         name: String,
         value: String,
@@ -167,6 +171,8 @@ pub fn step(line: &[String], expand: &dyn Fn(&str) -> Option<String>) -> Result<
             Step::Insmod { force: true, path: p.to_string(), params: params.join(" ") }
         }
         ("insmod", [p, params @ ..]) => Step::Insmod { force: false, path: p.to_string(), params: params.join(" ") },
+        ("modprobe", args) => crate::modules::modprobe(args)?,
+        ("modules", [dir]) => Step::Modules(dir.to_string()),
         ("setprop", [n, v]) => Step::Setprop { name: n.to_string(), value: v.to_string() },
         ("trigger", [e]) => Step::Trigger(e.to_string()),
         ("start", [s]) => Step::Service(Verb::Start, s.to_string()),
