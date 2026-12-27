@@ -823,6 +823,20 @@ pub fn ask() -> io::Result<Ask> {
     })
 }
 
+/// Whether the partition holds data of Lumen's that a failed [`mount_data`] leaves closed: what the owner is asked about
+/// (D150). Not for a debug phone without a PIN: nobody may be there to answer, and it is reached over its network.
+pub fn closed() -> bool {
+    !no_pin() && not_in_try_mode().is_ok() && matches!(look(), Ok((Found::Lumen(_) | Found::Broken(_), _)))
+}
+
+/// Erases the data on the owner's word: the next look finds an empty partition.
+pub fn start_new() -> io::Result<()> {
+    not_in_try_mode()?;
+    let mut part = File::options().read(true).write(true).open(PART)?;
+    let size = part.seek(SeekFrom::End(0))?;
+    erase(&part, size)
+}
+
 /// What a PIN guess costs an attacker, and whether guessing needs this phone. With a hardware key: the chain's
 /// time, which only this phone can run. Without (D56): what a rack of graphics cards is assumed to manage against
 /// the Argon2id stretch on a copy of the storage ([`pinkey::SOFT_ATTACK_PER_S`]). By the guard that keeps the key;

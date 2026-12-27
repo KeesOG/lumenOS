@@ -25,7 +25,7 @@
 4. Whole-system audit (12-27, AUDIT.md B1–B61): home 4.42 → 2.90 s after the kernel. Driver
    system audited (AUDIT.md V). Open: B21, B27, B29, B30, B46, B47, B60. B54 (D146): built, unrun.
 5. S2 (D149): the secure world keeps the PIN's key, a chip counts the guesses (Weaver); memory tagging (S20):
-   proven on the virtual phone only. FIRST: a start-over screen when the data cannot be opened (D150, HIGH).
+   proven on the virtual phone only, as is the start-over screen (D150). Next: Trusty's and OP-TEE's daemons.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart (pstore's record is stale). No service paths under `/system/vendor/`.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

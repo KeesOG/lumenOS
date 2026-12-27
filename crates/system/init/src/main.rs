@@ -38,7 +38,7 @@ mod vendorboot;
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -698,6 +698,31 @@ fn storage_and_modules(splash: &mut Option<splash::Splash>) -> bool {
     true
 }
 
+const ERASED: &str = "All data was erased. Choose a new PIN";
+
+/// The data is there and does not open, for `why`: the owner chooses (D150). Comes back once it is erased, or with an error
+/// when nothing could be asked or erased; "try again" restarts the phone, as what came too late in this start is
+/// not used in it any more (D149 (4)).
+fn start_over(why: &io::Error) -> io::Result<()> {
+    log(&format!("pin: the data cannot be opened: {why}: asking what to do"));
+    let kept = |e: io::Error| io::Error::other(format!("{why}; {e}"));
+    match pinscreen::start_over().map_err(kept)? {
+        pinscreen::Choice::Again => {
+            log("pin: trying again, with a restart");
+            post(Work::Power(power::ctl::Request::Restart(power::ctl::Target::Normal)));
+            // The loop ends every process; nothing more starts from here.
+            loop {
+                thread::park();
+            }
+        }
+        pinscreen::Choice::Erase => {
+            userdata::start_new().map_err(kept)?;
+            log("pin: all data erased, as the owner chose");
+            Ok(())
+        }
+    }
+}
+
 /// The PIN (D59, D60) and /data; the splash back when it still runs. Developer mode is turned on later, in
 /// Settings (D87, [`keyguard`]).
 fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
@@ -721,7 +746,19 @@ fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
     let mut note = None;
     let data = loop {
         let (choose, wrong) = match userdata::ask() {
-            Ok(userdata::Ask::Nothing) => break userdata::mount_data(None),
+            Ok(userdata::Ask::Nothing) => match userdata::mount_data(None) {
+                Err(e) if userdata::closed() => {
+                    if let Some(s) = splash.take() {
+                        s.stop();
+                    }
+                    match start_over(&e) {
+                        Ok(()) => note = Some(ERASED),
+                        Err(e) => break Err(e),
+                    }
+                    continue;
+                }
+                r => break r,
+            },
             Ok(userdata::Ask::NewPin) => (true, 0),
             Ok(userdata::Ask::Pin { wrong }) => (false, wrong),
             Err(e) => break Err(e),
@@ -732,8 +769,10 @@ fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
         let what = if choose { "choosing a new PIN".to_string() } else { format!("asking ({wrong} wrong before)") };
         log(&format!("pin: {what}"));
         let limit = pinscreen::Limit { wrong, wipe_at: userdata::WIPE_AT, wait: userdata::wait_secs };
+        // Whether the data did not open, and not for the PIN: then the owner is asked, not left without it (D150).
+        let mut failed = false;
         match pinscreen::run(choose, note, limit, userdata::guess_seconds(), |pin| {
-            let line = userdata::mount_data(Some(pin))?;
+            let line = userdata::mount_data(Some(pin)).inspect_err(|e| failed = !userdata::is_erased(e))?;
             if choose {
                 userdata::mark_first_start(); // the shell shows the rest of the first start (D106)
             }
@@ -744,6 +783,11 @@ fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
                 log(&format!("pin: {e}"));
                 note = Some("All data was erased after too many wrong PINs. Choose a new PIN");
             }
+            // (A wrong PIN and a wait do not end the screen.)
+            Err(e) if failed && userdata::closed() => match start_over(&e) {
+                Ok(()) => note = Some(ERASED),
+                Err(e) => break Err(e),
+            },
             r => break r,
         }
     };

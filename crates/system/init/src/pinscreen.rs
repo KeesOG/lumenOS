@@ -23,6 +23,85 @@ const WELCOME: [&str; 4] = [
     "The longer the PIN, the safer.",
 ];
 
+/// What the owner chose on the screen for data that cannot be opened ([`start_over`], D150).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Choice {
+    /// Restart and try again: nothing is changed.
+    Again,
+    Erase,
+}
+
+/// One of that screen's two buttons, one over the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Button {
+    Upper,
+    Lower,
+}
+
+/// That screen's pages. The button that erases is not where the finger was on the page before: two quick taps on one
+/// place never erase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Page {
+    Stuck,
+    Sure,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Page::Stuck => "Your data can't be opened",
+            Page::Sure => "Erase everything?",
+        }
+    }
+    fn lines(self) -> [&'static str; 4] {
+        match self {
+            Page::Stuck => [
+                "This phone could not get the key to it.",
+                "Trying again restarts the phone.",
+                "It changes nothing, and can help.",
+                "",
+            ],
+            Page::Sure => [
+                "All data on this phone will be gone",
+                "for good. This cannot be undone.",
+                "The phone then starts as a new one.",
+                "",
+            ],
+        }
+    }
+    fn label(self, b: Button) -> &'static str {
+        match (self, b) {
+            (Page::Stuck, Button::Upper) => "Try again",
+            (Page::Stuck, Button::Lower) => "Erase and start new",
+            (Page::Sure, Button::Upper) => "Erase everything",
+            (Page::Sure, Button::Lower) => "Go back",
+        }
+    }
+    /// The button a keyboard's key stands for: Enter never leads to an erase.
+    fn key(self, code: u16) -> Option<Button> {
+        const ENTER: u16 = 28;
+        const KEYPAD_ENTER: u16 = 96;
+        const BACKSPACE: u16 = 14;
+        const Y: u16 = 21;
+        match (self, code) {
+            (Page::Stuck, ENTER | KEYPAD_ENTER) => Some(Button::Upper),
+            (Page::Stuck, BACKSPACE) => Some(Button::Lower),
+            (Page::Sure, Y) => Some(Button::Upper),
+            (Page::Sure, ENTER | KEYPAD_ENTER | BACKSPACE) => Some(Button::Lower),
+            _ => None,
+        }
+    }
+    fn press(&mut self, b: Button) -> Option<Choice> {
+        match (*self, b) {
+            (Page::Stuck, Button::Upper) => return Some(Choice::Again),
+            (Page::Sure, Button::Upper) => return Some(Choice::Erase),
+            (Page::Stuck, Button::Lower) => *self = Page::Sure,
+            (Page::Sure, Button::Lower) => *self = Page::Stuck,
+        }
+        None
+    }
+}
+
 /// A keypad key.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Key {
@@ -260,6 +339,17 @@ impl Layout {
         let (cx, cy, w, h) = self.start_button();
         (x - cx).abs() <= w * 0.5 && (y - cy).abs() <= h * 0.5
     }
+    /// The two buttons of [`start_over`]: the lower where the welcome has its one.
+    fn button(&self, b: Button) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.start_button();
+        (x, if b == Button::Upper { y - 72.0 * self.u } else { y }, w, h)
+    }
+    fn hit_button(&self, x: f32, y: f32) -> Option<Button> {
+        [Button::Upper, Button::Lower].into_iter().find(|b| {
+            let (cx, cy, w, h) = self.button(*b);
+            (x - cx).abs() <= w * 0.5 && (y - cy).abs() <= h * 0.5
+        })
+    }
     /// The key whose cell (COL x ROW units: far above 48 px) holds the point.
     pub fn hit(&self, x: f32, y: f32) -> Option<Key> {
         (0..12).find_map(|i| {
@@ -326,6 +416,23 @@ impl Painter {
         let (bx, by, bw, bh) = self.lay.start_button();
         self.pill(buf, (bx, by, bw, bh), white, if pressed { 0.34 } else { 0.14 });
         self.text(buf, "Choose a PIN", size(TextRole::Subheading), bx, by, white, 1.0);
+    }
+
+    fn draw_page(&mut self, buf: &mut [u8], page: Page, pressed: Option<Button>) {
+        self.clear(buf);
+        let (u, cx, top) = (self.lay.u, self.lay.w * 0.5, self.lay.pad_top);
+        let st = self.style.clone();
+        let size = |t: TextRole| st.text(t).size * u;
+        let (white, on) = ink(st.color(Role::OnGlass));
+        self.text(buf, page.title(), size(TextRole::Heading), cx, top - 116.0 * u, white, on);
+        for (i, line) in page.lines().iter().enumerate() {
+            self.text(buf, line, size(TextRole::Body), cx, top + (i as f32 * 26.0 - 60.0) * u, white, on);
+        }
+        for b in [Button::Upper, Button::Lower] {
+            let at = self.lay.button(b);
+            self.pill(buf, at, white, if pressed == Some(b) { 0.34 } else { 0.14 });
+            self.text(buf, page.label(b), size(TextRole::Subheading), at.0, at.1, white, 1.0);
+        }
     }
 
     /// A filled bar with round ends: its centre, width and height.
@@ -483,6 +590,37 @@ impl Fingers {
 
     fn newest(&self) -> Option<Key> {
         self.0.last().and_then(|f| f.1)
+    }
+}
+
+/// The data is there and cannot be opened (D150): asks the owner whether to try again or to start new. It takes no PIN: who
+/// holds the phone can erase it anyway, with wrong ones (D61).
+pub fn start_over() -> io::Result<Choice> {
+    let mut d = crate::devnodes::open_display(&|| false)?;
+    let m = d.mode();
+    let mut input = input::open((m.width, m.height))?;
+    let mut paint = Painter::new(m)?;
+    let mut page = Page::Stuck;
+    let mut pressed = None;
+    loop {
+        paint.draw_page(d.back(), page, pressed);
+        d.present()?;
+        for e in input.wait(-1)? {
+            let done = match e {
+                Event::Touch { points, .. } => match points.first() {
+                    Some(p) => {
+                        pressed = paint.layout().hit_button(p.x, p.y);
+                        None
+                    }
+                    None => pressed.take(),
+                },
+                Event::Key { code, down: true, .. } => page.key(code),
+                _ => None,
+            };
+            if let Some(choice) = done.and_then(|b| page.press(b)) {
+                return Ok(choice);
+            }
+        }
     }
 }
 
@@ -738,6 +876,36 @@ mod tests {
             if let Ok(dir) = std::env::var("LUMEN_SHOT_DIR") {
                 std::fs::write(format!("{dir}/welcome-{w}x{h}.png"), pngw::encode(w, h, mem.pixels())).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn erasing_takes_two_places() {
+        let mut p = Page::Stuck;
+        assert_eq!((p.press(Button::Lower), p), (None, Page::Sure));
+        assert_eq!((p.press(Button::Lower), p), (None, Page::Stuck), "the same place twice: back, not erased");
+        assert_eq!(p.press(Button::Upper), Some(Choice::Again));
+        p.press(Button::Lower);
+        assert_eq!(p.press(Button::Upper), Some(Choice::Erase));
+        // Enter, however often, only tries again.
+        assert_eq!(Page::Stuck.key(28), Some(Button::Upper));
+        assert_eq!(Page::Sure.key(28), Some(Button::Lower));
+        for (w, h) in [(720u32, 1560u32), (1080, 2400), (360, 640)] {
+            let mut mem = display::Memory::new(w, h);
+            let mut paint = Painter::new(mem.mode()).unwrap();
+            for page in [Page::Stuck, Page::Sure] {
+                paint.draw_page(mem.back(), page, None);
+                if let Ok(dir) = std::env::var("LUMEN_SHOT_DIR") {
+                    std::fs::write(format!("{dir}/{page:?}-{w}x{h}.png"), pngw::encode(w, h, mem.pixels())).unwrap();
+                }
+            }
+            for b in [Button::Upper, Button::Lower] {
+                let (x, y, bw, bh) = paint.layout().button(b);
+                assert!(bw >= 48.0 && bh >= 48.0 && y + bh * 0.5 < h as f32 && x - bw * 0.5 > 0.0);
+                assert_eq!(paint.layout().hit_button(x, y), Some(b));
+            }
+            let (x, y, ..) = paint.layout().button(Button::Lower);
+            assert_eq!(paint.layout().hit_button(x, y - 36.0 * paint.layout().u), None, "a gap between them");
         }
     }
 

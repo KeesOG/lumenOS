@@ -50,13 +50,15 @@ enum Disk {
     Keys,
     /// The next start of that phone, its software newer: a wrong PIN, the right one, the key brought up to date.
     KeysAgain,
-    /// That phone's storage in another phone: the right PIN does not open it.
+    /// That phone's storage in another phone: the right PIN does not open it, and the owner tries again.
+    KeysRetry,
+    /// The same, and the owner starts new (D150).
     KeysElsewhere,
 }
 
 impl Disk {
     fn keys(self) -> bool {
-        matches!(self, Disk::Keys | Disk::KeysAgain | Disk::KeysElsewhere)
+        matches!(self, Disk::Keys | Disk::KeysAgain | Disk::KeysRetry | Disk::KeysElsewhere)
     }
 }
 
@@ -411,6 +413,8 @@ pub fn run(device: &str) -> R<()> {
     let (disk_empty, _) = self::disk(&dir, &programs, None, &[])?;
     let keys = build_as(device, "testkeys", false)?;
     let keys = fs::read(&keys).map_err(|e| format!("{}: {e}", keys.display()))?;
+    // The storage as the first start left it, in another phone: a copy made then.
+    let disk_elsewhere = dir.join("disk-elsewhere.img");
     let (disk_keys, _) = self::disk(&dir, &programs, Some(true), &keys_vendor(keys))?;
     println!(
         "virt: kernel {} MiB (from boot v4), vendor ramdisk {} KiB + Lumen's {} KiB as {packing:?} (init_boot v4), \
@@ -432,11 +436,12 @@ pub fn run(device: &str) -> R<()> {
         ("that phone before set-up: nothing at the end of the data partition yet", Disk::InDataEmpty),
         ("a key store in the secure world: a new PIN, its data kept there", Disk::Keys),
         ("that phone again, its software newer: wrong PINs, the chip's wait, the right one", Disk::KeysAgain),
-        ("that phone's storage in another phone", Disk::KeysElsewhere),
+        ("that phone's storage in another phone: try again", Disk::KeysRetry),
+        ("that phone's storage in another phone: start new", Disk::KeysElsewhere),
     ];
     // `LUMEN_VIRT=keys`: only that phone, while working on it.
     let only_keys = std::env::var("LUMEN_VIRT").as_deref() == Ok("keys");
-    // Three phones at a time, each with a disk of its own; the starts of one disk come one after the other.
+    // Up to four phones at a time, each with a disk of its own; the starts of one disk come one after the other.
     let one = |name: &str, kind: Disk| -> R<String> {
         use std::fmt::Write as _;
         let start = Instant::now();
@@ -452,6 +457,7 @@ pub fn run(device: &str) -> R<()> {
         let disk = match kind {
             Disk::InData => &disk_data,
             Disk::InDataEmpty => &disk_empty,
+            Disk::KeysRetry | Disk::KeysElsewhere => &disk_elsewhere,
             k if k.keys() => &disk_keys,
             _ => &disk,
         };
@@ -487,18 +493,33 @@ pub fn run(device: &str) -> R<()> {
     };
     let of_disk = |k: Disk| match k {
         Disk::InData | Disk::InDataEmpty => 1,
+        Disk::KeysRetry | Disk::KeysElsewhere => 3,
         k if k.keys() => 2,
         _ => 0,
     };
     std::thread::scope(|s| {
-        let lane = |n: usize| {
-            let (one, runs) = (&one, &runs);
-            s.spawn(move || -> R<Vec<String>> {
-                let mine = runs.iter().filter(|(_, k)| of_disk(*k) == n && (!only_keys || k.keys()));
-                mine.map(|(name, kind)| one(name, *kind)).collect()
-            })
-        };
-        let lanes = [lane(0), lane(1), lane(2)];
+        let (made, copied) = std::sync::mpsc::channel::<()>();
+        let lane =
+            |n: usize, first: Option<std::sync::mpsc::Receiver<()>>, then: Option<std::sync::mpsc::Sender<()>>| {
+                let (one, runs) = (&one, &runs);
+                let (from, to) = (&disk_keys, &disk_elsewhere);
+                s.spawn(move || -> R<Vec<String>> {
+                    // (No word: the start it waits for failed, and says so itself.)
+                    if first.is_some_and(|r| r.recv().is_err()) {
+                        return Ok(vec![]);
+                    }
+                    let mut said = vec![];
+                    for (name, kind) in runs.iter().filter(|(_, k)| of_disk(*k) == n && (!only_keys || k.keys())) {
+                        said.push(one(name, *kind)?);
+                        if let (Disk::Keys, Some(then)) = (kind, &then) {
+                            fs::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))?;
+                            let _ = then.send(());
+                        }
+                    }
+                    Ok(said)
+                })
+            };
+        let lanes = [lane(0, None, None), lane(1, None, None), lane(2, None, Some(made)), lane(3, Some(copied), None)];
         for l in lanes {
             let said = l.join().map_err(|_| "virt: a run panicked".to_string())??;
             said.iter().for_each(|t| println!("{t}"));
@@ -574,7 +595,7 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
             "console=ttyAMA0 earlycon ignore_loglevel bootconfig panic=-1{}",
             match kind {
                 Disk::KeysAgain => " lumen.test.patch=2 lumen.test.fragile=1",
-                Disk::KeysElsewhere => " lumen.test.patch=2 lumen.test.phone=2",
+                Disk::KeysRetry | Disk::KeysElsewhere => " lumen.test.patch=2 lumen.test.phone=2",
                 _ => "",
             }
         ))
@@ -583,7 +604,8 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     if kind.keys() {
         cmd.args(["-device", "virtio-keyboard-pci"]);
         // The chip that counts guesses: its memory is a disk of its own, new in another phone and with the first PIN.
-        let chip = dir.join("chip.img");
+        let elsewhere = matches!(kind, Disk::KeysRetry | Disk::KeysElsewhere);
+        let chip = dir.join(if elsewhere { "chip-elsewhere.img" } else { "chip.img" });
         if kind != Disk::KeysAgain {
             fs::write(&chip, vec![0u8; 1 << 20]).map_err(|e| format!("{}: {e}", chip.display()))?;
         }
@@ -633,6 +655,7 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
                     && !matches!(kind, Disk::Try | Disk::InDataEmpty)
                     && !kind.keys())
                     || kind.keys() && line.contains("lumen-init: data: ")
+                    || kind.keys() && line.contains("reboot: Restarting system")
                     || line.contains("lumen-init: set-up mode (D105): waiting")
                     || line.contains("lumen-init: set-up: ") && !line.contains("(D107)")
                     || line.contains("lumen-init: time limit reached")
@@ -674,11 +697,17 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
                         pause = 7;
                         &[PIN]
                     }
-                    Disk::KeysElsewhere if line.contains("lumen-init: pin: asking") => &[PIN],
+                    Disk::KeysRetry | Disk::KeysElsewhere if line.contains("lumen-init: pin: asking") => &[PIN],
+                    Disk::KeysElsewhere if line.contains("lumen-init: pin: choosing") => &[PIN, PIN],
                     _ => &[],
                 };
                 if !pins.is_empty() {
-                    typed = Some(type_pins(&monitor, pins, Duration::from_secs(pause)));
+                    typed = Some(press_keys(&monitor, pin_keys(pins), Duration::from_secs(pause)));
+                }
+                if line.contains("lumen-init: pin: the data cannot be opened") {
+                    let keys: &[&str] = if kind == Disk::KeysRetry { &["ret"] } else { &["backspace", "y"] };
+                    let keys = keys.iter().map(|k| k.to_string()).collect();
+                    typed = Some(press_keys(&monitor, keys, Duration::from_secs(pause)));
                 }
                 log.push(line);
                 if end {
@@ -715,6 +744,7 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         Disk::InDataEmpty => "virt-data-empty.log",
         Disk::Keys => "virt-keys.log",
         Disk::KeysAgain => "virt-keys-again.log",
+        Disk::KeysRetry => "virt-keys-retry.log",
         Disk::KeysElsewhere => "virt-keys-elsewhere.log",
     };
     fs::write(logs.join(file), log.join("\n") + "\n").map_err(|e| e.to_string())?;
@@ -843,15 +873,27 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
                 proof.push(line("the key brought up to date", &["secure world: the PIN's key brought up to date"])?);
                 proof.push(line("the data opened", &["data: userdata", kept])?);
             }
-            _ => {
+            Disk::KeysRetry | Disk::KeysElsewhere => {
                 proof.push(line(
-                    "the data not opened",
-                    &["data: key kept by the secure world, which does not give it"],
+                    "the data not opened, the owner asked",
+                    &["pin: the data cannot be opened: key kept by the secure world, which does not give it"],
                 )?);
-                if ours.iter().any(|l| l.contains("data: userdata")) {
+                if kind == Disk::KeysRetry {
+                    proof.push(line("a restart", &["pin: trying again, with a restart"])?);
+                    if !log.iter().any(|l| l.contains("reboot: Restarting system")) {
+                        return Err("virt: \"try again\" did not restart the phone".into());
+                    }
+                    // (That nothing was erased: the next start of this disk still asks for the PIN.)
+                } else {
+                    proof.push(line("the PIN asked: nothing was lost by trying again", &["pin: asking"])?);
+                    proof.push(line("erased on the owner's word", &["pin: all data erased, as the owner chose"])?);
+                    proof.push(line("new data, opened", &["data: userdata", kept, "new key"])?);
+                }
+                if kind == Disk::KeysRetry && ours.iter().any(|l| l.contains("data: userdata")) {
                     return Err("virt: the storage opened in another phone".into());
                 }
             }
+            _ => {}
         }
     }
     if ours.iter().any(|l| l.contains("vendor_b") && l.contains("->")) {
@@ -860,11 +902,15 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     Ok(proof)
 }
 
-/// Types PINs on the virtual phone's keyboard, each with Enter, at a person's pace: one key at a time, as QEMU holds
+/// The keys of PINs, each with Enter.
+fn pin_keys(pins: &[&str]) -> Vec<String> {
+    pins.iter().flat_map(|p| p.chars().map(String::from).chain(["ret".to_string()])).collect()
+}
+
+/// Types on the virtual phone's keyboard, at a person's pace: one key at a time, as QEMU holds
 /// each for a moment. The screen takes keys once it is drawn.
-fn type_pins(monitor: &Path, pins: &[&str], pause: Duration) -> std::thread::JoinHandle<()> {
+fn press_keys(monitor: &Path, keys: Vec<String>, pause: Duration) -> std::thread::JoinHandle<()> {
     let monitor = monitor.to_path_buf();
-    let keys: Vec<String> = pins.iter().flat_map(|p| p.chars().map(String::from).chain(["ret".to_string()])).collect();
     std::thread::spawn(move || {
         let Ok(mut m) = std::os::unix::net::UnixStream::connect(&monitor) else { return };
         std::thread::sleep(pause);
