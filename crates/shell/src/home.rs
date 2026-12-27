@@ -197,6 +197,8 @@ pub struct Home {
     pub others: Vec<(usize, crate::remote::Shown)>,
     /// The open apps as cards, while it is up.
     pub switcher: Option<crate::switcher::Switcher>,
+    /// The apps' cards (D123, D140).
+    pub cards_kept: crate::cards::Cards,
     /// Apps the owner ended, for the main loop: their tiles.
     pub end_ask: Vec<usize>,
     /// What the last message made land (D124), until the toolkit asks.
@@ -328,12 +330,26 @@ impl Home {
     }
 
     fn app_icon(&self, t: &Tile) -> Option<render::Pixels> {
+        self.icon_of(t, ICON)
+    }
+
+    /// The app's icon `size` units wide, with its corners (a plain chip in its colour when it has none).
+    pub(crate) fn small_icon(&self, t: &Tile, size: f32) -> View<Msg> {
+        let c = t.colour;
+        let chip = row(vec![]).size(size, size);
+        match self.icon_of(t, size) {
+            Some(p) => chip.pixels(p),
+            None => chip.fill([c[0], c[1], c[2], 1.0], size * ICON_CORNER / ICON, 0.0),
+        }
+    }
+
+    fn icon_of(&self, t: &Tile, size: f32) -> Option<render::Pixels> {
+        let px = (size * self.unit).round().clamp(1.0, 1024.0) as u32;
         let icon = t.icon.as_ref()?;
         let mut drawn = self.app_icons.borrow_mut();
-        if let Some((_, p)) = drawn.iter().find(|(i, _)| std::rc::Rc::ptr_eq(i, icon)) {
+        if let Some((_, p)) = drawn.iter().find(|(i, p)| p.width == px && std::rc::Rc::ptr_eq(i, icon)) {
             return Some(p.clone());
         }
-        let px = (ICON * self.unit).round().clamp(1.0, 1024.0) as u32;
         let c = t.colour.map(|x| (x * 255.0) as u8);
         let bytes = lumicon::draw(icon, px, ICON_CORNER_GRID, [c[0], c[1], c[2], 255]);
         let memory: std::rc::Rc<dyn render::PixelMemory> = std::rc::Rc::new(bytes);
@@ -808,6 +824,8 @@ pub enum Msg {
     PushPaused,
     /// The switcher: the card of this tile dragged, a tap beside the cards, every app ended.
     SwitchDrag(usize, Drag),
+    /// The home card of this tile's app dragged sideways.
+    CardDrag(usize, Drag),
     SwitchClose,
     SwitchEndAll,
     QuickPush(Drag),
@@ -917,6 +935,9 @@ impl App for Home {
             Msg::Open(i) => {
                 self.taps += 1;
                 self.open = Some(i);
+                if let Some(app) = self.tiles.get(i).and_then(Tile::app) {
+                    self.cards_kept.opened(&app);
+                }
                 // The window takes the screen: the search and its keyboard step away.
                 self.search = None;
                 self.switcher = None;
@@ -940,6 +961,7 @@ impl App for Home {
                 }
             }
             Msg::PushPaused => self.switch(),
+            Msg::CardDrag(tile, d) => self.card_drag(tile, d),
             Msg::SwitchDrag(tile, d) => self.switch_drag(tile, d),
             Msg::SwitchClose => self.update(Msg::Close),
             Msg::SwitchEndAll => self.end_all(),
@@ -1107,8 +1129,8 @@ impl App for Home {
             v
         };
 
-        // Today: the system's own card, the date and what the phone knows itself. Apps' cards (data in a fixed
-        // shape the system draws) come with the app life cycle (D96).
+        // Today: the system's own card, the date and what the phone knows itself. The apps' cards follow it
+        // ([`crate::cards`]).
         let (day, date) = self.date.split_once(", ").unwrap_or((&self.date, ""));
         let mut lines = vec![
             text(day.to_string(), &self.semibold, n.text(TextRole::Body).size).color(n.color(Role::OnGlassDim)),
@@ -1199,6 +1221,7 @@ impl App for Home {
         let mut parts: Vec<View<Msg>> = notice.into_iter().collect();
         if query.is_none() {
             parts.push(today);
+            parts.extend(self.card_views());
         }
         parts.extend([search, library]);
         let mut home =
@@ -1451,6 +1474,7 @@ pub(crate) mod tests {
             width: 360.0,
             others: vec![],
             switcher: None,
+            cards_kept: Default::default(),
             end_ask: vec![],
             power_menu: false,
             power_choice: None,

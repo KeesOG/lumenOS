@@ -3,6 +3,7 @@
 
 pub mod appdlink;
 pub mod budget;
+pub mod cards;
 pub mod frames;
 pub mod home;
 pub mod keyboard;
@@ -61,6 +62,7 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         width: w / unit.max(0.1),
         others: vec![],
         switcher: None,
+        cards_kept: Default::default(),
         end_ask: vec![],
         power_menu: false,
         power_choice: None,

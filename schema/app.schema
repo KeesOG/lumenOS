@@ -106,6 +106,18 @@ message 13 State app {
     2 disabled: bool
     3 selected: bool
 }
+# The app's card on the home (D123, D140): one per app, drawn by the system under the app's own name and icon; a
+# later Card replaces it. It stays when the app ends, until `until` (at most a day ahead) or until the owner
+# removes it (then no new one shows until the app is opened again). No title, or an `until` that is over: no card.
+# Times are seconds since 1970.
+message 14 Card app {
+    1 title: string      # cut to 48 characters
+    2 text: string       # a line under it, cut to 96
+    3 until: u64
+    4 count: u8          # 0 nothing, 1 the time left until `at`, 2 the time gone since `at`: the system counts
+    5 at: u64
+    6 progress: u8       # percent done + 1, shown as a bar (0: no bar)
+}
 
 # ---- from the system ----
 message 64 Welcome system {

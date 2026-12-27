@@ -1012,3 +1012,11 @@ notices show on the lock screen (text hidden until unlocked) and in a list pulle
 server: an app that needs messages from the internet holds a "stay connected" job. Attacker stopped (D90): an
 app that works, listens or drains the battery unseen. Not chosen: apps that keep running freely; ending an app
 on leave; notices allowed until turned off.
+
+**D140 · 2026-12-27 · Home cards: who shows one, and for how long (completes D123).** Maintainer chose both as
+prompts. An app shows its card by itself: one per app, always under the app's own name and icon as the system knows
+them. Swiped sideways it goes, and no new one shows until that app is opened again. Every card has an end, at most
+a day ahead: until then it stays, with its app closed and after a restart; then it goes by itself. The app sends
+words, a time to count to or from, and a percentage; the system cuts and cleans the words, counts and draws.
+Attacker stopped (D90): an app that poses as another, floods the home, or runs unseen to keep a card fresh. Not
+chosen: asking once per app; cards the owner adds from a list; cards that go when their app is closed.

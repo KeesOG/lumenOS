@@ -787,8 +787,13 @@ fn owned(apps: Vec<appproto::appd::App>) -> Vec<home::Own> {
     apps.into_iter().map(|a| home::Own { icon: home::read_icon(&a.icon), id: a.id, name: a.name }).collect()
 }
 
+/// How long after a change the home cards are written to their file.
+const CARDS_WRITE: u64 = 3_000_000_000;
+
 /// A running app: the one whose window is open, or one kept out of sight (D139).
 struct Running {
+    /// The home card it sent (D140), until it is handed to the home.
+    card: Option<appproto::Card>,
     /// In sight, hidden or frozen.
     life: shell::life::Life,
     /// What it showed when its window closed, with what it changed since: shown at once when it opens again.
@@ -1304,6 +1309,13 @@ fn run(a: Args) -> Result<(), String> {
             });
         }
     }
+    // The home's cards (D140): the ones kept from before, and when the file was last found to be behind.
+    if !a.host {
+        ui.with(|h| h.cards_kept = shell::cards::Cards::load(unix().as_secs()));
+    }
+    let mut cards_file = ui.app.cards_kept.saved();
+    let mut cards_seen = ui.app.cards_kept.clone();
+    let mut cards_behind: Option<u64> = None;
     let mut ui_moved = 0u64;
     let mut idle = Duration::ZERO;
     let mut woke: VecDeque<Wake> = VecDeque::new();
@@ -1324,6 +1336,26 @@ fn run(a: Args) -> Result<(), String> {
         // The wall clock: rebuilt when the minute changes.
         // A new minute: the battery is read again too (a driver that changes it without an event still shows).
         let ticked = shell::tick_clock(&mut ui, &mut minute);
+        // The cards' counts, while they are seen.
+        let counts = ui.app.home_seen() && !sleep.as_ref().is_some_and(Power::off);
+        if counts && ui.app.cards_kept.clone().tick(unix().as_secs()) {
+            ui.with(|h| {
+                h.cards_kept.tick(unix().as_secs());
+            });
+        }
+        // Kept in the file a moment after they change (an app that changes its card all the time writes it once
+        // in a while), in place: a torn write loses a card's line, never makes up one.
+        if cards_behind.is_some() || ui.app.cards_kept != cards_seen {
+            cards_seen = ui.app.cards_kept.clone();
+            let new = cards_seen.saved();
+            cards_behind = (new != cards_file && !a.host).then(|| cards_behind.unwrap_or(now));
+            if cards_behind.is_some_and(|since| now.saturating_sub(since) >= CARDS_WRITE) {
+                if let Err(e) = std::fs::write(shell::cards::FILE, &new) {
+                    println!("cards    not kept: {e}");
+                }
+                (cards_file, cards_behind) = (new, None);
+            }
+        }
         let moved = ui.app.city != city;
         if moved {
             city = ui.app.city;
@@ -1688,6 +1720,10 @@ fn run(a: Args) -> Result<(), String> {
             }
             if let Some(s) = a.seconds {
                 wait = wait.min(s - secs);
+            }
+            // The cards' next second.
+            if counts && ui.app.cards_kept.counting() {
+                wait = wait.min(f64::from(1_000_000_000 - unix().subsec_nanos()) / 1e9 + 0.001);
             }
             // A finger resting on the home bar sends nothing: asked again when it counts as a pause.
             if let Some(n) = pause.tick(ui.app.push, now) {
@@ -2134,7 +2170,9 @@ fn feed(
                 // Out of sight: what it shows is kept for when it opens again; one that ended is let go
                 // ([`tend_kept`]) and starts anew then.
                 let Some(r) = kept.get_mut(i) else { return };
-                match from_app(r, got, gpu) {
+                let got = from_app(r, got, gpu);
+                take_card(ui, r);
+                match got {
                     Ok(Some(shown)) => r.kept = Some(shown),
                     Ok(None) => {}
                     Err(why) => {
@@ -2145,7 +2183,9 @@ fn feed(
                 return;
             }
             let Some(r) = app.as_mut().filter(|r| r.started == n) else { return };
-            match from_app(r, got, gpu) {
+            let got = from_app(r, got, gpu);
+            take_card(ui, r);
+            match got {
                 Ok(Some(shown)) => ui.with(|h| h.remote = Some(shown)),
                 Ok(None) => {}
                 Err(why) => {
@@ -2157,6 +2197,18 @@ fn feed(
             }
         }
     }
+}
+
+/// A home card the app sent goes to the home.
+fn take_card(ui: &mut Ui<Home>, r: &mut Running) {
+    if let Some(c) = r.card.take() {
+        ui.with(|h| h.card(r.tile, &c, unix().as_secs()));
+    }
+}
+
+/// The wall clock.
+fn unix() -> Duration {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
 }
 
 /// Shows each surface's newest frame (D65), only while the surface is at rest: in motion (its window opening, closing
@@ -2259,6 +2311,10 @@ fn from_app(r: &mut Running, got: appproto::Got, gpu: &mut Surfacer) -> Result<O
             } else {
                 let _ = r.tell(&Msg::Denied(appproto::Denied { ask: a.ask }));
             }
+            Ok(None)
+        }
+        Got::Msg(Msg::Card(c)) => {
+            r.card = Some(c);
             Ok(None)
         }
         Got::Msg(Msg::Surface(f)) => {
@@ -2496,6 +2552,7 @@ fn adopt(
         surfaces: Default::default(),
         frames: Default::default(),
         presents: 0,
+        card: None,
         deaf: std::cell::Cell::new(false),
         budget: shell::budget::Budget::new(APP_BUDGET),
         ended: false,

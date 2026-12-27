@@ -123,6 +123,8 @@ pub struct View<M> {
     /// lifts (a key that repeats); a tap that held does not tap too.
     pub on_hold: Option<M>,
     pub on_drag: Option<OnDrag<M>>,
+    /// `on_drag` takes only drags that start sideways ([`View::on_drag_across`]).
+    pub across: bool,
     /// Out of reach (a disabled control): a finger on it or on anything inside it taps, holds and presses
     /// nothing, and the touch ends there (it does not reach what is behind). Drags and scrolling still pass.
     pub disabled: bool,
@@ -165,6 +167,7 @@ impl<M> View<M> {
             on_tap: None,
             on_hold: None,
             on_drag: None,
+            across: false,
             disabled: false,
             morph: None,
             scroll: false,
@@ -276,6 +279,11 @@ impl<M> View<M> {
     pub fn on_drag(mut self, f: impl Fn(Drag) -> M + 'static) -> Self {
         self.on_drag = Some(Rc::new(f));
         self
+    }
+    /// Like [`View::on_drag`], for a view in a list that scrolls up and down: a drag that starts more up or down
+    /// than sideways is the list's.
+    pub fn on_drag_across(self, f: impl Fn(Drag) -> M + 'static) -> Self {
+        View { across: true, ..self.on_drag(f) }
     }
     /// Scrolls its children (they may be longer than it); a finger drags them, a flick glides them, the ends
     /// spring back. The position is kept by the toolkit, per view (key it if siblings come and go).

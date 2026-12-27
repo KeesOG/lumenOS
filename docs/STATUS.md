@@ -1,6 +1,6 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D139
+**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D140
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
@@ -14,9 +14,9 @@
   grow out of their tiles), feel (step 6: motor; LED class), sky and accent by the sun, city picked in Settings (D138).
 ## Next, in order
 1. **X1 done** (docs/tasks/X1.md): touch to glass 36.5 → 28–32 ms, 0 late frames in 37 gesture runs. Next: V1.
-2. V1 step 1 built (glass, rim, shadows by one light, tier by fence-measured GPU time, tilt host shot); glass in
-   apps comes with the SDK (step 5). Life cycle (D139) on the phone: apps stay open, frozen 5 s after hiding;
-   the switcher (push up and hold: cards; tap, end one, end all). Next: home cards, SDK, jobs, notices; step 8.
+2. V1 step 1 built (glass, rim, shadows by one light, tier by GPU time); glass in apps: SDK (step 5).
+   Life cycle (D139) on the phone: apps stay open, frozen 5 s after hiding; the switcher (push up and hold: cards;
+   tap, end one, end all). Home cards from apps (D140). Next: the declarative SDK (step 5), jobs, notices; step 8.
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.

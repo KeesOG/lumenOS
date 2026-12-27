@@ -132,6 +132,21 @@ int lumen_set_look_spring(lumen_app *a, uint32_t id, float opacity, float scale,
 /* The node's state, drawn by the system the same in every app: disabled (dimmed, no taps reach it or what is under
  * it) and selected (the accent's soft card, its text in the matching ink). */
 int lumen_set_state(lumen_app *a, uint32_t id, bool disabled, bool selected);
+/* The app's card on the home (one per app; a later one replaces it, NULL takes it away). The system draws it under
+ * the app's name and icon and counts its time; it stays when the app ends, until `until` (at most a day ahead) or
+ * until the owner removes it. Times are seconds since 1970. */
+enum { LUMEN_COUNT_NONE = 0, LUMEN_COUNT_DOWN = 1 /* the time left until `at` */, LUMEN_COUNT_UP = 2 /* gone since */ };
+typedef struct {
+    const char *title; /* at most 48 characters are shown */
+    size_t title_len;
+    const char *text; /* a line under it: at most 96 */
+    size_t text_len;
+    uint64_t until;
+    uint64_t at;
+    uint8_t count;
+    uint8_t progress; /* percent done + 1, shown as a bar; 0: no bar */
+} lumen_card;
+int lumen_set_card(lumen_app *a, const lumen_card *c);
 int lumen_wait(lumen_app *a, lumen_event *e);
 /* Asks for something outside the app (D64): LUMEN_ASK_FILE = a file the user picks (the pick is the grant). The
  * answer comes through lumen_wait as GRANTED or DENIED with tag == ask. */

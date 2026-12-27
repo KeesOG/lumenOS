@@ -403,6 +403,40 @@ pub extern "C" fn lumen_set_state(a: *mut LumenApp, id: u32, disabled: bool, sel
     app(a).map_or(-1, |a| status(a.conn.send(&Msg::State(appproto::State { id, disabled, selected }))))
 }
 
+/// A home card (`lumen_card` in C, D140). Strings may be NULL with length 0; times are seconds since 1970.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Card {
+    pub title: *const u8,
+    pub title_len: usize,
+    pub text: *const u8,
+    pub text_len: usize,
+    pub until: u64,
+    pub at: u64,
+    pub count: u8,
+    pub progress: u8,
+}
+
+/// The app's card on the home (one per app; a later one replaces it), or none for NULL. 0, or -1.
+///
+/// # Safety
+/// `c` is NULL or points at a card whose strings are readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_set_card(a: *mut LumenApp, c: *const Card) -> i32 {
+    let Some(a) = app(a) else { return -1 };
+    let mut m = appproto::Card::default();
+    // SAFETY: NULL or a readable card, by the caller's promise.
+    if let Some(c) = unsafe { c.as_ref() } {
+        // SAFETY: the caller's promise for both strings.
+        let (Some(title), Some(words)) = (unsafe { text(c.title, c.title_len) }, unsafe { text(c.text, c.text_len) })
+        else {
+            return -1;
+        };
+        m = appproto::Card { title, text: words, until: c.until, count: c.count, at: c.at, progress: c.progress };
+    }
+    status(a.conn.send(&Msg::Card(m)))
+}
+
 /// Opacity and scale, and how changes of this node and its children move: a spring token (`LUMEN_SPRING_*`).
 /// -1: not a token.
 #[unsafe(no_mangle)]

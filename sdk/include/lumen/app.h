@@ -107,6 +107,15 @@
 #define LUMEN_STATE_DISABLED 2 /* bool */
 #define LUMEN_STATE_SELECTED 3 /* bool */
 
+/* Card (from the app) */
+#define LUMEN_MSG_CARD 14
+#define LUMEN_CARD_TITLE 1 /* string */
+#define LUMEN_CARD_TEXT 2 /* string */
+#define LUMEN_CARD_UNTIL 3 /* u64 */
+#define LUMEN_CARD_COUNT 4 /* u8 */
+#define LUMEN_CARD_AT 5 /* u64 */
+#define LUMEN_CARD_PROGRESS 6 /* u8 */
+
 /* Welcome (from the system) */
 #define LUMEN_MSG_WELCOME 64
 #define LUMEN_WELCOME_PROTOCOL 1 /* u32 */

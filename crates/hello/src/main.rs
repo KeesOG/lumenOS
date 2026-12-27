@@ -1,7 +1,7 @@
 //! The first Lumen app (D49 (1)): a counter. It runs in its own sandbox and reaches the system only through the
 //! connection it is handed; the system draws and animates what it describes.
 
-use lumenapp::{Align, App, Event, Layout, ROOT, Role, TextRole, data};
+use lumenapp::{Align, App, Card, Count, Event, Layout, ROOT, Role, TextRole, data};
 
 /// What a tap on "Add" adds, by the step chosen.
 const STEPS: [u32; 3] = [1, 2, 5];
@@ -62,6 +62,8 @@ fn run() -> std::io::Result<()> {
     }
     // Reset does nothing at 0: the system shows it out of reach and lets no tap through.
     let reset = app.button(col, "Reset", 2)?;
+    // A card on the home for five minutes: the system draws it and counts, also when this app has ended.
+    app.button(col, "Card on the home", 3)?;
     let (mut n, mut step) = saved();
     let show_state = |app: &mut App, n: u32, step: usize| -> std::io::Result<()> {
         for (i, b) in steps.iter().enumerate() {
@@ -77,6 +79,18 @@ fn run() -> std::io::Result<()> {
             Event::Tapped(1) => n = n.saturating_add(STEPS.get(step).copied().unwrap_or(1)),
             Event::Tapped(2) => n = 0,
             Event::Tapped(t @ 10..=12) => step = (t - 10) as usize,
+            Event::Tapped(3) => {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let end = now.saturating_add(5 * 60);
+                app.card(Some(&Card {
+                    title: "Five minutes",
+                    text: &tapped(n),
+                    until: end,
+                    count: Count::Down(end),
+                    ..Default::default()
+                }))?;
+                continue;
+            }
             // Out of sight: what an app wants to find again is saved here (D139).
             Event::Hidden => {
                 let _ = data::write("count", format!("{n} {step}").as_bytes());

@@ -120,6 +120,17 @@ pub struct State {
     pub selected: bool,
 }
 
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Card {
+    pub title: String,
+    pub text: String,
+    pub until: u64,
+    pub count: u8,
+    pub at: u64,
+    pub progress: u8,
+}
+
 /// From the system.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Welcome {
@@ -198,6 +209,7 @@ pub enum Msg {
     Surface(Surface),
     Present(Present),
     State(State),
+    Card(Card),
     Welcome(Welcome),
     Tapped(Tapped),
     Close(Close),
@@ -225,6 +237,7 @@ impl Msg {
             Msg::Surface(_) => 11,
             Msg::Present(_) => 12,
             Msg::State(_) => 13,
+            Msg::Card(_) => 14,
             Msg::Welcome(_) => 64,
             Msg::Tapped(_) => 65,
             Msg::Close(_) => 66,
@@ -253,6 +266,7 @@ impl Msg {
             Msg::Surface(_) => true,
             Msg::Present(_) => true,
             Msg::State(_) => true,
+            Msg::Card(_) => true,
             Msg::Welcome(_) => false,
             Msg::Tapped(_) => false,
             Msg::Close(_) => false,
@@ -355,6 +369,15 @@ impl Msg {
                 w.u32(1, m.id);
                 w.bool(2, m.disabled);
                 w.bool(3, m.selected);
+                let _ = m;
+            }
+            Msg::Card(m) => {
+                w.string(1, &m.title);
+                w.string(2, &m.text);
+                w.u64(3, m.until);
+                w.u8(4, m.count);
+                w.u64(5, m.at);
+                w.u8(6, m.progress);
                 let _ = m;
             }
             Msg::Welcome(m) => {
@@ -616,6 +639,24 @@ impl Msg {
                     }
                 }
                 Ok(Msg::State(m))
+            }
+            14 => {
+                let mut m = Card::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::STRING) => m.title = r.string()?,
+                        (2, ty::STRING) => m.text = r.string()?,
+                        (3, ty::U64) => m.until = r.u64()?,
+                        (4, ty::U8) => m.count = r.u8()?,
+                        (5, ty::U64) => m.at = r.u64()?,
+                        (6, ty::U8) => m.progress = r.u8()?,
+                        (1 | 2 | 3 | 4 | 5 | 6, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Card(m))
             }
             64 => {
                 let mut m = Welcome::default();

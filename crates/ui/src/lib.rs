@@ -62,6 +62,7 @@ struct Item<M> {
     on_tap: Option<M>,
     on_hold: Option<M>,
     on_drag: Option<OnDrag<M>>,
+    across: bool,
     /// Disabled, or inside a disabled view: takes no tap, hold or press, and stops them going further out.
     inert: bool,
     /// The thing it stands for or is part of (D122): the id and the path of the view marked with it.
@@ -271,6 +272,8 @@ pub struct Ui<A: App> {
     /// What the leading finger is on: its tap message, its drag handler and that view's path.
     tap: Option<A::Msg>,
     drag: Option<Target<A::Msg>>,
+    /// What it moves instead when the drag starts up or down and `drag` takes only sideways ones.
+    else_drag: Option<Target<A::Msg>>,
     /// Scrolling views by path, outer before inner; the one a finger holds still.
     scrolls: HashMap<u64, Scrolling>,
     scroll_order: Vec<u64>,
@@ -350,6 +353,7 @@ impl<A: App> Ui<A> {
             gestures: Recogniser::new(8.0 * unit),
             tap: None,
             drag: None,
+            else_drag: None,
             scrolls: HashMap::new(),
             scroll_order: vec![],
             held: None,
@@ -536,11 +540,18 @@ impl<A: App> Ui<A> {
                     let held = held.filter(|it| !it.inert).and_then(|it| it.on_hold.clone());
                     self.hold = held.map(|m| (m, self.now + view::HOLD_FIRST, false));
                     // The innermost thing a finger moves: a draggable view, or a scrolling one.
-                    self.drag = hit.iter().rev().find_map(|it| match (&it.on_drag, it.scroll) {
-                        (Some(f), _) => Some(Target::App(f.clone(), it.path)),
-                        (None, Some(_)) => Some(Target::Scroll(it.path, None)),
+                    let mut moves = hit.iter().rev().filter_map(|it| match (&it.on_drag, it.scroll) {
+                        (Some(f), _) => Some((it.across, Target::App(f.clone(), it.path))),
+                        (None, Some(_)) => Some((false, Target::Scroll(it.path, None))),
                         _ => None,
                     });
+                    let first = moves.next();
+                    // One that takes only sideways drags leaves the others to the next thing around it.
+                    self.else_drag = match &first {
+                        Some((true, _)) => moves.find(|m| !m.0).map(|m| m.1),
+                        _ => None,
+                    };
+                    self.drag = first.map(|m| m.1);
                     // A gliding list stops under the finger; that touch is not a tap on what glides by.
                     let list = hit.iter().rev().find(|it| it.scroll.is_some()).map(|it| it.path);
                     self.held = None;
@@ -580,6 +591,9 @@ impl<A: App> Ui<A> {
                     if phase == Phase::Start {
                         self.hold = None;
                         self.release();
+                        if let Some(other) = self.else_drag.take().filter(|_| dy.abs() > dx.abs()) {
+                            self.drag = Some(other);
+                        }
                         if let Some(Target::App(_, path)) = &self.drag {
                             self.lifted = Some(*path);
                         }
@@ -591,7 +605,7 @@ impl<A: App> Ui<A> {
                     self.dragging = None;
                     self.hold = None;
                     self.release();
-                    (self.tap, self.drag) = (None, None);
+                    (self.tap, self.drag, self.else_drag) = (None, None, None);
                     self.let_go();
                 }
             }
@@ -1583,6 +1597,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         on_tap: v.on_tap.clone(),
         on_hold: v.on_hold.clone(),
         on_drag: v.on_drag.clone(),
+        across: v.across,
         inert: cx.inert || v.disabled,
         morph,
         line: line.clone(),

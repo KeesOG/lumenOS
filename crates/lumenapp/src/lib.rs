@@ -77,6 +77,30 @@ pub struct Frame<'a> {
 
 pub const WHITE: u32 = 0xffff_ffff;
 
+/// What a home card counts, by the system's clock (times in seconds since 1970).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Count {
+    #[default]
+    None,
+    /// The time left until then.
+    Down(u64),
+    /// The time gone since then.
+    Up(u64),
+}
+
+/// A card on the home (D140), see [`App::card`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Card<'a> {
+    /// At most 48 characters are shown, of `text` at most 96.
+    pub title: &'a str,
+    pub text: &'a str,
+    /// When it goes by itself (seconds since 1970; at most a day ahead).
+    pub until: u64,
+    pub count: Count,
+    /// Percent done, shown as a bar.
+    pub progress: Option<u8>,
+}
+
 /// The app's connection to the system.
 pub struct App(*mut lumenc::LumenApp);
 
@@ -179,6 +203,24 @@ impl App {
     /// draws both, the same in every app.
     pub fn state(&mut self, n: Node, disabled: bool, selected: bool) -> io::Result<()> {
         ok(lumenc::lumen_set_state(self.0, n.0, disabled, selected))
+    }
+
+    /// The app's card on the home (one per app; a later one replaces it), or none. The system draws it under the
+    /// app's name and icon and counts its time; it stays when the app ends, until its end or until the owner
+    /// removes it.
+    pub fn card(&mut self, c: Option<&Card>) -> io::Result<()> {
+        let c = c.map(|c| {
+            let (count, at) = match c.count {
+                Count::None => (0, 0),
+                Count::Down(at) => (1, at),
+                Count::Up(at) => (2, at),
+            };
+            let progress = c.progress.map_or(0, |p| p.min(100) + 1);
+            let (title, title_len, text, text_len) = (c.title.as_ptr(), c.title.len(), c.text.as_ptr(), c.text.len());
+            lumenc::Card { title, title_len, text, text_len, until: c.until, at, count, progress }
+        });
+        // SAFETY: the card and its strings are live for the call.
+        ok(unsafe { lumenc::lumen_set_card(self.0, c.as_ref().map_or(std::ptr::null(), |c| c)) })
     }
 
     pub fn on_tap(&mut self, n: Node, tag: u32) -> io::Result<()> {
