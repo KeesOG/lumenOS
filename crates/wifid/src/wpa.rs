@@ -76,6 +76,11 @@ impl Ctrl {
         self.gone.get()
     }
 
+    /// The supplicant said that it ends.
+    pub fn ended(&self) {
+        self.gone.set(true);
+    }
+
     /// Throws away what waits on the socket.
     fn empty(&self) -> Result<(), String> {
         self.sock.set_nonblocking(true).map_err(|e| e.to_string())?;

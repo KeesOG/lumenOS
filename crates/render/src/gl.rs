@@ -1893,6 +1893,10 @@ impl Gles {
                     .filter(|(_, u, _)| u.shown(mode).intersects(&region))
                     .copied()
                     .collect();
+                // What fades together with the pane (its own shadow, the card it lies on) is behind it at full
+                // strength: the pane as a whole is drawn at that opacity. So a page that fades keeps its backdrops
+                // (the home behind the opening switcher made its three anew in every frame: 20 ms of GPU time).
+                let behind = |u: &crate::Layer| if u.opacity == l.opacity { 1.0 } else { u.opacity };
                 let mut hs = std::collections::hash_map::DefaultHasher::new();
                 [region.x, region.y, region.w, region.h, down].map(f32::to_bits).hash(&mut hs);
                 for (uid, u, _) in &under {
@@ -1903,7 +1907,7 @@ impl Gles {
                     let held =
                         self.cache.get(uid).map(|cc| (cc.version, cc.used.map(f32::to_bits), cc.off.map(f32::to_bits)));
                     (uid, held, u.at.map(f32::to_bits), u.size.map(f32::to_bits)).hash(&mut hs);
-                    (u.scale.to_bits(), u.opacity.to_bits(), clip).hash(&mut hs);
+                    (u.scale.to_bits(), behind(u).to_bits(), clip).hash(&mut hs);
                 }
                 let key = hs.finish();
                 out.insert(i, (id, Fold::default()));
@@ -1971,7 +1975,7 @@ impl Gles {
                         (cc.x as f32 + cc.used[0].min(cc.w as f32) + 0.5) / tw,
                         (cc.y as f32 + cc.used[1].min(cc.h as f32) + 0.5) / th,
                     ];
-                    parts.push((cc.tex, u.opacity, spread, rect, first));
+                    parts.push((cc.tex, behind(u), spread, rect, first));
                 }
                 let gl = self.gl;
                 self.made = self.made.saturating_add(1);

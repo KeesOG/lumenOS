@@ -568,6 +568,13 @@ impl Service {
 
     fn event(&mut self, e: &wpa::Event) {
         let Some(iface) = self.radio.as_ref().map(|r| r.iface.clone()) else { return };
+        // It says goodbye when it was told to end. (Not by us: turning Wi-Fi off takes the radio away first.)
+        if e.text.starts_with("CTRL-EVENT-TERMINATING")
+            && let Some(r) = &self.radio
+        {
+            r.ctrl.ended();
+            return;
+        }
         if e.iface.as_deref() != Some(iface.as_str()) {
             return;
         }

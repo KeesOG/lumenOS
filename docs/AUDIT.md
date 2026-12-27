@@ -22,7 +22,7 @@ The load of 19 the kernel shows is 19 of the maker's kernel threads, asleep in a
 | B11 | `wifid` | With the screen off, a new join or lease runs with the sleep filter on, and the chip is not told the new address: fits the silence seen 12-20. | Built: filter off, exchange, address set, filter on; also after a radio start |
 | B12 | `wifid` | One failed DHCP leaves "joining" for good; nothing tries again. | Built: again after 5 s, 10 s … 30 min; tests |
 | B13 | `wifid`, `init` | A lease renewal that wakes the phone may fall asleep in the middle. | Built: held awake for the exchange |
-| B14 | `wifid` | After a silent supplicant every answer is one off; a radio that did not start is not started again. | Fixed: late answers thrown away, a radio that failed tried 6 times; a supplicant ended by hand on the phone: the radio was up and online again 10 s after the next question. One that crashes is noticed at the next question (each sleep and wake asks), not before |
+| B14 | `wifid` | After a silent supplicant every answer is one off; a radio that did not start is not started again. | Fixed: late answers thrown away, a radio that failed tried 6 times; a supplicant ended by hand on the phone: the radio started again at once, online 7 s later. One that crashes is noticed at the next question (each sleep and wake asks), not before |
 | B15 | `wifid` | A wrong-key report deletes a saved network; a typo replaces the good password. | Built: what was saved comes back |
 | B16 | `appd` | The app on screen starts with a worse memory score (900) than frozen ones (800): the kernel ends it first. | Built: 700, held to `life` by a test |
 | B17 | `appd` | A local process that sends and never reads holds appd (its answer waits); clients without limit. | Built: only root and the shell are let in |
@@ -66,7 +66,7 @@ The load of 19 the kernel shows is 19 of the maker's kernel threads, asleep in a
 | B55 | `init` set-up mode | If the bridge ends in set-up mode the screen waits for ever. | Built: the bridge is started again while an image is waited for |
 | B56 | `init` | Each device event wakes the loop; boot parameters read again for each partition. | Part: the boot parameters are read once. The wake for each event stays: init 7 ms/s in all |
 | B57 | `screen` | A failed "vsync off" leaves the panel on; the whole screen is always reported as changed; a screenshot may read an unfinished frame. | Part: no vsync to turn off any more; a screenshot waits for its frame. The whole screen is still reported as changed: only panels with a memory of their own gain by less |
-| B58 | shell switcher | Two late frames of 1155 (before: 1 to 3), both as the switcher opens: the GPU takes 20 ms, for three glass backdrops and two whole windows at once. | open: the next thing to look at |
+| B58 | shell switcher, `render` | 1 to 3 late frames of some 1150, all as the switcher opens: the home fades out under the cards, and its three glass panes were blurred again in each of those frames because their own shadows fade with them. | Part: a page that fades keeps its backdrops (3 → 1 a frame, test). Still 1 and 2 late in two runs: the home and the cards together take 18 to 19 ms of GPU time. Open: how the home steps back (sooner, or without its glass) |
 
 **Not read:** the tools for developers (xtask, lum, corpus, probe, sim), the set-up from a PC (installer, bootimg,
 fastboot, usbhost) and the signature code (crypto, imgsig, modlist).

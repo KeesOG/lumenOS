@@ -844,6 +844,27 @@ fn glass_shows_what_lies_behind_blurred_lit_from_the_light_and_kept_while_still(
 }
 
 #[test]
+fn a_page_that_fades_keeps_the_backdrops_of_its_glass() {
+    let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (mut s, a, g) = glassy(Mode::Beautiful);
+    let (_, full) = draw(&ctx, &mut screen, &mut r, &s, None);
+    // The pane and the card under it fade as one: nothing is blurred again, there and back.
+    for opacity in [0.8, 0.4, 0.1, 0.6, 1.0] {
+        [a, g].iter().for_each(|id| s.place(*id).unwrap().opacity = opacity);
+        draw(&ctx, &mut screen, &mut r, &s, None);
+        assert_eq!(r.backdrops_made(), 1, "at {opacity}");
+    }
+    let (_, back) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert!(full == back, "whole again: the same picture");
+    // The card alone fades: what the glass shows changes.
+    s.place(a).unwrap().opacity = 0.4;
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!(r.backdrops_made(), 2);
+}
+
+#[test]
 fn a_lit_cards_rim_follows_the_light_without_painting_and_stays_under_what_covers_it() {
     let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
     let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();

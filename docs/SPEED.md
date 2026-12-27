@@ -181,7 +181,7 @@ Reference phone, no PIN, kernel clock; processor time in ms a second with the ho
 | sensors | 29 | 21 |
 | init | 11 | 7 |
 | shell | 125 | 135 (the sky's steps; not less, two runs) |
-| late frames, apps and switcher | 1 to 3 of 1140 | 2 of 1155 |
+| late frames, all in the switcher | 1 to 3 of 1140 | 1 of 1154, 2 of 1131 (B58) |
 
 What gave the start-up: a pattern's fixed ends compared before the state machine (B1), one piece of work a turn (B2),
 the maker's set-up beside the PIN screen instead of after it (B48).
