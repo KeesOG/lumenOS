@@ -241,8 +241,9 @@ struct Group {
     leaving: bool,
     /// Faded in, it stays whole (composed as one layer, its members not) until something in it changes: then it
     /// splits into its members, which shows the same pixels (at once if it holds glass, which a group cannot show).
-    /// What it held when it came to rest.
-    rest: Option<u64>,
+    /// What it held when it came to rest, and the light its cards' rims were drawn under (if it holds lit ones: their
+    /// light does not turn inside a picture).
+    rest: Option<(u64, [f32; 2])>,
     /// The renderer is still painting it ahead (D36): it stays hidden, its fade not started.
     /// The user has just asked for it and the screen stands still for it (a box that opens, a menu at a row): its
     /// picture is made at once, and the fades that belong with it wait for it.
@@ -761,32 +762,6 @@ impl<A: App> Ui<A> {
         f.fold.at(self.scrolls.get(&f.page).map_or(0.0, |s| s.s.at(t).0 / self.unit.max(f32::EPSILON)))
     }
 
-    /// Cards whose rim shows the light of a while ago get the light of now, a few in a frame: the phone turns in a
-    /// hand all the time, and a pad of twenty keys painted at once would cost a frame. Whether any was, and whether there is more to do.
-    fn relight(&mut self) -> (bool, bool) {
-        if self.scene.mode != Mode::Beautiful {
-            return (false, false);
-        }
-        let (now, screen) = (self.scene.light, Rect::new(0.0, 0.0, self.size[0], self.size[1]));
-        let mut done = 0;
-        for (k, l) in self.live.iter().filter(|(k, l)| k.1 == Role::Fill && l.group.is_none()) {
-            let Some(layer) = self.scene.get(l.id) else { continue };
-            let Paint::Card { light, .. } = layer.paint() else { continue };
-            let turned = (light[0] - now[0]).abs().max((light[1] - now[1]).abs()) > TURNED;
-            let seen = layer.opacity > 0.0 && layer.shown(Mode::Beautiful).intersects(&screen);
-            if *light == [0.0; 2] || !turned || !seen || self.fresh.contains_key(k) || self.ghosts.contains_key(k) {
-                continue;
-            }
-            if done == RELIT {
-                return (true, true);
-            }
-            done += 1;
-            let paint = lit_by(layer.paint().clone(), now);
-            self.scene.set_paint(l.id, paint);
-        }
-        (done > 0, false)
-    }
-
     /// Items under (x, y) as shown now, back to front: a filled view where its card is on screen, any other view
     /// where its frame will be.
     /// A view in a scrolling one counts only where its viewport shows it.
@@ -1051,8 +1026,6 @@ impl<A: App> Ui<A> {
         self.place_fresh();
         moving |= self.ghosts.values().any(|g| !g.fade.settled(t));
         self.place_groups(t);
-        let (relit, more) = self.relight();
-        moving |= more;
         if self.box_waits() {
             self.box_since = self.box_since.or(Some(t));
         } else {
@@ -1064,7 +1037,7 @@ impl<A: App> Ui<A> {
             }
         }
         let scrolled = std::mem::take(&mut self.scrolled);
-        let changed = moving || rebuilt || self.moved || scrolled || relit;
+        let changed = moving || rebuilt || self.moved || scrolled;
         self.moved = moving;
         changed
     }
@@ -1177,7 +1150,9 @@ impl<A: App> Ui<A> {
                     ended.push((g.id, false));
                     continue;
                 }
-                let held = self.scene.get(g.id).map(|l| self.scene.version_of(g.id, l));
+                let lit = self.scene.members(g.id).any(|(_, m)| matches!(m.paint(), Paint::Card { lit: true, .. }));
+                let light = if lit { self.scene.light } else { [0.0; 2] };
+                let held = self.scene.get(g.id).map(|l| (self.scene.version_of(g.id, l), light));
                 match g.rest {
                     None => g.rest = held,
                     Some(r) if held != Some(r) => ended.push((g.id, false)),
@@ -1398,8 +1373,7 @@ impl<A: App> Ui<A> {
                         // A thing with round corners has the rim glass has. Not a page from edge to edge, and not
                         // what is thinner than its own rim (a line, a progress bar).
                         let thing = f.radius > 0.0 && it.size[0].min(it.size[1]) >= THING * self.unit;
-                        let light = if thing { self.scene.light } else { [0.0; 2] };
-                        Paint::Card { color: f.color, radius: f.radius * self.unit, elevation: 0.0, light }
+                        Paint::Card { color: f.color, radius: f.radius * self.unit, elevation: 0.0, lit: thing }
                     }
                 };
                 want.push((Role::Fill, card, [0.0; 2], it.size));
@@ -1420,15 +1394,8 @@ impl<A: App> Ui<A> {
                 let off = [r.x + (r.w + 0.5) * 0.5, r.y + r.h * 0.5];
                 want.push((Role::Label, paint, off, [r.w + 0.5, r.h]));
             }
-            for (role, mut paint, off, size) in want.drain(..) {
+            for (role, paint, off, size) in want.drain(..) {
                 let key = (it.path, role);
-                // A card keeps the light it was painted under until its turn comes (`relight`).
-                if let Some(Paint::Card { light, .. }) =
-                    self.live.get(&key).and_then(|l| Some(self.scene.get(l.id)?.paint()))
-                    && *light != [0.0; 2]
-                {
-                    paint = lit_by(paint, *light);
-                }
                 seen.insert(key);
                 // The label's offset scales with the view; the shadow's drop does not.
                 let k = if role == Role::Label { it.scale } else { 1.0 };
@@ -1724,21 +1691,8 @@ impl<A: App> Ui<A> {
     }
 }
 
-/// How far the light turns (either part of its direction) before cards are lit anew, and how many in one frame.
-const TURNED: f32 = 0.08;
-const RELIT: usize = 2;
 /// A card at least this thick (units) has the lit rim: thinner ones (a line, a progress bar) would be all rim.
 const THING: f32 = 20.0;
-
-/// A lit card's paint under another light; any other paint as it is.
-fn lit_by(mut p: Paint, by: [f32; 2]) -> Paint {
-    if let Paint::Card { light, .. } = &mut p
-        && *light != [0.0; 2]
-    {
-        *light = by;
-    }
-    p
-}
 
 /// Puts each view that asked for it where the thing it named is on screen ([`View::near`]).
 fn bring_near<M>(items: &mut [Item<M>], fx: &HashMap<u64, ([f32; 2], Rect)>) {
@@ -3435,33 +3389,20 @@ mod tests {
     }
 
     #[test]
-    fn cards_are_lit_as_glass_is_and_follow_the_light_a_few_a_frame() {
+    fn cards_with_round_corners_are_lit_and_a_turning_light_paints_none_anew() {
         let mut u = parts();
-        let lights = |u: &Ui<Parts>| -> Vec<[f32; 2]> {
-            let l = u.scene.layers().filter(|(_, l)| l.opacity > 0.0 && l.at[1] < 500.0);
-            l.filter_map(|(_, l)| match l.paint() {
-                Paint::Card { light, radius, .. } if *radius > 0.0 => Some(*light),
-                _ => None,
-            })
-            .collect()
+        let cards = |u: &Ui<Parts>| -> Vec<(render::LayerId, u64)> {
+            let l = u.scene.layers().filter(|(_, l)| matches!(l.paint(), Paint::Card { lit: true, .. }));
+            l.map(|(id, l)| (id, l.version())).collect()
         };
-        let was = u.scene.light;
-        assert!(lights(&u).len() > 5 && lights(&u).iter().all(|l| *l == was));
+        let before = cards(&u);
+        assert!(before.len() > 5);
         u.set_light([1.0, 0.0]);
-        let mut before = lights(&u);
         let mut t = 1000;
         while u.frame(t * MS) {
-            let now = lights(&u);
-            assert!(now.iter().zip(&before).filter(|(a, b)| a != b).count() <= RELIT);
-            before = now;
             t += 16;
             assert!(t < 9000, "it comes to rest");
         }
-        assert!(before.iter().all(|l| (l[0] - 1.0).abs() <= TURNED && l[1].abs() <= TURNED), "{before:?}");
-        // A rebuild paints nothing anew for the light.
-        u.set_light([0.999, 0.04]);
-        u.with(|_| {});
-        u.frame((t + 16) * MS);
-        assert_eq!(lights(&u), before);
+        assert_eq!((u.scene.light, cards(&u)), ([1.0, 0.0], before));
     }
 }

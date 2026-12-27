@@ -229,10 +229,10 @@ pub enum Paint {
     Backdrop { top: [f32; 3], bottom: [f32; 3], glows: Vec<Glow> },
     /// A live sky behind everything (D74).
     Sky(Box<Sky>),
-    /// A rounded card: fill, corner radius, elevation (its soft shadow below it, Beautiful mode only). `light`: the
-    /// scene's light as it was when the card was lit (Beautiful mode): its rim is the one glass has, bright where it
-    /// faces the light. `[0, 0]`: a faint rim, the same all round.
-    Card { color: [f32; 4], radius: f32, elevation: f32, light: [f32; 2] },
+    /// A rounded card: fill, corner radius, elevation (its soft shadow below it, Beautiful mode only). `lit`:
+    /// its rim is the one glass has (Beautiful mode), bright where it faces the scene's light; it is drawn while
+    /// composing, so a light that turns paints no card anew. Not lit: a faint rim, the same all round.
+    Card { color: [f32; 4], radius: f32, elevation: f32, lit: bool },
     /// A flat colour over the layer's box: no sheen and no lit rim, which belong to a thing (a card). What dims
     /// the screen behind a sheet or the lock is a wash: as a card it had a bright frame at the screen's edges.
     Wash { color: [f32; 4] },
@@ -517,8 +517,8 @@ impl Scene {
     /// What a layer's cache must hold: its paint's version, or for a group everything about the members it draws
     /// (their paint, place, opacity, clip).
     pub fn version_of(&self, id: LayerId, l: &Layer) -> u64 {
-        if let Paint::Glass { .. } = l.paint {
-            // A pane is lit by the scene's light: a tilt changes it (not its cache, which is its tint alone).
+        if let Paint::Glass { .. } | Paint::Card { lit: true, .. } = l.paint {
+            // A pane, and a lit card's rim, is lit by the scene's light: a tilt changes it (not its cache).
             let [x, y] = self.light.map(f32::to_bits);
             return l.version ^ (u64::from(x) << 32 | u64::from(y)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         }
@@ -860,7 +860,7 @@ mod tests {
     use super::*;
 
     fn card(e: f32) -> Paint {
-        Paint::Card { color: [1.0, 0.5, 0.2, 1.0], radius: 10.0, elevation: e, light: [0.0; 2] }
+        Paint::Card { color: [1.0, 0.5, 0.2, 1.0], radius: 10.0, elevation: e, lit: false }
     }
 
     #[test]

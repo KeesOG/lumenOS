@@ -40,7 +40,7 @@ fn main() -> Result<(), String> {
         s.add(
             [30.0 + i as f32 * 56.0, 120.0],
             [28.0, 420.0],
-            Paint::Card { color: c, radius: 6.0, elevation: 0.0, light: [0.0; 2] },
+            Paint::Card { color: c, radius: 6.0, elevation: 0.0, lit: false },
         );
     }
     let font = FontRef::new(

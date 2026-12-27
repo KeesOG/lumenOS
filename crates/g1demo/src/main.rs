@@ -235,7 +235,7 @@ fn g2_scene(ctx: &Context, mode: &Mode, minimal: bool, inst: &mut Vec<f32>) -> R
         .map(|(k, (c, sh))| {
             // Tiles opaque (they hide what is under them: occlusion), widget and dock stay glass.
             let alpha = if k == 0 || k == n - 1 { c[7] } else { 1.0 };
-            let paint = Paint::Card { color: [c[4], c[5], c[6], alpha], radius: c[8], elevation: 0.0, light: [0.0; 2] };
+            let paint = Paint::Card { color: [c[4], c[5], c[6], alpha], radius: c[8], elevation: 0.0, lit: false };
             (sh, s.add([c[0], c[1]], [c[2], c[3]], paint))
         })
         .collect();
@@ -396,7 +396,7 @@ fn run(a: Args) -> Result<(), String> {
     }
     let mut g2 = if a.g2 { Some(g2_scene(&ctx, &mode, a.minimal, &mut inst)?) } else { None };
     if let (Some((_, scene, _)), true) = (&mut g2, a.app) {
-        let app = render::Paint::Card { color: [0.95, 0.95, 0.97, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] };
+        let app = render::Paint::Card { color: [0.95, 0.95, 0.97, 1.0], radius: 0.0, elevation: 0.0, lit: false };
         scene.add([0.0, 0.0], [mode.width as f32, mode.height as f32], app);
     }
     let mut painted = 0;
@@ -424,7 +424,7 @@ fn run(a: Args) -> Result<(), String> {
                         color: [c[4], c[5] - shade, c[6], 1.0],
                         radius: c[8],
                         elevation: 0.0,
-                        light: [0.0; 2],
+                        lit: false,
                     };
                     scene.set_paint(*id, p);
                 }

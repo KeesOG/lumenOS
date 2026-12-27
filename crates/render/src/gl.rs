@@ -106,6 +106,31 @@ void main() {
   o = vec4(col * cov + nz(fx) * clamp(0.5 - d, 0.0, 1.0), cov) + vec4(0.0, 0.0, 0.0, sh) * (1.0 - cov);
 }";
 
+/// The rims of lit cards, drawn over their caches while composing (many at once, from [`ring`]): the light FS_GLASS
+/// puts on a pane's edge, by the light as it is now. A turning light so paints nothing anew, and every card follows it
+/// in the same frame. `a_arc`: from the middle of the nearest corner's arc to here, the arc's radius, the opacity.
+const VS_RIM: &str = "#version 300 es
+uniform vec2 u_size;
+in vec2 a_pos; in vec4 a_arc;
+out highp vec4 v_arc;
+void main() {
+  v_arc = a_arc;
+  gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
+}";
+
+const FS_RIM: &str = "#version 300 es
+precision mediump float;
+uniform vec2 u_light;
+in highp vec4 v_arc;
+out vec4 o;
+void main() {
+  highp float far = length(v_arc.xy);
+  float d = far - v_arc.z;
+  float facing = dot(v_arc.xy / max(far, 0.01), u_light);
+  float rim = (1.0 - smoothstep(0.0, 2.5, abs(d + 1.0))) * clamp(0.5 - d, 0.0, 1.0);
+  o = vec4(rim * (0.8 * max(facing, 0.0) + 0.22 * max(-facing, 0.0)) * v_arc.w);
+}";
+
 /// A card's flat inside, painted apart from its edge: the face colour with its gloss, worked out per vertex (gloss is
 /// linear in y) so each pixel only writes it. On the GE8320 this halves the cost of painting a big card.
 const VS_FLAT: &str = "#version 300 es
@@ -720,6 +745,43 @@ fn glass_down(blur: f32, lite: bool) -> f32 {
     if lite { (d * 1.5).floor().min(18.0) } else { d }
 }
 
+/// The rims of lit cards ([`VS_RIM`]), their vertices for a frame.
+struct RimProg {
+    prog: GLuint,
+    size: GLint,
+    light: GLint,
+    vao: GLuint,
+    vbo: GLuint,
+    verts: Vec<f32>,
+}
+
+impl RimProg {
+    /// Sends the vertices to the GPU. The caller binds its own vertex array again.
+    fn upload(&self, gl: &Gl) {
+        if self.verts.is_empty() {
+            return;
+        }
+        let bytes = (self.verts.len() * 4) as isize;
+        // SAFETY: GL calls on the current context; the vertex data outlives the upload.
+        unsafe {
+            (gl.glBindBuffer)(c::ARRAY_BUFFER, self.vbo);
+            (gl.glBufferData)(c::ARRAY_BUFFER, bytes, self.verts.as_ptr().cast(), c::STREAM_DRAW);
+        }
+    }
+
+    /// Makes this the program that draws, blending, over a target of `size` pixels.
+    fn bind(&self, gl: &Gl, size: [f32; 2], light: [f32; 2]) {
+        // SAFETY: GL calls on the current context; program and vertex array are this backend's.
+        unsafe {
+            (gl.glUseProgram)(self.prog);
+            (gl.glBindVertexArray)(self.vao);
+            (gl.glUniform2f)(self.size, size[0], size[1]);
+            (gl.glUniform2f)(self.light, light[0], light[1]);
+            (gl.glEnable)(c::BLEND);
+        }
+    }
+}
+
 struct Compose {
     prog: GLuint,
     size: GLint,
@@ -747,6 +809,7 @@ pub struct Gles {
     text: TextProg,
     atlas: Atlas,
     compose: Compose,
+    rim: RimProg,
     blur: BlurProg,
     glass: GlassProg,
     /// The same uniforms, for a pane's middle ([`FS_GLASS_INNER`]).
@@ -904,6 +967,21 @@ impl Gles {
             (gl.glVertexAttribPointer)(1, 2, c::FLOAT, 0, 16, 8 as *const _);
             (gl.glBindVertexArray)(0);
         }
+        let rp = ctx.program(VS_RIM, FS_RIM, &["a_pos", "a_arc"])?;
+        let mut rim =
+            RimProg { prog: rp, size: uni(rp, "u_size"), light: uni(rp, "u_light"), vao: 0, vbo: 0, verts: vec![] };
+        // SAFETY: GL calls on the current context; the attribute layout matches `RimProg::verts`.
+        unsafe {
+            (gl.glGenVertexArrays)(1, &mut rim.vao);
+            (gl.glGenBuffers)(1, &mut rim.vbo);
+            (gl.glBindVertexArray)(rim.vao);
+            (gl.glBindBuffer)(c::ARRAY_BUFFER, rim.vbo);
+            (gl.glEnableVertexAttribArray)(0);
+            (gl.glVertexAttribPointer)(0, 2, c::FLOAT, 0, (RIM_FLOATS * 4) as _, std::ptr::null());
+            (gl.glEnableVertexAttribArray)(1);
+            (gl.glVertexAttribPointer)(1, 4, c::FLOAT, 0, (RIM_FLOATS * 4) as _, 8 as *const _);
+            (gl.glBindVertexArray)(0);
+        }
         let dp = ctx.program(VS_COMPOSE, FS_DOWN, &["a_pos", "a_uv"])?;
         let down_prog = DownProg {
             prog: dp,
@@ -960,6 +1038,7 @@ impl Gles {
             text,
             atlas,
             compose,
+            rim,
             blur,
             glass,
             glass_inner,
@@ -1336,10 +1415,10 @@ impl Gles {
                     (gl.glUniform1f)(k.margin, m);
                     (gl.glUniform4f)(k.color, color[0], color[1], color[2], color[3]);
                     (gl.glUniform3f)(k.re, *radius, e, fx);
-                    // Glass by the light as it is, a card by the one it was given.
+                    // Glass by the light as it is; a lit card without a rim: composing draws it ([`ring`]).
                     let by = match p {
                         Paint::Glass { .. } => Some(light),
-                        Paint::Card { light, .. } if *light != [0.0; 2] => Some(*light),
+                        Paint::Card { lit: true, .. } => Some([0.0; 2]),
                         _ => None,
                     };
                     let by = by.filter(|_| mode == Mode::Beautiful && e < 0.01);
@@ -1445,6 +1524,7 @@ impl Gles {
         let (dx, dy) = (x as f32 - off[0] - g.at[0], y as f32 - off[1] - g.at[1]);
         let k = &mut self.compose;
         k.verts.clear();
+        self.rim.verts.clear();
         let mut draws = vec![];
         for (m, ml) in members {
             let Some(mc) = self.cache.get(m) else { continue };
@@ -1464,7 +1544,13 @@ impl Gles {
                 x0, y0, u0, v0,  x1, y0, u1, v0,  x0, y1, u0, v1,
                 x1, y0, u1, v0,  x1, y1, u1, v1,  x0, y1, u0, v1,
             ]);
-            draws.push((mc.tex, ml.opacity, first as i32));
+            // A lit card's rim right over it, as it is drawn on its own.
+            let rim = rim_of(ml, mode).map(|r| {
+                let first = (self.rim.verts.len() / RIM_FLOATS) as i32;
+                ring(r, [dx, dy], &mut self.rim.verts);
+                (first, pixels_of(&Rect::new(p.x + dx, p.y + dy, p.w, p.h)))
+            });
+            draws.push((mc.tex, ml.opacity, first as i32, rim));
         }
         // SAFETY: GL calls on the current context; the slot lies inside the bound texture and the vertex data
         // outlives the upload.
@@ -1477,6 +1563,7 @@ impl Gles {
             (gl.glClear)(c::COLOR_BUFFER_BIT);
             (gl.glScissor)(x, y, w, h);
             (gl.glViewport)(0, 0, tw, th);
+            self.rim.upload(&gl);
             (gl.glBindVertexArray)(k.vao);
             (gl.glBindBuffer)(c::ARRAY_BUFFER, k.vbo);
             let bytes = (k.verts.len() * 4) as isize;
@@ -1486,15 +1573,91 @@ impl Gles {
             (gl.glUniform1f)(k.bgr, 0.0);
             (gl.glEnable)(c::BLEND);
             (gl.glBlendFunc)(c::ONE, c::ONE_MINUS_SRC_ALPHA);
-            for (tex, opacity, first) in draws {
+            for (tex, opacity, first, rim) in draws {
                 (gl.glBindTexture)(c::TEXTURE_2D, tex);
                 (gl.glUniform1f)(k.opacity, opacity);
                 (gl.glDrawArrays)(c::TRIANGLES, first, 6);
+                if let Some((first, [rx, ry, rw, rh])) = rim {
+                    // (Inside its clip, and the slot.)
+                    let (cx, cy) = (rx.max(x), ry.max(y));
+                    (gl.glScissor)(cx, cy, ((rx + rw).min(x + w) - cx).max(0), ((ry + rh).min(y + h) - cy).max(0));
+                    self.rim.bind(&gl, [tw as f32, th as f32], self.light);
+                    (gl.glDrawArrays)(c::TRIANGLES, first, RIM_VERTS as i32);
+                    (gl.glScissor)(x, y, w, h);
+                    (gl.glBindVertexArray)(k.vao);
+                    (gl.glUseProgram)(k.prog);
+                }
             }
             (gl.glDisable)(c::SCISSOR_TEST);
             (gl.glBindVertexArray)(0);
         }
     }
+}
+
+/// How far inside a card's edge its rim still shows, in pixels.
+const RIM: f32 = 3.5;
+
+/// A lit card's rim on screen: the card's box, its corner radius and opacity. None for any other layer.
+fn rim_of(l: &crate::Layer, mode: Mode) -> Option<(Rect, f32, f32)> {
+    match l.paint() {
+        Paint::Card { lit: true, radius, elevation, .. } if mode == Mode::Beautiful && *elevation < 0.01 => {
+            let b = l.bounds();
+            Some((b, (radius * l.scale).clamp(0.0, b.w.min(b.h) * 0.5), l.opacity))
+        }
+        _ => None,
+    }
+}
+
+/// Whether drawing on `x` leaves the rim of a card (box `b`, radius `r`) alone: beside the card, or inside its rim.
+fn clear_of_rim(b: &Rect, r: f32, x: &Rect) -> bool {
+    let inside = |px: f32, py: f32| {
+        let qx = (px - b.x - b.w * 0.5).abs() - b.w * 0.5 + r;
+        let qy = (py - b.y - b.h * 0.5).abs() - b.h * 0.5 + r;
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r <= -RIM
+    };
+    // (A rounded box holds a box when it holds its corners.)
+    let (x1, y1) = (x.x + x.w, x.y + x.h);
+    !b.outset(1.0).intersects(x) || (inside(x.x, x.y) && inside(x1, x.y) && inside(x.x, y1) && inside(x1, y1))
+}
+
+/// Vertices of one rim ([`ring`]), and numbers in each.
+const RIM_VERTS: usize = 96;
+const RIM_FLOATS: usize = 6;
+
+/// A thin closed ring of triangles over the rim of a card, moved by `by`: three pieces for each corner's arc, one for
+/// each side, so no pixel of the card's inside is touched ([`VS_RIM`] says what a vertex holds).
+fn ring((b, r, opacity): (Rect, f32, f32), by: [f32; 2], out: &mut Vec<f32>) {
+    // From up to right, in steps of 30 degrees; each next corner a quarter turn on (y grows down).
+    const ARC: [[f32; 2]; 4] = [[0.0, -1.0], [0.5, -0.866_025_4], [0.866_025_4, -0.5], [1.0, 0.0]];
+    // (The outer line runs outside the arc between two steps: 1 / cos 15 degrees.)
+    let (inner, outer) = ((r - RIM).max(0.0), (r + 1.0) * 1.035_276_2);
+    let at = |i: usize| {
+        let [x, y] = ARC.get(i % 4).copied().unwrap_or_default();
+        let (left, right) = (b.x + r + by[0], b.x + b.w - r + by[0]);
+        let (top, bottom) = (b.y + r + by[1], b.y + b.h - r + by[1]);
+        match (i / 4) % 4 {
+            0 => ([right, top], [x, y]),
+            1 => ([right, bottom], [-y, x]),
+            2 => ([left, bottom], [-x, -y]),
+            _ => ([left, top], [y, -x]),
+        }
+    };
+    for i in 0..16 {
+        let ((c0, d0), (c1, d1)) = (at(i), at((i + 1) % 16));
+        for (c, d, k) in
+            [(c0, d0, inner), (c0, d0, outer), (c1, d1, inner), (c1, d1, inner), (c0, d0, outer), (c1, d1, outer)]
+        {
+            let (x, y) = (d[0] * k, d[1] * k);
+            out.extend_from_slice(&[c[0] + x, c[1] + y, x, y, r, opacity]);
+        }
+    }
+}
+
+/// The pixels whose middle lies in `r`, as a scissor box.
+fn pixels_of(r: &Rect) -> [i32; 4] {
+    let edge = |v: f32| (v - 0.5).ceil() as i32;
+    let (x, y) = (edge(r.x), edge(r.y));
+    [x, y, (edge(r.x + r.w) - x).max(0), (edge(r.y + r.h) - y).max(0)]
 }
 
 fn free(gl: &Gl, tex: GLuint, fbo: GLuint) {
@@ -1915,6 +2078,7 @@ impl Drop for Gles {
         // SAFETY: this backend's buffer and atlas texture, on its context.
         unsafe {
             (self.gl.glDeleteBuffers)(1, &self.compose.vbo);
+            (self.gl.glDeleteBuffers)(1, &self.rim.vbo);
             (self.gl.glDeleteTextures)(1, &self.atlas.tex);
         }
     }
@@ -2193,6 +2357,9 @@ impl Renderer for Gles {
             .collect();
         let k = &mut self.compose;
         k.verts.clear();
+        self.rim.verts.clear();
+        // Where in the rims' vertices a visible layer's rim starts, and the pixels it may touch (its clip).
+        let mut rims: HashMap<usize, (i32, [i32; 4])> = HashMap::default();
         let mut draws = vec![]; // (visible index, first vertex, vertices)
         for (i, (id, l, e)) in visible.iter().enumerate() {
             let first = k.verts.len() / 4;
@@ -2228,6 +2395,11 @@ impl Renderer for Gles {
             let n = k.verts.len() / 4 - first;
             if n > 0 {
                 draws.push((i, first as i32, n as i32));
+                if let Some(r) = rim_of(l, scene.mode) {
+                    let start = (self.rim.verts.len() / RIM_FLOATS) as i32;
+                    ring(r, [0.0; 2], &mut self.rim.verts);
+                    rims.insert(i, (start, pixels_of(&l.clip.map_or(screen, |c| c.intersect(&screen)))));
+                }
                 stats.composed += 1;
             }
         }
@@ -2253,6 +2425,7 @@ impl Renderer for Gles {
                 (gl.glClear)(c::COLOR_BUFFER_BIT);
             }
             (gl.glDisable)(c::SCISSOR_TEST);
+            self.rim.upload(&gl);
             (gl.glBindVertexArray)(k.vao);
             (gl.glBindBuffer)(c::ARRAY_BUFFER, k.vbo);
             let bytes = (k.verts.len() * 4) as isize;
@@ -2280,8 +2453,37 @@ impl Renderer for Gles {
                 (gl.glUniform1f)(k.opacity, opacity);
                 (gl.glDrawArrays)(c::TRIANGLES, first, n);
             };
+            // Rims not drawn yet: (the pixels they may touch, first vertex, vertices) and whose they are. They wait
+            // until something is drawn on one of them (a key's word is not: it lies inside), so a pad's twenty keys
+            // go out as one draw of cards and one of rims.
+            let mut lit: Option<([i32; 4], i32, i32)> = None;
+            let mut lit_on: Vec<(Rect, f32)> = vec![];
+            let light_up =
+                |lit: &mut Option<([i32; 4], i32, i32)>, on: &mut Vec<(Rect, f32)>, blend: &mut Option<bool>| {
+                    on.clear();
+                    let Some(([x, y, w, h], first, n)) = lit.take() else { return };
+                    self.rim.bind(&gl, [screen.w, screen.h], scene.light);
+                    *blend = Some(true);
+                    (gl.glEnable)(c::SCISSOR_TEST);
+                    for r in &clips {
+                        let [rx, ry, rw, rh] = pixels_of(r);
+                        let (x0, y0, x1, y1) = (x.max(rx), y.max(ry), (x + w).min(rx + rw), (y + h).min(ry + rh));
+                        if x1 > x0 && y1 > y0 {
+                            (gl.glScissor)(x0, y0, x1 - x0, y1 - y0);
+                            (gl.glDrawArrays)(c::TRIANGLES, first, n);
+                        }
+                    }
+                    (gl.glDisable)(c::SCISSOR_TEST);
+                    (gl.glBindVertexArray)(k.vao);
+                    (gl.glUseProgram)(k.prog);
+                };
             for (i, first, n) in draws {
                 let (Some((id, l, _)), Some(cover)) = (visible.get(i), covers.get(i)) else { continue };
+                let on = l.shown(scene.mode);
+                if lit_on.iter().any(|(b, r)| !clear_of_rim(b, *r, &on)) {
+                    flush(&mut run, &mut blend);
+                    light_up(&mut lit, &mut lit_on, &mut blend);
+                }
                 // Opaque over all it draws: no blending.
                 let opaque = cover.is_some_and(|c| c.contains(&l.shown(scene.mode)));
                 if let (Some((pane, fold)), Paint::Glass { radius, tint, bend, .. }) =
@@ -2369,8 +2571,18 @@ impl Renderer for Gles {
                         run = Some((cc.tex, l.opacity, opaque, first, n));
                     }
                 }
+                if let (Some(&(start, within)), Some((b, r, _))) = (rims.get(&i), rim_of(l, scene.mode)) {
+                    if lit.is_some_and(|(w, _, _)| w != within) {
+                        flush(&mut run, &mut blend);
+                        light_up(&mut lit, &mut lit_on, &mut blend);
+                    }
+                    let (_, _, n) = lit.get_or_insert((within, start, 0));
+                    *n += RIM_VERTS as i32;
+                    lit_on.push((b, r));
+                }
             }
             flush(&mut run, &mut blend);
+            light_up(&mut lit, &mut lit_on, &mut blend);
             (gl.glBindVertexArray)(0);
         }
         stats.cpu_us[3] = composing.elapsed().as_micros() as u32;
