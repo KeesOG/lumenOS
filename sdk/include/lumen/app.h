@@ -121,6 +121,11 @@
 #define LUMEN_MOVE_ID 1 /* u32 */
 #define LUMEN_MOVE_INDEX 2 /* u32 */
 
+/* Morph (from the app) */
+#define LUMEN_MSG_MORPH 16
+#define LUMEN_MORPH_ID 1 /* u32 */
+#define LUMEN_MORPH_THING 2 /* u64 */
+
 /* Welcome (from the system) */
 #define LUMEN_MSG_WELCOME 64
 #define LUMEN_WELCOME_PROTOCOL 1 /* u32 */

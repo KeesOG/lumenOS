@@ -124,6 +124,12 @@ message 15 Move app {
     1 id: u32
     2 index: u32
 }
+# The node is "the thing" `thing` (D122): of two nodes with the same one, the bigger opens out of the smaller when it
+# comes and closes into it when it goes. The app's own numbers: they mean nothing outside it. 0: no thing.
+message 16 Morph app {
+    1 id: u32
+    2 thing: u64
+}
 
 # ---- from the system ----
 message 64 Welcome system {

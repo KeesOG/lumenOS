@@ -135,6 +135,8 @@ pub struct View<M> {
     /// The thing this view stands for (D122): a view that arrives with the id of one already there grows out of
     /// that one, and shrinks back into it when it leaves, in place of fading where it is. See [`View::morph`].
     pub morph: Option<u64>,
+    /// How it does that: opening like a box, not growing as a whole. See [`View::unfold`].
+    pub unfold: bool,
     /// Scrolls its children along its axis (Column: up and down, Row: sideways) inside its frame, which clips them.
     pub scroll: bool,
     /// Rows built on demand (a long list): only those near the viewport exist; see [`list`].
@@ -176,6 +178,7 @@ impl<M> View<M> {
             solid: false,
             spill: 0.0,
             morph: None,
+            unfold: false,
             scroll: false,
             lazy: None,
             children,
@@ -283,6 +286,13 @@ impl<M> View<M> {
     /// screen, the view comes and goes as any other.
     pub fn morph(mut self, id: u64) -> Self {
         self.morph = Some(id);
+        self
+    }
+    /// The same for a view that opens out of one on the same page (a row, a button, a tile): its card starts as the
+    /// other's box and opens to its own, what it holds starts at the box's top and is cut off where the box ends. So
+    /// a row as wide as its page opens too. In a view that is on its way itself, it goes with that.
+    pub fn unfold(mut self, id: u64) -> Self {
+        (self.morph, self.unfold) = (Some(id), true);
         self
     }
 

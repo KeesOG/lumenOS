@@ -70,8 +70,8 @@ struct Item<M> {
     solid: bool,
     /// Disabled, or inside a disabled view: takes no tap, hold or press, and stops them going further out.
     inert: bool,
-    /// The thing it stands for or is part of (D122): the id and the path of the view marked with it.
-    morph: Option<(u64, u64)>,
+    /// The things it stands for or is part of (D122), the outermost first.
+    marks: Rc<[Mark]>,
     /// Paths of this view and its ancestors (a fling moves all of them).
     line: Rc<[u64]>,
     /// The scrolling view it is in (innermost), and the lazy list it is a row of (or inside a row of).
@@ -79,6 +79,63 @@ struct Item<M> {
     list: Option<u64>,
     /// A scrolling view: its axis (0: x, 1: y), how far it scrolls and its viewport length (pixels).
     scroll: Option<(usize, f32, f32)>,
+}
+
+/// A view marked as a thing (D122): the thing's id, the view's path, and whether it opens like a box.
+#[derive(Clone, Copy)]
+struct Mark {
+    id: u64,
+    root: u64,
+    unfold: bool,
+}
+
+/// A marked view as it is on screen: its centre and size, and the size of its letters if it is only words.
+struct Marked {
+    mark: Mark,
+    key: Option<u64>,
+    centre: [f32; 2],
+    size: [f32; 2],
+    letters: Option<f32>,
+}
+
+/// From a view's own place to the place of the other view of its id: `from` goes to `to`, all at `k` times its size.
+#[derive(Clone, Copy)]
+struct Way {
+    mark: Mark,
+    from: [f32; 2],
+    to: [f32; 2],
+    k: f32,
+    /// Opening like a box: the box it opens from, and its own.
+    boxes: Option<[Rect; 2]>,
+}
+
+impl Way {
+    /// The way of the outermost thing in `marks` that comes or goes (`moves`) and has its other one in `other`.
+    fn of(marks: &[Mark], moves: &dyn Fn(u64) -> bool, own: &[Marked], other: &[Marked]) -> Option<Way> {
+        marks.iter().filter(|m| moves(m.root)).find_map(|m| {
+            let a = own.iter().find(|x| x.mark.root == m.root)?;
+            // (The same view in another place of the tree is not another one.)
+            let another =
+                |x: &&Marked| x.mark.id == m.id && x.mark.root != m.root && (x.key.is_none() || x.key != a.key);
+            let b = other.iter().find(another)?;
+            let k = if a.size[0] > 0.0 { b.size[0] / a.size[0] } else { return None };
+            // Only the larger of the two moves: the small one (the icon) stays what it is.
+            if !m.unfold {
+                let way = Way { mark: *m, from: a.centre, to: b.centre, k, boxes: None };
+                return (k.is_finite() && k > 0.0 && k < 1.0).then_some(way);
+            }
+            let k = match (a.letters, b.letters) {
+                (Some(a), Some(b)) if a > 0.0 => b / a,
+                _ if b.size[0] * b.size[1] < a.size[0] * a.size[1] => k.min(1.0),
+                _ => return None,
+            };
+            let [ra, rb] = [a, b]
+                .map(|x| Rect::new(x.centre[0] - x.size[0] * 0.5, x.centre[1] - x.size[1] * 0.5, x.size[0], x.size[1]));
+            // Hung from the top left corner (both boxes scaled to one width have the same).
+            let way = Way { mark: *m, from: [ra.x, ra.y], to: [rb.x, rb.y], k, boxes: Some([rb, ra]) };
+            (k.is_finite() && k > 0.0 && k <= 1.0).then_some(way)
+        })
+    }
 }
 
 /// A scrolling view's state: where its content is, and its own frame moving with its springs (the clip).
@@ -119,6 +176,12 @@ struct Live {
     /// Growing out of the thing it came from: how much smaller that is, and the scale it grows to. It is solid
     /// for most of the way (see [`solid`]), not see-through until it has arrived.
     grow: Option<(f32, f32)>,
+    /// The card (or its shadow) of a view that opens like a box, with this group: not in the group's picture, it is
+    /// the box itself, glass and round corners and all.
+    boxed: Option<LayerId>,
+    /// The opacity it goes to, once the box that opens (or closes) over it is ready to move: what a page replaces
+    /// does not fade before the page is there.
+    held: Option<(f32, Spring)>,
 }
 
 /// How solid a view is that grows out of (or shrinks into) a thing `k` times its size, at `r` of its full size:
@@ -140,6 +203,10 @@ const LIGHT_SPRING: Spring = Spring { response: 0.12, damping: 1.0 };
 fn drop(light: [f32; 2], blur: f32) -> [f32; 2] {
     let k = 0.6 * blur / -render::LIGHT[1];
     [-light[0] * k, -light[1] * k]
+}
+
+fn shadow_blur(p: &Paint) -> f32 {
+    if let Paint::Shadow { blur, .. } = p { *blur } else { 0.0 }
 }
 
 /// A subtree arriving or leaving, faded as one layer (D35): its layers are drawn into the group's cache and the
@@ -168,12 +235,11 @@ struct Group {
     morph: Option<Carried>,
 }
 
-/// A group's way between the small thing and its own place: a scaling about one fixed point, from `k` times
-/// its size (fade 0) to its own (fade 1).
+/// A group's way between the small thing and its own place: from `k` times its size there (fade 0) to its own
+/// here (fade 1), every point of it on a straight line.
 #[derive(Clone, Copy)]
 struct Carried {
-    fixed: [f32; 2],
-    k: f32,
+    way: Way,
     /// The group's box at its own place, once its picture is painted (it is not worked out again on the way:
     /// off the screen's edge the picture would be cut and painted anew).
     rest: Option<Rect>,
@@ -183,12 +249,21 @@ struct Carried {
 }
 
 impl Carried {
-    fn new((from, to, k): ([f32; 2], [f32; 2], f32)) -> Carried {
-        // Every point p of the frame `from` is at c + (p - from) * r on the way, c on the line to `to`: that
-        // is a scaling about the one point that stays where it is.
-        let fixed = [from[0] + (to[0] - from[0]) / (1.0 - k), from[1] + (to[1] - from[1]) / (1.0 - k)];
-        Carried { fixed, k, rest: None, shift: [0.0; 2], r: 1.0 }
+    fn new(way: Way) -> Carried {
+        Carried { way, rest: None, shift: [0.0; 2], r: 1.0 }
     }
+
+    /// The box at `p` of the way, for one that opens like a box.
+    fn open(&self, p: f32) -> Option<Rect> {
+        let [a, b] = self.way.boxes?;
+        let at = |a: f32, b: f32| a + (b - a) * p;
+        Some(Rect::new(at(a.x, b.x), at(a.y, b.y), at(a.w, b.w), at(a.h, b.h)))
+    }
+}
+
+/// How solid a box is at `p` of its way: as [`solid`], see-through only over the first third.
+fn opened(p: f32) -> f32 {
+    (p / 0.33).clamp(0.0, 1.0)
 }
 
 impl Group {
@@ -266,6 +341,9 @@ pub struct Ui<A: App> {
     /// Layers of removed views fading out, on top; dropped once invisible.
     dying: Vec<(Role, Live)>,
     groups: Vec<Group>,
+    /// Since when a box waits for its picture, and how long the last one did (ms).
+    box_since: Option<f64>,
+    box_waited: Option<f32>,
     order: Vec<LayerId>,
     dirty: bool,
     built: bool,
@@ -350,6 +428,8 @@ impl<A: App> Ui<A> {
             live: HashMap::default(),
             dying: vec![],
             groups: vec![],
+            box_since: None,
+            box_waited: None,
             order: vec![],
             dirty: true,
             built: false,
@@ -655,6 +735,8 @@ impl<A: App> Ui<A> {
         let t = self.now;
         let fx = self.scroll_fx(t);
         let mut hit: Vec<usize> = (self.items.iter().enumerate())
+            // (What is not to be seen is not there for a finger.)
+            .filter(|(_, it)| it.opacity > 0.0)
             .filter(|(_, it)| {
                 let (cx, cy, w, h) = match self.live.get(&(it.path, Role::Fill)) {
                     Some(l) => {
@@ -806,20 +888,32 @@ impl<A: App> Ui<A> {
         let fx = self.scroll_fx(t);
         // Groups carried as one picture (D122): how far along each is, and how far its members move with it.
         let mut carried: HashMap<LayerId, [f32; 2]> = HashMap::default();
+        // And the boxes that open: where each is, how solid.
+        let mut opening: HashMap<LayerId, (Rect, f32)> = HashMap::default();
         for g in &mut self.groups {
             let p = if g.faded(t) { g.to } else { g.fade.at(t).0 }.clamp(0.0, 1.0);
             // Shown from this frame on (`place_groups` starts it): it is at its first place in this one already.
             let shown = g.stage == 2 || (g.stage == 1 && !g.waiting);
             let Some(m) = &mut g.morph else { continue };
             (m.shift, m.r) = ([0.0; 2], 1.0);
+            if let Some(b) = m.open(p).filter(|_| p < 1.0) {
+                opening.insert(g.id, (b, opened(p)));
+            }
             if let Some(b) = m.rest.filter(|_| shown) {
                 // Scaled about its own centre by the renderer, so moved by what the fixed point asks on top.
                 let c = [b.x + b.w * 0.5, b.y + b.h * 0.5];
-                m.r = m.k + (1.0 - m.k) * p;
-                m.shift = [(m.fixed[0] - c[0]) * (1.0 - m.r), (m.fixed[1] - c[1]) * (1.0 - m.r)];
+                // The frame's `from` is on the line to `to`; every other point as far from it as its size says.
+                let Way { from, to, k, .. } = m.way;
+                m.r = k + (1.0 - k) * p;
+                let go = |i: usize, c: f32| match (from.get(i), to.get(i)) {
+                    (Some(a), Some(b)) => a + (b - a) * (1.0 - p) + (c - a) * m.r - c,
+                    _ => 0.0,
+                };
+                m.shift = [go(0, c[0]), go(1, c[1])];
                 carried.insert(g.id, m.shift);
             }
         }
+        let light = self.scene.light;
         let all = self.live.iter().map(|(&(_, r), l)| (r, l)).chain(self.dying.iter().map(|(r, l)| (*r, l)));
         for (role, l) in all {
             let [cx, cy, w, h, o, s] = l.v.map(|v| v.at(t).0);
@@ -853,6 +947,14 @@ impl<A: App> Ui<A> {
             layer.at = [cx - w * 0.5 + off[0], cy - h * 0.5 + off[1]];
             layer.clip = clip;
             layer.scale = s;
+            if let Some((b, solid)) = l.boxed.and_then(|g| opening.get(&g)) {
+                // (A shadow keeps its own distance from the card.)
+                let d = if role == Role::Shadow { drop(light, shadow_blur(layer.paint())) } else { [0.0; 2] };
+                (layer.at, layer.scale) = ([b.x + d[0], b.y + d[1]], 1.0);
+                layer.opacity = (o * solid).clamp(0.0, 1.0);
+                self.scene.resize(l.id, [b.w, b.h]);
+                continue;
+            }
             layer.opacity = o.clamp(0.0, 1.0);
             if role != Role::Label {
                 self.scene.resize(l.id, [w, h]);
@@ -864,6 +966,16 @@ impl<A: App> Ui<A> {
         self.place_fresh();
         moving |= self.ghosts.values().any(|g| !g.fade.settled(t));
         self.place_groups(t);
+        if self.box_waits() {
+            self.box_since = self.box_since.or(Some(t));
+        } else {
+            self.box_waited = self.box_since.take().map(|s| (t - s) as f32 * 1000.0).or(self.box_waited);
+            for l in self.live.values_mut() {
+                if let Some((to, spring)) = l.held.take() {
+                    l.v[4].retarget(to, spring, t);
+                }
+            }
+        }
         let scrolled = std::mem::take(&mut self.scrolled);
         let changed = moving || rebuilt || self.moved || scrolled;
         self.moved = moving;
@@ -890,6 +1002,16 @@ impl<A: App> Ui<A> {
             self.scene.remove(g.id);
             self.order.retain(|id| *id != g.id);
         }
+    }
+
+    /// How long the last box that opened or closed waited for its picture, ms (told once).
+    pub fn box_waited(&mut self) -> Option<f32> {
+        self.box_waited.take()
+    }
+
+    /// Whether a box that opens or closes waits for its picture: the screen stands still meanwhile.
+    pub fn box_waits(&self) -> bool {
+        self.groups.iter().any(|g| g.stage < 2 && g.morph.is_some_and(|m| m.way.boxes.is_some()))
     }
 
     /// Starts, places and ends the fading groups (D35). A group holds its members' layers on screen (their shown
@@ -932,15 +1054,24 @@ impl<A: App> Ui<A> {
             let (x1, y1) = ((b.x + b.w).ceil(), (b.y + b.h).ceil());
             let mut size = [(x1 - x0).max(1.0), (y1 - y0).max(1.0)];
             layer.opacity = if g.faded(t) { g.to } else { g.fade.at(t).0 }.clamp(0.0, 1.0);
-            layer.scale = 1.0;
+            (layer.scale, layer.clip) = (1.0, None);
             if let Some(m) = &mut g.morph {
+                let p = layer.opacity;
                 match m.rest.filter(|_| g.stage == 2) {
                     // On its way: its box as it was painted, moved with its members, at its size on the way.
                     Some(r) => {
                         // (Its size to the bit: a picture of another size is another picture.)
                         (x0, y0, size) = (r.x + m.shift[0], r.y + m.shift[1], [r.w, r.h]);
                         layer.scale = m.r;
-                        layer.opacity = solid(m.r, m.k);
+                        layer.opacity = if m.way.boxes.is_some() { opened(p) } else { solid(m.r, m.way.k) };
+                        // Cut off where the box ends; what hangs out of it at its place (a list that runs on to
+                        // the screen's edge) comes out as it opens.
+                        layer.clip = m.open(p).filter(|_| p < 1.0).zip(m.way.boxes).map(|(b, [_, own])| {
+                            let over = |a: f32, b: f32| (a - b).max(0.0) * p;
+                            let (l, t) = (over(own.x, r.x), over(own.y, r.y));
+                            let (e, f) = (over(r.x + r.w, own.x + own.w), over(r.y + r.h, own.y + own.h));
+                            Rect::new(b.x - l, b.y - t, b.w + l + e, b.h + t + f)
+                        });
                     }
                     // Not shown yet (its picture is being painted where its members are).
                     None => m.rest = Some(Rect::new(x0, y0, size[0], size[1])),
@@ -974,13 +1105,16 @@ impl<A: App> Ui<A> {
             if leaving {
                 let scene = &mut self.scene;
                 self.dying.retain(|(_, l)| {
-                    let mine = l.group == Some(gid);
+                    let mine = l.group == Some(gid) || l.boxed == Some(gid);
                     if mine {
                         scene.remove(l.id);
                     }
                     !mine
                 });
             } else {
+                for l in self.live.values_mut().filter(|l| l.boxed == Some(gid)) {
+                    l.boxed = None;
+                }
                 for l in self.live.values_mut().filter(|l| l.group == Some(gid)) {
                     l.group = None;
                     if let Some(layer) = self.scene.place(l.id) {
@@ -1025,10 +1159,9 @@ impl<A: App> Ui<A> {
             under: None,
             list: None,
             inert: false,
-            morph: None,
             spill: None,
         };
-        flatten(&view, 0, root, &[], &mut cx);
+        flatten(&view, 0, root, &[], &Rc::from([]), &mut cx);
         // Scrolling views: kept by path (new ones start at their start), their frames moved like layers.
         let old: FastSet<u64> = self.scrolls.keys().copied().collect();
         let mut order = vec![];
@@ -1082,41 +1215,51 @@ impl<A: App> Ui<A> {
         }
         // Morphs (D122): where each marked view is on screen, the old ones and the ones of this build (centre and
         // size in pixels, with its scrolling view's offset).
-        let marked = |list: &[Item<A::Msg>]| -> Vec<(u64, u64, [f32; 2], [f32; 2])> {
-            let roots = list.iter().filter(|it| it.morph.is_some_and(|(_, root)| root == it.path));
-            roots
-                .filter_map(|it| {
-                    let off = it.under.and_then(|p| before.get(&p)).map_or([0.0; 2], |o| o.0);
-                    let c = [it.centre[0] + off[0], it.centre[1] + off[1]];
-                    Some((it.morph?.0, it.path, c, [it.size[0] * it.scale, it.size[1] * it.scale]))
-                })
-                .collect()
+        let marked = |list: &[Item<A::Msg>]| -> Vec<Marked> {
+            let roots = list.iter().filter_map(|it| Some((it, *it.marks.last().filter(|m| m.root == it.path)?)));
+            // (One nobody sees, or scrolled out of sight, is no place to come from or go to.)
+            let seen = roots.filter(|(it, _)| it.opacity > 0.0).filter_map(|(it, mark)| {
+                let (off, clip) = match it.under.and_then(|p| before.get(&p)) {
+                    Some(&(o, c)) => (o, Some(c)),
+                    None => ([0.0; 2], None),
+                };
+                let centre = [it.centre[0] + off[0], it.centre[1] + off[1]];
+                let size = [it.size[0] * it.scale, it.size[1] * it.scale];
+                let r = Rect::new(centre[0] - size[0] * 0.5, centre[1] - size[1] * 0.5, size[0], size[1]);
+                let letters = it.label.as_ref().filter(|_| it.fill.is_none()).map(|(l, _)| l.size * it.scale);
+                let m = Marked { mark, key: it.key, centre, size, letters };
+                clip.is_none_or(|c| !mark.unfold || c.intersects(&r)).then_some(m)
+            });
+            seen.collect()
         };
         let (was, is) = (marked(&self.items), marked(&items));
-        let old_morph: HashMap<u64, (u64, u64)> =
-            self.items.iter().filter_map(|it| Some((it.path, it.morph?))).collect();
-        // From a view's own frame to the frame of the other view of its id: p -> to + (p - from) * k.
-        let carry = |(id, root): (u64, u64),
-                     own: &[(u64, u64, [f32; 2], [f32; 2])],
-                     other: &[(u64, u64, [f32; 2], [f32; 2])]| {
-            let (_, _, from, size) = own.iter().find(|m| m.1 == root)?;
-            let (_, _, to, small) = other.iter().find(|m| m.0 == id && m.1 != root)?;
-            let k = if size[0] > 0.0 { small[0] / size[0] } else { return None };
-            // Only the larger of the two moves: the small one (the icon) stays what it is.
-            (k.is_finite() && k > 0.0 && k < 1.0).then_some((*from, *to, k))
-        };
+        let old_marks: HashMap<u64, Rc<[Mark]>> =
+            self.items.iter().filter(|it| !it.marks.is_empty()).map(|it| (it.path, it.marks.clone())).collect();
+        let comes = |root: u64| !old_lines.contains_key(&root);
         // A thing that holds glass is carried as one picture (its group): glass that moved by itself would be made
-        // anew in every frame, its backdrop blurred again.
+        // anew in every frame, its backdrop blurred again. One that opens like a box always is.
         let glassy = |list: &[Item<A::Msg>]| -> FastSet<u64> {
             let glass = list.iter().filter(|it| it.fill.is_some_and(|f| f.glass.is_some()));
-            glass.filter_map(|it| Some(it.morph?.1)).collect()
+            glass.flat_map(|it| it.marks.iter().map(|m| m.root)).collect()
         };
         let (glass_was, glass_is) = (glassy(&self.items), glassy(&items));
+        // A box opens or closes from this build on, or waits for its picture since one before: fades wait with it.
+        let stays: FastSet<u64> = items.iter().map(|it| it.path).collect();
+        let turns = |m: &Mark, moves: &dyn Fn(u64) -> bool, own: &[Marked], other: &[Marked]| {
+            m.unfold && Way::of(&[*m], moves, own, other).is_some()
+        };
+        let goes = |root: u64| !stays.contains(&root);
+        let hold = mode == Mode::Beautiful
+            && (self.box_waits()
+                || is.iter().any(|m| turns(&m.mark, &comes, &is, &was))
+                || was.iter().any(|m| turns(&m.mark, &goes, &was, &is)));
+        // Views in a group that was on its way before go with that.
+        let under_way: FastSet<u64> = arriving.keys().copied().collect();
         // A scrolling view new with the thing it is in: its frame (the clip of its rows) grows with it.
         for it in items.iter().filter(|it| it.scroll.is_some() && !old.contains(&it.path)) {
-            let alone = |m: &(u64, u64)| fades(it) && !old_lines.contains_key(&m.1) && !glass_is.contains(&m.1);
-            let grows = it.morph.filter(alone).and_then(|m| carry(m, &is, &was));
-            let (Some((from, to, k)), Some(s)) = (grows, self.scrolls.get_mut(&it.path)) else { continue };
+            let way = Way::of(&it.marks, &comes, &is, &was)
+                .filter(|w| fades(it) && w.boxes.is_none() && !glass_is.contains(&w.mark.root));
+            let (Some(Way { from, to, k, .. }), Some(s)) = (way, self.scrolls.get_mut(&it.path)) else { continue };
             let start = [to[0] + (it.centre[0] - from[0]) * k, to[1] + (it.centre[1] - from[1]) * k, it.scale * k];
             for (i, x) in [(0, start[0]), (1, start[1]), (5, start[2])] {
                 if let Some(v) = s.frame.get_mut(i) {
@@ -1185,8 +1328,10 @@ impl<A: App> Ui<A> {
                         if l.v[5].target() != target[5] {
                             l.grow = None;
                         }
-                        for (v, &x) in l.v.iter_mut().zip(&target) {
-                            if v.target() != x {
+                        l.held = (hold && l.v[4].target() != target[4]).then_some((target[4], it.spring));
+                        let held = l.held.is_some();
+                        for (i, (v, &x)) in l.v.iter_mut().zip(&target).enumerate() {
+                            if v.target() != x && !(i == 4 && held) {
                                 v.retarget(x, it.spring, t);
                             }
                         }
@@ -1247,15 +1392,16 @@ impl<A: App> Ui<A> {
                         let new = !old_lines.contains_key(&it.path);
                         // The thing it opens from is there: it grows out of it (each layer from its place in
                         // the small frame), no group, since its layers move.
-                        let grows = it
-                            .morph
-                            .filter(|m| new && fades(it) && !old_lines.contains_key(&m.1))
-                            .and_then(|m| carry(m, &is, &was));
+                        let grows = if new && fades(it) { Way::of(&it.marks, &comes, &is, &was) } else { None };
+                        // (Not one that opens like a box inside a group on its way since before.)
+                        let grows =
+                            grows.filter(|w| w.boxes.is_none() || !it.line.iter().any(|p| under_way.contains(p)));
                         // With glass in it: as one picture, its group carried.
                         let carried =
-                            grows.filter(|_| it.morph.is_some_and(|m| glass_is.contains(&m.1))).map(Carried::new);
+                            grows.filter(|w| w.boxes.is_some() || glass_is.contains(&w.mark.root)).map(Carried::new);
+                        let opens = carried.filter(|c| c.way.boxes.is_some()).map(|c| c.way.mark.root);
                         let grows = grows.filter(|_| carried.is_none());
-                        if let Some((from, to, k)) = grows {
+                        if let Some(Way { from, to, k, .. }) = grows {
                             let start =
                                 [to[0] + (target[0] - from[0]) * k, to[1] + (target[1] - from[1]) * k, target[5] * k];
                             for (i, x) in [(0, start[0]), (1, start[1]), (5, start[2])] {
@@ -1265,10 +1411,16 @@ impl<A: App> Ui<A> {
                                 }
                             }
                         }
-                        let grow = grows.map(|(_, _, k)| (k, target[5]));
-                        let root = top_new(it)
-                            .filter(|r| new && fades(it) && grows.is_none() && sizes.get(r).is_some_and(|&n| n > 1));
-                        let joins = it.line.iter().find_map(|p| arriving.get(p)).copied().filter(|_| grows.is_none());
+                        let grow = grows.map(|w| (w.k, target[5]));
+                        // A box that opens has a group of its own, however little it holds.
+                        let root = opens.or_else(|| {
+                            top_new(it)
+                                .filter(|r| new && fades(it) && grows.is_none() && sizes.get(r).is_some_and(|&n| n > 1))
+                        });
+                        let joins = match opens {
+                            Some(root) => arriving.get(&root).copied(),
+                            None => it.line.iter().find_map(|p| arriving.get(p)).copied().filter(|_| grows.is_none()),
+                        };
                         let group = joins.or_else(|| {
                             let root = root?;
                             let g = self.scene.add([0.0; 2], [1.0; 2], Paint::Group);
@@ -1291,6 +1443,10 @@ impl<A: App> Ui<A> {
                             arriving.insert(root, g);
                             Some(g)
                         });
+                        // The card of a box that opens is the box itself, not in the picture of what it holds.
+                        let card = opens == Some(it.path) && matches!(role, Role::Shadow | Role::Fill);
+                        let boxed = group.filter(|_| card);
+                        let group = group.filter(|_| !card);
                         if let Some(g) = group {
                             // Shown through its group only, at its own opacity.
                             if let Some(layer) = self.scene.place(id) {
@@ -1299,7 +1455,7 @@ impl<A: App> Ui<A> {
                             if grouped.insert(g) {
                                 order.push(g);
                             }
-                        } else if fades(it) && new && grows.is_none() {
+                        } else if fades(it) && new && grows.is_none() && !card {
                             // New views fade in (not on the first frame: the first screen is just there).
                             v[4] = Value::new(0.0);
                             v[4].retarget(target[4], it.spring, t);
@@ -1316,6 +1472,8 @@ impl<A: App> Ui<A> {
                                 shrink: None,
                                 shrink_from: 1.0,
                                 grow,
+                                boxed,
+                                held: None,
                             },
                         );
                         order.push(id);
@@ -1353,11 +1511,12 @@ impl<A: App> Ui<A> {
                 continue;
             }
             // The thing it came from is still there: it shrinks back into it, from where it is now.
-            let shrinks = old_morph.get(&k.0).filter(|m| !now.contains(&m.1)).and_then(|m| carry(*m, &was, &is));
-            let carried =
-                shrinks.filter(|_| old_morph.get(&k.0).is_some_and(|m| glass_was.contains(&m.1))).map(Carried::new);
+            let goes = |root: u64| !now.contains(&root);
+            let shrinks = old_marks.get(&k.0).and_then(|m| Way::of(m, &goes, &was, &is));
+            let carried = shrinks.filter(|w| w.boxes.is_some() || glass_was.contains(&w.mark.root)).map(Carried::new);
+            let closes = carried.filter(|c| c.way.boxes.is_some()).map(|c| c.way.mark.root);
             let shrinks = shrinks.filter(|_| carried.is_none());
-            if let Some((from, to, s)) = shrinks {
+            if let Some(Way { from, to, k: s, .. }) = shrinks {
                 l.group = None;
                 if let Some(layer) = self.scene.place(l.id) {
                     layer.group = None;
@@ -1373,8 +1532,8 @@ impl<A: App> Ui<A> {
                 self.dying.push((k.1, l));
                 continue;
             }
-            let root = top_gone(k.0).unwrap_or(k.0);
-            if sizes.get(&root).is_none_or(|&n| n < 2) {
+            let root = closes.or_else(|| top_gone(k.0)).unwrap_or(k.0);
+            if closes.is_none() && sizes.get(&root).is_none_or(|&n| n < 2) {
                 // Alone: fades on its own (out of any group it was arriving with).
                 l.group = None;
                 if let Some(layer) = self.scene.place(l.id) {
@@ -1388,6 +1547,10 @@ impl<A: App> Ui<A> {
                 // Still arriving as a group from the same view: that group turns round.
                 if let Some(g) = self.groups.iter_mut().find(|g| !g.leaving && g.root == root) {
                     // (It is live already: it fades out from where it is, at once.)
+                    // Whole at its place: it goes to where the other one is now, not where it came from.
+                    if let Some(c) = carried.filter(|_| g.faded(t)) {
+                        g.morph = Some(Carried { rest: g.morph.and_then(|m| m.rest), ..c });
+                    }
                     (g.leaving, g.to, g.stage) = (true, 0.0, 2);
                     g.morph = g.morph.or(carried);
                     g.fade.retarget(0.0, default, t);
@@ -1417,9 +1580,10 @@ impl<A: App> Ui<A> {
             for v in &mut l.v {
                 v.set(v.at(t).0);
             }
-            l.group = Some(g);
+            let card = closes == Some(k.0) && matches!(k.1, Role::Shadow | Role::Fill);
+            (l.group, l.boxed) = if card { (None, Some(g)) } else { (Some(g), None) };
             if let Some(layer) = self.scene.place(l.id) {
-                layer.group = Some(g);
+                layer.group = l.group;
             }
             self.dying.push((k.1, l));
         }
@@ -1444,7 +1608,7 @@ struct Xform {
     t: [f32; 2],
 }
 
-/// What a view inherits from its ancestors.
+/// What a view inherits from its ancestors (the things it is part of go beside it: [`flatten`]'s `marks`).
 #[derive(Clone, Copy)]
 struct Ctx {
     parent: u64,
@@ -1454,7 +1618,6 @@ struct Ctx {
     under: Option<u64>,
     list: Option<u64>,
     inert: bool,
-    morph: Option<(u64, u64)>,
     /// Where the foot is that scrolling views show past, and how far (layout pixels).
     spill: Option<(f32, f32)>,
 }
@@ -1570,7 +1733,7 @@ fn weigh<M>(v: &mut View<M>, sibling: usize, parent: u64, held: bool, w: &mut We
     }
 }
 
-fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mut Flat<M>) {
+fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], marks: &Rc<[Mark]>, fl: &mut Flat<M>) {
     // `layout` made one frame per view, in this same order.
     let (unit, f) = (fl.unit, fl.frames.get(fl.i).copied().unwrap_or_default());
     fl.i += 1;
@@ -1598,7 +1761,10 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         let ch = (f.h - t - b).max(0.0);
         (lb, Rect::new(l - f.w * 0.5, t - f.h * 0.5, cw, ch))
     });
-    let morph = v.morph.map(|m| (m, path)).or(cx.morph);
+    let marks = match v.morph {
+        Some(id) => marks.iter().copied().chain([Mark { id, root: path, unfold: v.unfold }]).collect(),
+        None => marks.clone(),
+    };
     let me = fl.out.len();
     fl.out.push(Item {
         path,
@@ -1618,7 +1784,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         inert: cx.inert || v.disabled,
         solid: v.solid,
         spill: 0.0,
-        morph,
+        marks: marks.clone(),
         line: line.clone(),
         under: cx.under,
         list: cx.list,
@@ -1635,7 +1801,6 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         under: if scrolls { Some(path) } else { cx.under },
         list: if v.lazy.is_some() { Some(path) } else { cx.list },
         inert: cx.inert || v.disabled,
-        morph,
         spill: if v.spill > 0.0 { Some((f.y + f.h, v.spill * unit)) } else { cx.spill },
     };
     // A scrolling view's content ends after its last child and its own padding.
@@ -1646,7 +1811,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
     for (n, ch) in v.children.iter().enumerate() {
         let r = fl.frames.get(fl.i).copied().unwrap_or_default();
         end = end.max(if a == 1 { r.y + r.h } else { r.x + r.w });
-        flatten(ch, n, child, &line, fl);
+        flatten(ch, n, child, &line, &marks, fl);
     }
     if scrolls {
         let content = end + trail * unit - start;
@@ -2139,6 +2304,125 @@ mod tests {
         plain.frame(16 * MS);
         let w = plain.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Card { color, .. } if color[0] < 0.15));
         assert!(w.is_some_and(|(_, l)| l.scale == 1.0 && l.opacity == 1.0));
+    }
+
+    /// Three rows as wide as the page one of them opens (the list stays under it, unseen); pages have glass on them.
+    struct Rows(Option<u64>, FontRef, Vec<u64>);
+    impl App for Rows {
+        type Msg = u64;
+        fn update(&mut self, m: u64) {
+            self.2.push(m);
+            self.0 = (m > 0).then_some(m);
+        }
+        fn view(&self) -> View<u64> {
+            let words = |s: &str, k: u64| text(s, &self.1, 16.0).key(k);
+            let row = |i: u64| {
+                let v = column(vec![words("Row", 1)]).height(Size::Fixed(60.0)).fill([0.2, 0.4, 0.9, 1.0], 12.0, 0.0);
+                v.unfold(i).key(i).on_tap(i)
+            };
+            let list = column((1..4).map(row).collect()).spacing(10.0).padding(20.0).cross(Cross::Stretch).key(1);
+            let list = list.opacity(if self.0.is_some() { 0.0 } else { 1.0 });
+            let page = self.0.map(|i| {
+                let bar = column(vec![words("Bar", 2)]).glass([1.0, 1.0, 1.0, 0.2], 10.0, 12.0, 8.0).key(3);
+                let page = column(vec![words("Page", 1), bar]).grow(1.0).glass([0.1, 0.1, 0.1, 0.5], 24.0, 12.0, 8.0);
+                column(vec![page.unfold(i).key(4)]).padding(20.0).cross(Cross::Stretch).key(2)
+            });
+            stack([Some(list), page].into_iter().flatten().collect()).key(9)
+        }
+    }
+
+    #[test]
+    fn a_page_as_wide_as_its_row_opens_out_of_it_like_a_box_and_closes_into_it() {
+        let mut u = Ui::new(Rows(None, inter(), vec![]), [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        // The page's card (24 round), and the picture of what is on it.
+        let card = |u: &Ui<Rows>| {
+            let big = |l: &render::Layer| matches!(l.paint(), Paint::Glass { radius, .. } if *radius == 24.0);
+            u.scene.layers().find(|(_, l)| big(l)).map(|(_, l)| l.clone())
+        };
+        let picture = |u: &Ui<Rows>| {
+            u.scene
+                .layers()
+                .find(|(_, l)| matches!(l.paint(), Paint::Group) && l.clip.is_some())
+                .map(|(_, l)| l.clone())
+        };
+        let boxed = |l: &render::Layer| Rect::new(l.at[0], l.at[1], l.size[0], l.size[1]);
+        // Row 2: 20, 90, 320 x 60. The page: 20, 20, 320 x 600.
+        u.send(2);
+        for t in [16, 32, 48] {
+            u.frame(t * MS);
+        }
+        let first = card(&u).unwrap();
+        let b = boxed(&first);
+        // The list goes only once the page is on its way.
+        let mut late = Ui::new(Rows(None, inter(), vec![]), [360.0, 640.0], 1.0, Mode::Beautiful);
+        late.frame(0);
+        let row = |u: &Ui<Rows>| u.scene.layers().next().unwrap().1.opacity;
+        late.send(2);
+        late.frame(16 * MS);
+        let group = late.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Group)).unwrap().0;
+        for t in 2..30 {
+            late.waiting(&[group]);
+            late.frame(t * 16 * MS);
+            assert_eq!(row(&late), 1.0, "frame {t}");
+        }
+        for t in 30..60 {
+            late.waiting(&[]);
+            late.frame(t * 16 * MS);
+        }
+        assert!(row(&late) < 0.05);
+        assert!(first.group.is_none() && b.x == 20.0 && b.w == 320.0, "{b:?}");
+        assert!(b.y > 80.0 && b.h > 59.0 && b.h < 110.0 && first.opacity < 0.4, "{b:?} {}", first.opacity);
+        u.frame(140 * MS);
+        let (mid, held) = (card(&u).unwrap(), picture(&u).unwrap());
+        let b = boxed(&mid);
+        assert!(b.h > 150.0 && b.h < 590.0 && b.y > 20.0 && b.y < 90.0, "on its way: {b:?}");
+        // What it holds hangs from the box's top at its own size, cut off where the box ends.
+        let c = held.clip.unwrap();
+        // (Half a pixel of slack beside its words counts as hanging out.)
+        let off = [c.x - b.x, c.y - b.y, c.w - b.w, c.h - b.h];
+        assert!(off.iter().all(|d| d.abs() < 0.6) && (held.scale, held.opacity) == (1.0, 1.0), "{c:?} {b:?}");
+        let words = |u: &Ui<Rows>| {
+            let of = |l: &render::Layer| matches!(l.paint(), Paint::Text { text, .. } if text == "Page");
+            u.scene.layers().find(|(_, l)| of(l)).unwrap().1.at[1]
+        };
+        assert!((words(&u) - b.y).abs() < 0.6, "{} {b:?}", words(&u));
+        // Turned round half way, it goes back from where it is, no jump.
+        u.send(0);
+        u.frame(141 * MS);
+        let back = boxed(&card(&u).unwrap());
+        assert!((back.h - b.h).abs() < 25.0, "{b:?} {back:?}");
+        u.frame(3000 * MS);
+        u.frame(3016 * MS);
+        assert!(card(&u).is_none() && !u.scene.layers().any(|(_, l)| matches!(l.paint(), Paint::Group)));
+        // Open and at rest: glass at its place, nothing in a picture.
+        u.send(3);
+        for t in [4000, 4016, 4032, 7000, 7016, 7032] {
+            u.frame(t * MS);
+        }
+        let open = card(&u).unwrap();
+        assert_eq!((boxed(&open), open.opacity), (Rect::new(20.0, 20.0, 320.0, 600.0), 1.0));
+        assert!(u.scene.layers().all(|(_, l)| l.group.is_none()));
+        // The unseen list under it takes no finger.
+        u.touch(7100 * MS, &[input::Point { id: 1, x: 100.0, y: 200.0, pressure: 1.0 }]);
+        u.touch(7150 * MS, &[]);
+        assert_eq!(u.app.2, [2, 0, 3]);
+        // Closed: into row 3 (20, 160), and gone.
+        u.send(0);
+        for t in [8000, 8016, 8032, 8200] {
+            u.frame(t * MS);
+        }
+        let b = boxed(&card(&u).unwrap());
+        assert!(b.h < 500.0 && b.y > 30.0 && b.y < 160.5, "{b:?}");
+        u.frame(11_000 * MS);
+        u.frame(11_016 * MS);
+        assert!(card(&u).is_none() && u.scene.layers().all(|(_, l)| l.group.is_none() && l.opacity == 1.0));
+        // In the plain look it is there at once.
+        let mut plain = Ui::new(Rows(None, inter(), vec![]), [360.0, 640.0], 1.0, Mode::Minimal);
+        plain.frame(0);
+        plain.send(1);
+        plain.frame(16 * MS);
+        assert_eq!(boxed(&card(&plain).unwrap()), Rect::new(20.0, 20.0, 320.0, 600.0));
     }
 
     /// An icon and the page of glass panes it opens: one thing.

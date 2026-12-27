@@ -7,6 +7,8 @@ use lumenapp::{Align, Radius, Role};
 
 const PAD: [[&str; 3]; 4] = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["+", "0", "#"]];
 const MAX: usize = 24;
+/// The new message as a thing: its button and its page.
+const NEW: u64 = 1;
 
 /// A new message being written.
 #[derive(Default)]
@@ -46,7 +48,7 @@ fn list() -> Vec<View<Msg>> {
         line("Texts you send and get show up here once the mobile network service runs.", 15.0, Role::OnSurfaceDim),
     ]);
     let empty = empty.main(Main::Center).spacing(10.0).padding_each(30.0, 0.0, 30.0, 0.0).grow(1.0);
-    vec![empty, main_button("New message", Msg::New)]
+    vec![empty, main_button("New message", Msg::New).morph(NEW)]
 }
 
 /// A new message: who to (the number pad), the text (not yet: no keyboard for apps), send.
@@ -86,12 +88,13 @@ impl App for Messages {
     type Msg = Msg;
 
     fn view(&self, _room: (f32, f32)) -> View<Msg> {
-        // Two screens: each its own key, so the one goes as a whole and the other comes.
-        let (key, parts) = match &self.new {
-            None => (1, list()),
-            Some(new) => (2, compose(new)),
-        };
-        stack(vec![column(parts).spacing(12.0).padding_each(0.0, 6.0, 0.0, 10.0).grow(1.0).key(key)]).grow(1.0)
+        // The new message opens out of its button, over the conversations, and closes into it.
+        let page = |parts| column(parts).spacing(12.0).grow(1.0);
+        let mut open = vec![page(list()).padding_each(0.0, 6.0, 0.0, 10.0)];
+        if let Some(new) = &self.new {
+            open.push(page(compose(new)).padding(12.0).fill(Role::Surface, Radius::Xl).morph(NEW));
+        }
+        pages(open)
     }
 
     fn update(&mut self, m: Msg, _: &mut Sys) -> std::io::Result<()> {

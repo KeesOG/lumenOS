@@ -157,6 +157,10 @@ impl App {
         ok(lumenc::lumen_move(self.0, n.0, index))
     }
 
+    /// The node is the app's thing `thing` (0: none): see `lumen_set_morph`.
+    pub fn morph(&mut self, n: Node, thing: u64) -> io::Result<()> {
+        ok(lumenc::lumen_set_morph(self.0, n.0, thing))
+    }
     pub fn remove(&mut self, n: Node) -> io::Result<()> {
         ok(lumenc::lumen_remove(self.0, n.0))
     }

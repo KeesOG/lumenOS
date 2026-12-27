@@ -20,8 +20,15 @@ pub fn key(tile: usize, id: u32) -> u64 {
     KEY_BASE | (tile as u64) << 41 | u64::from(id)
 }
 
+/// The toolkit's name for an app's thing: apart from other apps' and from the home's own (those are small numbers).
+fn thing(tile: usize, id: u64) -> u64 {
+    (id ^ (tile as u64).wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1 << 63
+}
+
 #[derive(Clone, Debug, Default)]
 struct Node {
+    /// The thing it stands for ([`thing`] names it).
+    thing: Option<u64>,
     parent: u32,
     depth: usize,
     children: Vec<u32>,
@@ -306,6 +313,7 @@ impl Tree {
                 n.look = Some((units(l.opacity, 1.0), units(l.scale, 4.0)));
                 n.spring = token(l.spring, style::Motion::from_u8);
             }
+            Msg::Morph(m) => self.node(m.id)?.thing = (m.thing != 0).then_some(m.thing),
             Msg::State(st) => {
                 let n = self.node(st.id)?;
                 (n.disabled, n.selected) = (st.disabled, st.selected);
@@ -406,6 +414,9 @@ impl Shown {
             bar: bar || from.bar && !ground,
         };
         // Depth is bounded by MAX_DEPTH, so this recursion is too.
+        // What is not to be seen (a list under the page it opened) takes no glass from what is.
+        let mut unseen = (0, 0);
+        let panes = if n.look.is_some_and(|l| l.0 <= 0.0) { &mut unseen } else { panes };
         let kids = n.children.iter().map(|&c| self.build(c, here, lk, panes, tap)).collect();
         let mut v = match n.axis {
             1 => row(kids),
@@ -481,6 +492,9 @@ impl Shown {
                 // A finger on a bar is not on what passes under it.
                 v = v.solid();
             }
+        }
+        if let Some(t) = n.thing {
+            v = v.unfold(thing(self.tile, t));
         }
         if let Some(m) = n.spring {
             v = v.spring(st.spring(m).into());
@@ -674,6 +688,22 @@ mod tests {
             let f = still.children.last().unwrap().fill.unwrap();
             assert!(f.glass.is_none() && f.color[3] > 0.9);
         }
+    }
+
+    #[test]
+    fn an_apps_things_are_its_own() {
+        let mut t = Tree { tile: 3, ..Tree::default() };
+        t.apply(node(1, 0)).unwrap();
+        for (sent, is) in [(5000, true), (0, false)] {
+            t.apply(Msg::Morph(appproto::Morph { id: 1, thing: sent })).unwrap();
+            t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
+            let st = style::Theme::default().resolve(&style::Choices::default(), None);
+            let v = t.shown().view(&look(&st, &st), &|t| t);
+            assert_eq!((v.children[0].morph.is_some(), v.children[0].unfold), (is, is));
+            // Never the home's own (its tiles are 5000 and on), nor another app's.
+            assert!(v.children[0].morph.is_none_or(|m| m > 1 << 62 && m != thing(4, 5000)));
+        }
+        assert!(t.apply(Msg::Morph(appproto::Morph { id: 9, thing: 1 })).is_err(), "no node 9");
     }
 
     /// Cards that scroll under a bar are plain see-through ones, all alike; without a bar they are glass, and so is

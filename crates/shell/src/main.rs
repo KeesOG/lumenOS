@@ -1513,6 +1513,10 @@ fn run(a: Args) -> Result<(), String> {
                 let fbo = screen.target(&ctx);
                 let t0 = lsys::monotonic_ns();
                 r.used(t0.saturating_sub(now) as f32 / 1e6);
+                r.hurry(ui.box_waits());
+                if let Some(ms) = ui.box_waited() {
+                    println!("page     on its way {ms:.0} ms after the app said so");
+                }
                 let st = r.frame(&ui.scene, fbo, [mode.width, mode.height], screen.bgr(), clip.as_deref())?;
                 ui.waiting(r.waiting());
                 if a.finish {

@@ -55,6 +55,10 @@ uint32_t lumen_node_at(lumen_app *a, uint32_t parent, uint32_t index); /* at tha
 /* To another place among its siblings, counted without it: the system moves it there. */
 int lumen_move(lumen_app *a, uint32_t id, uint32_t index);
 int lumen_remove(lumen_app *a, uint32_t id);
+/* The node is the app's thing `thing` (a number of its own; 0: none). Of two nodes with the same one, the bigger opens
+ * out of the smaller when it comes and closes into it when it goes: a row and the page it opens. Keep the row's list
+ * under the page at opacity 0 (lumen_set_look): it takes no touch there, and is where it was when the page closes. */
+int lumen_set_morph(lumen_app *a, uint32_t id, uint64_t thing);
 int lumen_set_layout(lumen_app *a, uint32_t id, const lumen_layout *l);
 int lumen_set_fill(lumen_app *a, uint32_t id, uint32_t color, float radius, float elevation);
 int lumen_set_label(lumen_app *a, uint32_t id, const char *text, size_t len, float size, uint32_t color,

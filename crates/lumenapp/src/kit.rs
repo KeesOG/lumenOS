@@ -162,6 +162,7 @@ struct Props {
     look: (f32, f32, Option<Motion>),
     state: (bool, bool),
     surface: Option<(u32, u32)>,
+    morph: u64,
 }
 
 /// A piece of the screen.
@@ -181,6 +182,7 @@ fn stacked<M>(axis: u8, children: Vec<View<M>>) -> View<M> {
         look: (1.0, 1.0, None),
         state: (false, false),
         surface: None,
+        morph: 0,
     };
     View { key: None, props, tap: None, children }
 }
@@ -255,7 +257,23 @@ pub fn under_bars<M>(top: Option<View<M>>, content: Vec<View<M>>, bottom: Option
     stack(vec![page, column(bars).grow(1.0)]).cross(Cross::Stretch).grow(1.0)
 }
 
+/// Pages opened one out of the other, the last in sight: `pages(vec![list])`, then `pages(vec![list, page])`. Those
+/// under it stay as they are (a list where it was scrolled to), unseen and out of a finger's reach. Give the row and
+/// the page it opens the same [`View::morph`]: the page opens out of the row and closes into it.
+pub fn pages<M>(open: Vec<View<M>>) -> View<M> {
+    let last = open.len().saturating_sub(1);
+    let seen = |(i, p): (usize, View<M>)| if i < last { p.opacity(0.0) } else { p };
+    stack(open.into_iter().enumerate().map(seen).collect()).cross(Cross::Stretch).grow(1.0)
+}
+
 impl<M> View<M> {
+    /// The thing it stands for (D122), any number of the app's but 0. Of two views with the same one, the bigger opens
+    /// out of the smaller when it comes, and closes into it when it goes. The page needs a card ([`View::fill`]) to
+    /// be a box that opens; without one, what it holds just moves and is cut off. See [`pages`].
+    pub fn morph(mut self, thing: u64) -> Self {
+        self.props.morph = thing;
+        self
+    }
     /// Who this is among its siblings, so that it is moved and changed instead of made anew. Unique in the app for
     /// what [`Sys::node`] looks up.
     pub fn key(mut self, k: u64) -> Self {
@@ -392,6 +410,7 @@ trait Wire {
     fn state(&mut self, n: Node, disabled: bool, selected: bool) -> io::Result<()>;
     fn tap(&mut self, n: Node, tag: u32) -> io::Result<()>;
     fn surface(&mut self, n: Node, width: u32, height: u32) -> io::Result<()>;
+    fn morph(&mut self, n: Node, thing: u64) -> io::Result<()>;
 }
 
 impl Wire for crate::App {
@@ -447,6 +466,9 @@ impl Wire for crate::App {
     }
     fn surface(&mut self, n: Node, width: u32, height: u32) -> io::Result<()> {
         crate::App::surface(self, n, width, height)
+    }
+    fn morph(&mut self, n: Node, thing: u64) -> io::Result<()> {
+        crate::App::morph(self, n, thing)
     }
 }
 
@@ -571,6 +593,10 @@ impl<M: Clone> Screen<M> {
         }
         if props.look != was.look {
             w.look(node, props.look)?;
+            self.sent += 1;
+        }
+        if props.morph != was.morph {
+            w.morph(node, props.morph)?;
             self.sent += 1;
         }
         if props.state != was.state {
@@ -716,6 +742,10 @@ mod tests {
             self.at(n, "surface").0.surface = Some((width, height));
             Ok(())
         }
+        fn morph(&mut self, n: Node, thing: u64) -> io::Result<()> {
+            self.at(n, "morph").0.morph = thing;
+            Ok(())
+        }
     }
 
     /// Shows `v` and returns the edits it took.
@@ -736,6 +766,19 @@ mod tests {
         // Another meaning of the same button: no edit, the new message.
         assert!(edits(&mut s, &mut t, v(1, 7)).is_empty());
         assert_eq!(s.taps.values().copied().collect::<Vec<_>>(), [7]);
+    }
+
+    #[test]
+    fn a_page_opens_over_a_list_that_stays() {
+        let (mut s, mut t) = (Screen::default(), Tree::new());
+        let list = || column(vec![text("row").morph(7)]);
+        edits(&mut s, &mut t, pages(vec![list()]));
+        let page = || column(vec![text("page")]).fill(Role::Surface, Radius::Xl).morph(7);
+        // The list (node 2) is only hidden; the page is new, the same thing as the row.
+        let open = edits(&mut s, &mut t, pages(vec![list(), page()]));
+        assert_eq!(open[0], "look 2");
+        assert!(open.contains(&"morph 4".to_string()) && !open.iter().any(|e| e.starts_with("remove")), "{open:?}");
+        assert_eq!(edits(&mut s, &mut t, pages(vec![list()])), ["remove 4", "look 2"]);
     }
 
     #[test]

@@ -1176,3 +1176,25 @@ fn a_text_too_big_for_the_atlas_is_drawn_in_rounds() {
         assert!(shot == again, "line {line}");
     }
 }
+
+/// A pane that opens like a box is drawn as glass at every size and its stand-in is not painted on the way; at rest it
+/// is, so it is ready for a group's picture.
+#[test]
+fn a_growing_pane_paints_nothing_until_it_rests() {
+    let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (mut s, _, _) = home(Mode::Beautiful);
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    let glass = Paint::Glass { radius: 20.0, tint: [1.0, 1.0, 1.0, 0.4], blur: 12.0, bend: 8.0 };
+    let pane = s.add([30.0, 80.0], [300.0, 60.0], glass);
+    for h in [60.0, 120.0, 200.0, 300.0] {
+        s.resize(pane, [300.0, h]);
+        let (st, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+        assert_eq!((st.painted, st.glass), (0, 1), "at {h}");
+        let (_, whole) = draw(&ctx, &mut screen, &mut Gles::new(&ctx).unwrap(), &s, None);
+        assert!(shot == whole, "at {h}: the same as drawn anew");
+    }
+    let (st, _) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!(st.painted, 1);
+}

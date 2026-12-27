@@ -232,6 +232,13 @@ pub extern "C" fn lumen_move(a: *mut LumenApp, id: u32, index: u32) -> i32 {
     app(a).map_or(-1, |a| status(a.conn.send(&Msg::Move(appproto::Move { id, index }))))
 }
 
+/// The node is the app's thing `thing` (any number of its own; 0: none): of two nodes with the same one, the bigger
+/// opens out of the smaller when it comes and closes into it when it goes.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_morph(a: *mut LumenApp, id: u32, thing: u64) -> i32 {
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Morph(appproto::Morph { id, thing }))))
+}
+
 /// The node and everything under it go.
 #[unsafe(no_mangle)]
 pub extern "C" fn lumen_remove(a: *mut LumenApp, id: u32) -> i32 {

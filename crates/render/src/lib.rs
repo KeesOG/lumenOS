@@ -842,6 +842,10 @@ pub trait Renderer {
     /// [`Renderer::frame`] only.
     fn used(&mut self, _ms: f32) {}
 
+    /// The screen stands still until what is painted ahead is ready (a page about to open): every frame paints some
+    /// of it, room or not. Holds until told otherwise.
+    fn hurry(&mut self, _yes: bool) {}
+
     /// Bytes of GPU memory in the layers' caches (their own textures and the shared pages), where the renderer
     /// can tell: what keeping layers ready costs.
     fn cache_bytes(&self) -> usize {

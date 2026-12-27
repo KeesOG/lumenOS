@@ -138,6 +138,13 @@ pub struct Move {
     pub index: u32,
 }
 
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Morph {
+    pub id: u32,
+    pub thing: u64,
+}
+
 /// From the system.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Welcome {
@@ -218,6 +225,7 @@ pub enum Msg {
     State(State),
     Card(Card),
     Move(Move),
+    Morph(Morph),
     Welcome(Welcome),
     Tapped(Tapped),
     Close(Close),
@@ -247,6 +255,7 @@ impl Msg {
             Msg::State(_) => 13,
             Msg::Card(_) => 14,
             Msg::Move(_) => 15,
+            Msg::Morph(_) => 16,
             Msg::Welcome(_) => 64,
             Msg::Tapped(_) => 65,
             Msg::Close(_) => 66,
@@ -277,6 +286,7 @@ impl Msg {
             Msg::State(_) => true,
             Msg::Card(_) => true,
             Msg::Move(_) => true,
+            Msg::Morph(_) => true,
             Msg::Welcome(_) => false,
             Msg::Tapped(_) => false,
             Msg::Close(_) => false,
@@ -393,6 +403,11 @@ impl Msg {
             Msg::Move(m) => {
                 w.u32(1, m.id);
                 w.u32(2, m.index);
+                let _ = m;
+            }
+            Msg::Morph(m) => {
+                w.u32(1, m.id);
+                w.u64(2, m.thing);
                 let _ = m;
             }
             Msg::Welcome(m) => {
@@ -686,6 +701,20 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Move(m))
+            }
+            16 => {
+                let mut m = Morph::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.id = r.u32()?,
+                        (2, ty::U64) => m.thing = r.u64()?,
+                        (1 | 2, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Morph(m))
             }
             64 => {
                 let mut m = Welcome::default();

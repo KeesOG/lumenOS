@@ -468,6 +468,27 @@ struct Cached {
     lit: [f32; 2],
 }
 
+impl Cached {
+    /// No texture: for glass that shows its backdrop alone.
+    const NONE: Cached = Cached {
+        tex: 0,
+        fbo: 0,
+        x: 0,
+        y: 0,
+        w: 1,
+        h: 1,
+        tw: 1,
+        th: 1,
+        page: None,
+        borrowed: true,
+        version: UNPAINTED,
+        mode: Mode::Beautiful,
+        used: [1.0; 2],
+        off: [0.0; 2],
+        lit: [0.0; 2],
+    };
+}
+
 /// Small layers share page textures: on a tile-based GPU every framebuffer drawn into is a render pass with a
 /// fixed cost (~1.4 ms each on the GE8320, docs/tasks/G2.md G2.6), so repainting many small layers in one page is one
 /// pass instead of many. Slots sit 2 px apart, so filtering never reads a neighbour.
@@ -752,6 +773,10 @@ pub struct Gles {
     used: f32,
     /// The scene's light in the frame being drawn (D121): glass stand-ins are painted with their rim lit by it.
     light: [f32; 2],
+    /// Frames without room before one is painted all the same: [`PATIENCE`], or none ([`Renderer::hurry`]).
+    patience: u32,
+    /// The glass panes of the last frame and their sizes: one that changes size is not painted.
+    glass_sizes: HashMap<LayerId, [f32; 2]>,
     /// The longest side of a slot, in texels ([`LONGEST`]), and the screen's size in the frame being drawn.
     limit: i32,
     screen: [f32; 2],
@@ -952,6 +977,8 @@ impl Gles {
             starved: 0,
             used: 0.0,
             light: crate::LIGHT,
+            patience: PATIENCE,
+            glass_sizes: HashMap::default(),
             limit: LONGEST.min(largest),
             screen: [0.0; 2],
         })
@@ -1895,6 +1922,10 @@ impl Renderer for Gles {
         self.used = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
     }
 
+    fn hurry(&mut self, yes: bool) {
+        self.patience = if yes { 0 } else { PATIENCE };
+    }
+
     fn cache_bytes(&self) -> usize {
         let px = |w: i32, h: i32| (w.max(0) as usize).saturating_mul(h.max(0) as usize).saturating_mul(4);
         let own: usize =
@@ -1975,14 +2006,33 @@ impl Renderer for Gles {
             })
             .sum();
         let mut spent = composing * COMPOSE;
-        let fits = |spent: f32, c: f32| spent + c <= CAPACITY;
+        // (While the screen stands still for it, a frame that takes two is not seen to be late.)
+        let capacity = if self.patience == 0 { 2.0 * CAPACITY } else { CAPACITY };
+        let fits = |spent: f32, c: f32| spent + c <= capacity;
+        // A pane drawn as glass shows its backdrop, not its cache (a card of its tint): that is for a group's picture
+        // and for the backdrop of a pane over it. Without one over it, it is painted ahead, and not while the pane
+        // changes size: a page's card that opened was painted anew in every frame, for nobody.
+        let glass = |l: &crate::Layer| scene.mode == Mode::Beautiful && matches!(l.paint(), Paint::Glass { .. });
+        let panes: Vec<(usize, Rect)> = (shown.iter().enumerate())
+            .filter(|(_, (_, l, _))| glass(l) && showing(l) && !scene.grouped(l))
+            .map(|(i, (_, l, _))| (i, l.shown(scene.mode).outset(crate::glass_reach(l.paint()))))
+            .collect();
+        let unseen = |i: usize, l: &crate::Layer| {
+            glass(l) && l.group.is_none() && !panes.iter().any(|(j, r)| *j > i && r.intersects(&l.shown(scene.mode)))
+        };
+        let sizes = std::mem::take(&mut self.glass_sizes);
+        self.glass_sizes = shown.iter().filter(|(_, l, _)| glass(l)).map(|(id, l, _)| (*id, l.size)).collect();
         let mut stale: Vec<(LayerId, &crate::Layer, Rect)> = vec![];
         let mut ahead: Vec<(LayerId, &crate::Layer, Rect)> = vec![];
-        for &(id, l, e) in &shown {
+        for (i, &(id, l, e)) in shown.iter().enumerate() {
             if is_group(l) || !self.stale(id, l, scene.mode) {
                 continue;
             }
-            if (showing(l) && !scene.grouped(l)) || urgent.contains(&id) {
+            if unseen(i, l) {
+                if sizes.get(&id) == Some(&l.size) {
+                    ahead.push((id, l, e));
+                }
+            } else if (showing(l) && !scene.grouped(l)) || urgent.contains(&id) {
                 spent += cost(&e);
                 stale.push((id, l, e));
             } else {
@@ -2009,7 +2059,9 @@ impl Renderer for Gles {
         let mut got = 0;
         for (n, &(id, l, e)) in ahead.iter().enumerate() {
             let c = cost(&e);
-            if !fits(spent + used(began, stale.len().saturating_add(1)), c) && !(got == 0 && self.starved >= PATIENCE) {
+            if !fits(spent + used(began, stale.len().saturating_add(1)), c)
+                && !(got == 0 && self.starved >= self.patience)
+            {
                 left.extend(ahead.iter().skip(n).map(|a| a.0));
                 break;
             }
@@ -2071,10 +2123,10 @@ impl Renderer for Gles {
             // A hidden group is made from its members (drawn into its cache, a screen of it costs as a screen of
             // painting on that phone) when the frame has room, or has had none for too long.
             let c = cost(&e);
-            if !showing(l) && complete && !fits(spent, c) && self.starved < PATIENCE {
+            if !showing(l) && complete && !fits(spent, c) && self.starved < self.patience {
                 hungry = true;
             }
-            if !showing(l) && (!complete || (!fits(spent, c) && self.starved < PATIENCE)) {
+            if !showing(l) && (!complete || (!fits(spent, c) && self.starved < self.patience)) {
                 self.waiting.push(id);
                 continue;
             }
@@ -2137,7 +2189,10 @@ impl Renderer for Gles {
         let mut draws = vec![]; // (visible index, first vertex, vertices)
         for (i, (id, l, e)) in visible.iter().enumerate() {
             let first = k.verts.len() / 4;
-            let Some(cc) = self.cache.get(id) else { continue }; // Placed above, or a group that is ready.
+            // Placed above, or a group that is ready; glass that shows its backdrop needs none.
+            let none = Cached::NONE;
+            let pane = scene.mode == Mode::Beautiful && matches!(l.paint(), Paint::Glass { .. });
+            let Some(cc) = self.cache.get(id).or(pane.then_some(&none)) else { continue };
             let above = covers.get(i + 1..).unwrap_or_default();
             let above_bands = bands.get(i + 1..).unwrap_or_default();
             // Texels per screen pixel, and the slot's corner, in texture units.
@@ -2220,7 +2275,6 @@ impl Renderer for Gles {
             };
             for (i, first, n) in draws {
                 let (Some((id, l, _)), Some(cover)) = (visible.get(i), covers.get(i)) else { continue };
-                let Some(cc) = self.cache.get(id) else { continue };
                 // Opaque over all it draws: no blending.
                 let opaque = cover.is_some_and(|c| c.contains(&l.shown(scene.mode)));
                 if let (Some((pane, fold)), Paint::Glass { radius, tint, bend, .. }) =
@@ -2296,6 +2350,7 @@ impl Renderer for Gles {
                     (gl.glUseProgram)(k.prog);
                     continue;
                 }
+                let Some(cc) = self.cache.get(id) else { continue };
                 match &mut run {
                     Some((tex, opacity, o, f, m))
                         if *tex == cc.tex && *opacity == l.opacity && *o == opaque && *f + *m == first =>
