@@ -1,68 +1,71 @@
-//! A sample app (D64): reads a file the user picks. It never names a path. It asks, the system shows its own
-//! picker, and only the file the user taps is handed over, open for reading. It remembers the last file's name
-//! in its own data folder.
+//! A sample app (D64) on the app kit (D125): reads a file the user picks. It never names a path. It asks, the system
+//! shows its own picker, and only the file the user taps is handed over, open for reading. It remembers the last
+//! file's name in its own data folder.
 
-use lumenapp::{App, Event, Layout, ROOT, data};
+use lumenapp::kit::*;
+use lumenapp::{Event, Radius, Role, TextRole, data};
 use std::io::Read;
 
 /// The most text shown (bytes).
 const SHOW: u64 = 2048;
 
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("reader: {e}");
-        std::process::exit(1);
-    }
+struct Reader {
+    note: String,
+    text: Option<String>,
+    asks: u32,
 }
 
-fn run() -> std::io::Result<()> {
-    let mut app = App::connect("reader")?;
-    let col = app.column(ROOT)?; // node 1
-    app.layout(
-        col,
-        Layout {
-            cross: 3,
-            padding: [24.0, 28.0, 24.0, 24.0],
-            spacing: 14.0,
-            height_kind: 2,
-            height: 1.0,
-            ..Default::default()
-        },
-    )?;
-    let title = app.node(col)?; // 2
-    app.label(title, "Reader", 30.0, lumenapp::WHITE, true)?;
-    let last = data::read("last", 256).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
-    let hint = match &last {
-        Some(n) => format!("Last read: {n}"),
-        None => "Pick a file: only that one is handed to this app.".into(),
-    };
-    let note = app.text(col, &hint, 15.0)?; // 3
-    app.look(note, 0.75, 1.0)?;
-    let body = app.text(col, "", 15.0)?; // 4
-    app.button(col, "Open a file", 1)?; // 5 (the shell's --pick script taps it)
-    app.commit()?;
-    let mut asks = 0u32;
-    loop {
-        match app.wait()? {
-            Event::Tapped(1) => {
-                asks += 1;
-                app.ask_file(asks, "Reader shows the text of the file you choose.")?;
+impl App for Reader {
+    /// The one button.
+    type Msg = ();
+
+    fn view(&self, _room: (f32, f32)) -> View<()> {
+        let body = match &self.text {
+            // On a pane of glass; a long one scrolls in it.
+            Some(t) => {
+                let page = column(vec![text(t.as_str()).style(TextRole::BodyLarge)]).scroll().padding(18.0).grow(1.0);
+                column(vec![page]).fill(Role::Surface, Radius::Xl).grow(1.0).key(1)
             }
+            None => spacer(),
+        };
+        // (The shell's --pick script taps the button: node 5 of the first screen.)
+        column(vec![
+            text("Read a file").style(TextRole::Heading),
+            text(self.note.as_str()).color(Role::OnSurfaceDim),
+            body,
+            main_button("Open a file", ()),
+        ])
+        .spacing(14.0)
+        .padding_each(0.0, 10.0, 0.0, 14.0)
+        .grow(1.0)
+    }
+
+    fn update(&mut self, _: (), sys: &mut Sys) -> std::io::Result<()> {
+        self.asks += 1;
+        sys.ask_file(self.asks, "Reader shows the text of the file you choose.")
+    }
+
+    fn event(&mut self, e: Event, _: &mut Sys) -> std::io::Result<()> {
+        match e {
             Event::Granted { file, name, .. } => {
                 let mut bytes = vec![];
                 file.take(SHOW).read_to_end(&mut bytes)?;
-                let text = String::from_utf8_lossy(&bytes);
-                app.set_text(note, &name, 17.0)?;
-                app.set_text(body, &text, 15.0)?;
-                app.commit()?;
+                self.text = Some(String::from_utf8_lossy(&bytes).into_owned());
                 let _ = data::write("last", name.as_bytes());
+                self.note = name;
             }
-            Event::Denied(_) => {
-                app.set_text(note, "Nothing was picked.", 15.0)?;
-                app.commit()?;
-            }
-            Event::Tapped(_) | Event::Surface(_) | Event::Frame(_) | Event::Hidden | Event::Shown => {}
-            Event::Close => return Ok(()),
+            Event::Denied(_) => self.note = "Nothing was picked.".into(),
+            _ => {}
         }
+        Ok(())
     }
+}
+
+fn main() {
+    let last = data::read("last", 256).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
+    let note = match last {
+        Some(n) => format!("Last read: {n}"),
+        None => "Pick a file: only that one is handed to this app.".into(),
+    };
+    lumenapp::kit::main("reader", Reader { note, text: None, asks: 0 });
 }

@@ -318,6 +318,13 @@ pub fn accent(light: Light, own: f32) -> Option<f32> {
     Some((own + turn * w).rem_euclid(360.0))
 }
 
+/// The sky's middle colour under `light`: what stands behind an app's page while it is a card.
+pub fn ground(light: Light) -> [f32; 4] {
+    let look = Look::under(light);
+    let [r, g, b] = mix3(look.top, look.bottom, 0.5);
+    [r, g, b, 1.0]
+}
+
 /// The sky at scene time `t` (s), shifted up by `shift` (a fraction of the height, for the nearest shapes; far ones
 /// move less), under the sun's `light` (D128).
 pub fn sky(t: f32, shift: f32, light: Light) -> Sky {

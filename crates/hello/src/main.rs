@@ -46,8 +46,8 @@ impl App for Hello {
             // Everything names the system style (D110): the user's theme and text size apply with no code here.
             text("Hello from an app").style(TextRole::Title),
             text(about).color(Role::OnSurfaceDim),
-            // The count is this app's picture: a size of its own, growing a little with each tap.
-            text(tapped(self.count)).text_size(44.0).scale(1.0 + self.count.min(10) as f32 * 0.01),
+            // The count is this app's picture: a size of its own.
+            text(tapped(self.count)).text_size(44.0),
             main_button("Add", Msg::Add),
             row(steps.into()).spacing(10.0),
             // Reset does nothing at 0: the system shows it out of reach and lets no tap through.
@@ -55,7 +55,7 @@ impl App for Hello {
             button("Card on the home", Msg::Card),
         ])
         .spacing(14.0)
-        .padding_each(24.0, 28.0, 24.0, 24.0)
+        .padding_each(0.0, 10.0, 0.0, 14.0)
         .grow(1.0)
     }
 

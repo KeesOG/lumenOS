@@ -3,15 +3,10 @@
 //! no text field yet); until then the compose screen says so.
 
 use lumenapp::kit::*;
-use lumenapp::{Align, WHITE};
+use lumenapp::{Align, Radius, Role};
 
 const PAD: [[&str; 3]; 4] = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["+", "0", "#"]];
 const MAX: usize = 24;
-const BLUE: u32 = 0x2f86_f2ff;
-const CARD: u32 = 0xffff_ff1c;
-const KEY_FILL: u32 = 0xffff_ff24;
-const DIM: u32 = 0xffff_ffa0;
-const FAINT: u32 = 0xffff_ff60;
 
 /// A new message being written.
 #[derive(Default)]
@@ -35,62 +30,56 @@ enum Msg {
     Key(&'static str),
 }
 
-/// A rounded button that shares its row.
-fn wide(words: &str, fill: u32, m: Msg) -> View<Msg> {
-    column(vec![text(words).text_size(17.0).color(WHITE).bold()])
-        .cross(Cross::Center)
-        .main(Main::Center)
-        .grow(1.0)
-        .fill(fill, 26.0)
-        .on_tap(m)
-}
-
 /// A row 56 units high, its cells side by side.
 fn band(cells: Vec<View<Msg>>) -> View<Msg> {
     row(cells).cross(Cross::Center).main(Main::Center).height(Size::Fixed(56.0)).spacing(12.0)
 }
 
-fn line(words: &str, size: f32, colour: u32) -> View<Msg> {
+fn line(words: &str, size: f32, colour: Role) -> View<Msg> {
     text(words).text_size(size).color(colour).align(Align::Center)
 }
 
 /// The conversation list: none yet.
 fn list() -> Vec<View<Msg>> {
     let empty = column(vec![
-        line("No messages yet", 24.0, WHITE).bold(),
-        line("Texts you send and get show up here once the mobile network service runs.", 15.0, DIM),
+        line("No messages yet", 24.0, Role::OnSurface).bold(),
+        line("Texts you send and get show up here once the mobile network service runs.", 15.0, Role::OnSurfaceDim),
     ]);
     let empty = empty.main(Main::Center).spacing(10.0).padding_each(30.0, 0.0, 30.0, 0.0).grow(1.0);
-    vec![empty, band(vec![wide("New message", BLUE, Msg::New)])]
+    vec![empty, main_button("New message", Msg::New)]
 }
 
 /// A new message: who to (the number pad), the text (not yet: no keyboard for apps), send.
 fn compose(new: &New) -> Vec<View<Msg>> {
     let number = match new.to.as_str() {
-        "" => text("a phone number").color(FAINT),
-        to => text(to).color(WHITE),
+        "" => text("a phone number").color(Role::OnSurfaceFaint),
+        to => text(to),
     };
-    let delete = column(vec![text("Delete").text_size(15.0).color(WHITE).bold()]);
+    let delete = column(vec![text("Delete").text_size(15.0).bold()]);
     let to = row(vec![
-        text("To").text_size(17.0).color(DIM).bold(),
+        text("To").text_size(17.0).color(Role::OnSurfaceDim).bold(),
         number.text_size(20.0).width(Size::Grow(1.0)),
         delete.cross(Cross::Center).main(Main::Center).size(80.0, 60.0).on_tap(Msg::Delete),
     ]);
     let to = to.cross(Cross::Center).height(Size::Fixed(60.0)).spacing(12.0).padding_each(18.0, 0.0, 12.0, 0.0);
     let hint = match new.sent {
-        true => line("No mobile network service yet: texts come next", 15.0, DIM),
-        false => line("Typing a message needs the keyboard for apps: it comes with texting.", 15.0, FAINT),
+        true => line("No mobile network service yet: texts come next", 15.0, Role::OnSurfaceDim),
+        false => line("Typing a message needs the keyboard for apps: it comes with texting.", 15.0, Role::OnSurfaceDim),
     };
     let body = column(vec![hint]).main(Main::Center).padding_each(18.0, 12.0, 18.0, 12.0).grow(1.0);
     let key = |k: &&'static str| {
-        let face = column(vec![text(*k).text_size(26.0).color(WHITE)]).cross(Cross::Center).main(Main::Center);
-        face.grow(1.0).fill(KEY_FILL, 20.0).on_tap(Msg::Key(k))
+        let face = column(vec![text(*k).text_size(26.0)]).cross(Cross::Center).main(Main::Center);
+        face.grow(1.0).fill(Role::Veil, Radius::M).on_tap(Msg::Key(k))
     };
-    let mut parts = vec![to.fill(CARD, 18.0), body.fill(CARD, 18.0)];
-    parts.extend(PAD.iter().map(|keys| band(keys.iter().map(key).collect())));
-    let send = wide("Send", BLUE, Msg::Send).disabled(new.to.is_empty());
-    parts.push(band(vec![wide("Cancel", KEY_FILL, Msg::Cancel), send]));
-    parts
+    let pad = column(PAD.iter().map(|keys| band(keys.iter().map(key).collect())).collect());
+    let share = Size::Grow(1.0);
+    let send = main_button("Send", Msg::Send).disabled(new.to.is_empty()).width(share);
+    vec![
+        to.fill(Role::Surface, Radius::L),
+        body.fill(Role::Surface, Radius::L),
+        pad.spacing(10.0).padding(14.0).fill(Role::Surface, Radius::Xl),
+        band(vec![button("Cancel", Msg::Cancel).width(share), send]),
+    ]
 }
 
 impl App for Messages {
@@ -102,7 +91,7 @@ impl App for Messages {
             None => (1, list()),
             Some(new) => (2, compose(new)),
         };
-        stack(vec![column(parts).spacing(12.0).padding_each(18.0, 6.0, 18.0, 26.0).grow(1.0).key(key)]).grow(1.0)
+        stack(vec![column(parts).spacing(12.0).padding_each(0.0, 6.0, 0.0, 10.0).grow(1.0).key(key)]).grow(1.0)
     }
 
     fn update(&mut self, m: Msg, _: &mut Sys) -> std::io::Result<()> {

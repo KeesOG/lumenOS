@@ -1379,6 +1379,7 @@ fn run(a: Args) -> Result<(), String> {
             if sun_light != Some(l) {
                 sun_light = Some(l);
                 b.live.set_light(l);
+                ui.with(|h| h.ground = shell::sky::ground(l));
                 // The accent follows the sky (D128), unless the user pinned one.
                 let hue = Home::sky_hue_under(l);
                 if ui.app.sky_hue != hue {

@@ -46,11 +46,80 @@ struct Node {
     selected: bool,
 }
 
-/// The state a node's parents pass down to it.
+/// What a node's parents pass down to it.
 #[derive(Clone, Copy, Default)]
 struct Passed {
     disabled: bool,
     selected: bool,
+    /// On a card, not on the sky itself.
+    carded: bool,
+    /// That card is a solid one in the dark style's colours (the accent on the sky): so are the words on it.
+    night: bool,
+    /// On clear glass (the dark look's panes): the sky shows through, so the sky's ink reads best.
+    clear: bool,
+    /// Chosen, where a pane would be: the card is the accent itself.
+    lit: bool,
+}
+
+/// The solid colours that take the dark style's shade on the sky.
+fn fill_on_sky(r: style::Role) -> bool {
+    use style::Role;
+    matches!(r, Role::Accent | Role::Positive | Role::Warning | Role::Danger)
+}
+
+/// The most glass panes of one app at a time: each has a backdrop of its own to blur. A card past these is a plain
+/// card of the same tint.
+pub const MAX_PANES: u32 = 10;
+
+/// What an app is drawn with (D121, D125): the user's style, and the same style in the dark for what lies on the
+/// sky, which is dark in both looks. The app's page is the sky, and its cards on it are glass, with no word from the
+/// app: it names the roles, as before.
+pub struct Page<'a> {
+    pub style: &'a style::Style,
+    pub night: &'a style::Style,
+    pub fonts: &'a Fonts,
+    /// Cards are glass; else plain cards of the same tint (a window in motion under a finger, or in the switcher).
+    pub glass: bool,
+}
+
+impl Page<'_> {
+    /// A role's colour for words: on the sky itself the sky's ink.
+    fn ink(&self, r: style::Role, at: Passed) -> style::Color {
+        use style::Role;
+        match r {
+            _ if at.night => self.night.color(r),
+            _ if at.carded && !at.clear => self.style.color(r),
+            Role::OnSurface => self.night.color(Role::OnGlass),
+            Role::OnSurfaceDim | Role::OnSurfaceFaint => self.night.color(Role::OnGlassDim),
+            r => self.night.color(r),
+        }
+    }
+
+    /// A role's colour for a card on the sky that is not glass.
+    fn night_fill(&self, r: style::Role) -> style::Color {
+        use style::Role;
+        match r {
+            Role::Veil | Role::Press | Role::Glass | Role::GlassStrong => self.night.color(r),
+            // A well in the sky, not a slab.
+            Role::SurfaceSunken => self.style.color_at(r, 0.6),
+            // The accent and the signals: the dark style's, which are light. The light look's are made for white
+            // pages and drown in the sky.
+            r if fill_on_sky(r) => self.night.color(r),
+            r => self.style.color(r),
+        }
+    }
+
+    /// The tint of a pane on the sky, as in Settings (D132): clear glass in the dark look (light ink), near-white
+    /// frost in the light one (dark ink). `raised`: it stands out, a button.
+    pub fn tint(style: &style::Style, night: &style::Style, raised: bool) -> style::Color {
+        use style::Role;
+        match (style.dark, raised) {
+            (true, false) => night.color(Role::Glass),
+            (true, true) => night.color(Role::GlassStrong),
+            (false, false) => style.color_at(Role::Surface, 0.82),
+            (false, true) => style.color_at(Role::SurfaceRaised, 0.82),
+        }
+    }
 }
 
 /// A card: raw values, and the style tokens that take their place where the app named one this system knows
@@ -98,6 +167,8 @@ pub struct Tree {
 #[derive(Clone, Default)]
 pub struct Shown {
     nodes: Rc<HashMap<u32, Node>>,
+    /// Whether the app draws itself in full ([`Shown::custom`]), worked out at the commit.
+    custom: bool,
     pub frames: HashMap<u32, render::Pixels>,
     unit: f32,
     tile: usize,
@@ -245,7 +316,13 @@ impl Tree {
     }
 
     pub fn shown(&self) -> Shown {
-        Shown { nodes: self.shown.clone(), frames: HashMap::new(), unit: self.unit, tile: self.tile }
+        let all = || self.shown.values();
+        let cards = all().any(|n| n.fill.as_ref().is_some_and(|f| f.role.is_some()));
+        let words = all().any(|n| n.label.as_ref().is_some_and(|l| l.role.is_some()));
+        let pixels = all().any(|n| n.surface.is_some());
+        // (Nothing committed yet: only the root.)
+        let custom = self.shown.len() > 1 && !cards && (pixels || !words);
+        Shown { nodes: self.shown.clone(), custom, frames: HashMap::new(), unit: self.unit, tile: self.tile }
     }
 
     /// Whether node `id` exists (as edited so far).
@@ -260,26 +337,51 @@ impl Shown {
         Rc::ptr_eq(&self.nodes, &other.nodes) && self.frames == other.frames
     }
 
-    /// The committed tree as views in the style `st`: tokens the app named become that style's values. A tap on
-    /// a node with a tag sends `tap(tag)`.
-    pub fn view<M: Clone>(&self, st: &style::Style, fonts: &Fonts, tap: &impl Fn(u32) -> M) -> View<M> {
-        self.build(0, Passed::default(), st, fonts, tap)
+    /// The app draws itself: it has none of the system's cards, and shows pixels of its own or names no colour of
+    /// the system's at all. It keeps its look as it is: a plain page under it, no sky, no glass.
+    pub fn custom(&self) -> bool {
+        self.custom
     }
 
-    fn build<M: Clone>(
-        &self,
-        id: u32,
-        from: Passed,
-        st: &style::Style,
-        fonts: &Fonts,
-        tap: &impl Fn(u32) -> M,
-    ) -> View<M> {
+    /// The committed tree as views in the look `lk`: tokens the app named become its style's values. A tap on a
+    /// node with a tag sends `tap(tag)`.
+    pub fn view<M: Clone>(&self, lk: &Page, tap: &impl Fn(u32) -> M) -> View<M> {
+        self.build(0, Passed { carded: self.custom, ..Default::default() }, lk, &mut 0, tap)
+    }
+
+    fn build<M: Clone>(&self, id: u32, from: Passed, lk: &Page, panes: &mut u32, tap: &impl Fn(u32) -> M) -> View<M> {
         use style::Role;
         let Some(n) = self.nodes.get(&id) else { return stack(vec![]) };
+        let st = lk.style;
+        // A card on the sky is a pane of glass: a role's, or one of the app's own colour stays as it is.
+        let role = n.fill.as_ref().and_then(|f| f.role);
+        let surface = matches!(role, Some(Role::Surface | Role::SurfaceRaised)) && !n.selected;
+        let pane = surface && !from.carded;
+        let glass = pane && lk.glass && *panes < MAX_PANES;
+        *panes += u32::from(glass);
+        // A raw colour that lets more than half of the sky through is no ground for dark words.
+        let ground = n.fill.as_ref().is_some_and(|f| match f.role {
+            Some(r) => !matches!(r, Role::Veil | Role::Glass | Role::GlassStrong | Role::Press),
+            None => f.color & 0xff >= 0x80,
+        });
         // Disabled is drawn once, at the node that says it (its opacity covers the children).
-        let here = Passed { disabled: from.disabled || n.disabled, selected: from.selected || n.selected };
+        // Chosen among panes, the soft accent would be a dark hole in the dark look and one more pale pane in the
+        // light one.
+        let on_glass = matches!(role, Some(Role::Surface | Role::SurfaceRaised)) && !from.carded;
+        let lit = n.selected && on_glass;
+        let here = Passed {
+            disabled: from.disabled || n.disabled,
+            selected: from.selected || n.selected,
+            carded: from.carded || n.selected && n.fill.is_some() || ground,
+            night: match role {
+                Some(r) if !from.carded && !n.selected => fill_on_sky(r),
+                _ => from.night && !ground,
+            },
+            clear: if pane { st.dark } else { from.clear && !ground && !n.selected },
+            lit: lit || from.lit && !ground,
+        };
         // Depth is bounded by MAX_DEPTH, so this recursion is too.
-        let kids = n.children.iter().map(|&c| self.build(c, here, st, fonts, tap)).collect();
+        let kids = n.children.iter().map(|&c| self.build(c, here, lk, panes, tap)).collect();
         let mut v = match n.axis {
             1 => row(kids),
             2 => stack(kids),
@@ -296,11 +398,12 @@ impl Shown {
             let surface_ink =
                 matches!(l.role, None | Some(Role::OnSurface | Role::OnSurfaceDim | Role::OnSurfaceFaint));
             let color = match l.role {
+                _ if here.lit && surface_ink => lk.night.color(Role::OnAccent),
                 _ if here.selected && surface_ink => st.color(Role::OnAccentSoft),
-                Some(r) => st.color(r),
+                Some(r) => lk.ink(r, here),
                 None => rgba(l.color),
             };
-            let mut t = text(l.text.clone(), fonts.weight(weight), size).color(color).align(a);
+            let mut t = text(l.text.clone(), lk.fonts.weight(weight), size).color(color).align(a);
             t.children = v.children;
             v = t;
         }
@@ -328,13 +431,24 @@ impl Shown {
             }
         }
         if let Some(f) = &n.fill {
-            let color =
-                if n.selected { st.color(Role::AccentSoft) } else { f.role.map_or(rgba(f.color), |r| st.color(r)) };
-            v = v.fill(
-                color,
-                f.radius_role.map_or(f.radius, |r| st.radius(r)),
-                f.elevation_role.map_or(f.elevation, |e| st.elevation(e)),
-            );
+            let radius = f.radius_role.map_or(f.radius, |r| st.radius(r));
+            let lift = f.elevation_role.map_or(f.elevation, |e| st.elevation(e));
+            let tint = Page::tint(st, lk.night, lift > 0.0 || role == Some(Role::SurfaceRaised));
+            let color = match f.role {
+                _ if lit => lk.night.color(Role::Accent),
+                _ if n.selected => st.color(Role::AccentSoft),
+                _ if pane => tint,
+                // A card on a card: a faint pane, not glass seen through glass.
+                Some(Role::Surface) => st.color(Role::Veil),
+                Some(r) if !from.carded => lk.night_fill(r),
+                Some(r) => st.color(r),
+                None => rgba(f.color),
+            };
+            v = match glass {
+                true => v.glass(tint, radius, style::GLASS[0], style::GLASS[1]),
+                // Glass throws no shadow, and neither does what stands in for it.
+                false => v.fill(color, radius, if surface { 0.0 } else { lift }),
+            };
         }
         if let Some(m) = n.spring {
             v = v.spring(st.spring(m).into());
@@ -366,6 +480,11 @@ mod tests {
             )
         };
         Fonts { regular: f(), semibold: f() }
+    }
+
+    fn look<'a>(style: &'a style::Style, night: &'a style::Style) -> Page<'a> {
+        // (Leaked: a test's fonts.)
+        Page { style, night, fonts: Box::leak(Box::new(fonts())), glass: true }
     }
 
     /// An app that names tokens is drawn in whatever style the user has, and again in another with no word
@@ -416,13 +535,15 @@ mod tests {
         let light = theme.resolve(&Choices { dark: false, text_scale: 1.5, ..Choices::default() }, None);
         let shown = t.shown();
         for st in [&dark, &light] {
-            let v = shown.view(st, &fonts(), &|t| t);
+            let v = shown.view(&look(st, &dark), &|t| t);
             let (a, b, c) = (&v.children[0], &v.children[1], &v.children[2]);
             let f = a.fill.unwrap();
-            assert_eq!(f.color, st.color(Role::Surface));
-            assert_eq!((f.radius, f.elevation), (st.radius(Radius::L), st.elevation(Elevation::High)));
+            // On the sky (D121): glass, standing out as it asked to be lifted.
+            assert_eq!(f.color, Page::tint(st, &dark, true));
+            assert_eq!((f.radius, f.glass), (st.radius(Radius::L), Some(style::GLASS)));
             let l = a.label.as_ref().unwrap();
-            assert_eq!((l.color, l.size), (st.color(Role::OnSurface), st.text(TextRole::Body).size));
+            let ink = if st.dark { Role::OnGlass } else { Role::OnSurface };
+            assert_eq!((l.color, l.size), (st.color(ink), st.text(TextRole::Body).size));
             assert_eq!(a.spring, Some(st.spring(Motion::EffectsFast).into()));
             for raw in [b, c] {
                 let f = raw.fill.unwrap();
@@ -434,6 +555,55 @@ mod tests {
         }
         assert_ne!(dark.color(Role::Surface), light.color(Role::Surface));
         assert_eq!(light.text(TextRole::Body).size, 22.5);
+    }
+
+    /// An app that only names roles (D121, D125): its cards on the sky are glass, words on the sky take the sky's
+    /// ink and words on a card the style's, in both looks; a card on a card is a faint pane; a list of cards gets no
+    /// more panes than the GPU can carry; in motion there is no glass at all, and no colour changes.
+    #[test]
+    fn cards_on_the_sky_are_glass_and_words_keep_an_ink_that_reads() {
+        use appproto::Fill as F;
+        use style::{Choices, Role, Theme};
+        let mut t = Tree::default();
+        let fill = |id, r: Role| Msg::Fill(F { id, role: r as u8 + 1, ..Default::default() });
+        let label = |id| {
+            let l = Label { id, text: "x".into(), size: 10.0, role: Role::OnSurface as u8 + 1, ..Default::default() };
+            Msg::Label(l)
+        };
+        // 1: words on the sky. 2: a card with words (3) and a card (4) in it. 5: a card in the accent, words in it (6).
+        for m in [node(1, 0), node(2, 0), node(3, 2), node(4, 2), node(5, 0), node(6, 5)] {
+            t.apply(m).unwrap();
+        }
+        for m in [label(1), label(3), label(6), fill(2, Role::Surface), fill(4, Role::Surface), fill(5, Role::Accent)] {
+            t.apply(m).unwrap();
+        }
+        for id in 10..40 {
+            t.apply(node(id, 0)).unwrap();
+            t.apply(fill(id, Role::Surface)).unwrap();
+        }
+        t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
+        let dark = Theme::default().resolve(&Choices::default(), None);
+        let light = Theme::default().resolve(&Choices { dark: false, ..Choices::default() }, None);
+        for st in [&dark, &light] {
+            let v = t.shown().view(&look(st, &dark), &|t| t);
+            let ink = |v: &View<u32>| v.label.as_ref().unwrap().color;
+            assert_eq!(ink(&v.children[0]), dark.color(Role::OnGlass));
+            let card = &v.children[1];
+            assert_eq!(ink(&card.children[0]), st.color(if st.dark { Role::OnGlass } else { Role::OnSurface }));
+            let inner = card.children[1].fill.unwrap();
+            assert_eq!((inner.color, inner.glass), (st.color(Role::Veil), None));
+            // The accent on the sky is the dark style's in both looks, and so are the words on it.
+            assert_eq!(v.children[2].fill.unwrap().color, dark.color(Role::Accent));
+            assert_eq!(ink(&v.children[2].children[0]), dark.color(Role::OnSurface));
+            let panes = |v: &View<u32>| v.children.iter().filter(|c| c.fill.is_some_and(|f| f.glass.is_some())).count();
+            assert_eq!(panes(&v), MAX_PANES as usize);
+            let still = t.shown().view(&Page { glass: false, ..look(st, &dark) }, &|t| t);
+            assert_eq!(panes(&still), 0);
+            assert!(!t.shown().custom());
+            for (a, b) in v.children.iter().zip(&still.children) {
+                assert_eq!(a.fill.map(|f| (f.color, f.radius)), b.fill.map(|f| (f.color, f.radius)));
+            }
+        }
     }
 
     #[test]
@@ -473,7 +643,7 @@ mod tests {
         let st = style::Style::default();
         let view = |t: &mut Tree| {
             t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
-            t.shown().view(&st, &fonts(), &|t| t)
+            t.shown().view(&look(&st, &st), &|t| t)
         };
         t.apply(Msg::State(State { id: 1, disabled: true, selected: false })).unwrap();
         let v = view(&mut t);
@@ -485,14 +655,14 @@ mod tests {
         t.apply(Msg::State(State { id: 1, disabled: false, selected: true })).unwrap();
         let v = view(&mut t);
         let card = &v.children[0];
-        assert_eq!(card.fill.unwrap().color, st.color(Role::AccentSoft));
-        assert_eq!(card.children[0].label.as_ref().unwrap().color, st.color(Role::OnAccentSoft));
+        assert_eq!(card.fill.unwrap().color, st.color(Role::Accent), "among panes: the accent itself");
+        assert_eq!(card.children[0].label.as_ref().unwrap().color, st.color(Role::OnAccent));
         assert_eq!(card.children[1].label.as_ref().unwrap().color, st.color(Role::Danger));
         assert!(!card.disabled && card.opacity == 1.0);
 
         t.apply(Msg::State(State { id: 1, disabled: false, selected: false })).unwrap();
         let v = view(&mut t);
-        assert_eq!(v.children[0].fill.unwrap().color, st.color(Role::Surface));
+        assert!(v.children[0].fill.unwrap().glass.is_some());
         assert!(t.apply(Msg::State(State { id: 99, disabled: true, selected: false })).is_err(), "no node 99");
     }
 
@@ -509,7 +679,18 @@ mod tests {
         assert!(t.apply(Msg::Surface(Surface { id: 1, width: 5000, height: 10 })).is_err());
         t.apply(Msg::Surface(Surface { id: 1, width: 200, height: 100 })).unwrap();
         t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
-        let v = t.shown().view(&style::Style::default(), &fonts(), &|t| t);
+        let v = t.shown().view(&look(&style::Style::default(), &style::Style::default()), &|t| t);
+        assert!(t.shown().custom(), "its look is its own");
+        // A hint in the system's ink beside its pixels: still its own. A card of the system's: an app of the kit.
+        t.apply(node(2, 0)).unwrap();
+        let ink = style::Role::OnSurface as u8 + 1;
+        t.apply(Msg::Label(Label { id: 2, text: "tap".into(), role: ink, ..Default::default() })).unwrap();
+        t.apply(Msg::Commit(Commit { frame: 2 })).unwrap();
+        assert!(t.shown().custom());
+        let card = appproto::Fill { id: 2, role: style::Role::Surface as u8 + 1, ..Default::default() };
+        t.apply(Msg::Fill(card)).unwrap();
+        t.apply(Msg::Commit(Commit { frame: 3 })).unwrap();
+        assert!(!t.shown().custom());
         let s = &v.children[0];
         assert_eq!((s.width, s.height), (Size::Fixed(100.0), Size::Fixed(50.0)));
         assert!(s.pixels.is_none(), "no frame presented yet");
@@ -525,7 +706,7 @@ mod tests {
         assert!(t.apply(Msg::Commit(Commit { frame: 1 })).unwrap());
         let shown = t.shown();
         assert_eq!(shown.nodes.len(), 2);
-        let v = shown.view(&style::Style::default(), &fonts(), &|tag| tag);
+        let v = shown.view(&look(&style::Style::default(), &style::Style::default()), &|tag| tag);
         assert_eq!(v.children.len(), 1);
         assert_eq!(v.children[0].on_tap, Some(5));
         assert_eq!(v.children[0].key, Some(key(0, 1)));

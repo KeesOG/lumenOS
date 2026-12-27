@@ -14,10 +14,10 @@
   grow out of their tiles), feel (step 6: motor; LED class), sky and accent by the sun, city picked in Settings (D138).
 ## Next, in order
 1. **X1 done** (docs/tasks/X1.md): touch to glass 36.5 → 28–32 ms, 0 late frames in 37 gesture runs. Next: V1.
-2. V1 step 1 built (glass, rim, shadows by one light, tier by GPU time); glass in apps: SDK (step 5).
-   Life cycle (D139) on the phone: apps stay open, frozen 5 s after hiding; the switcher (push up and hold: cards;
-   tap, end one, end all). Home cards from apps (D140). SDK step 5 begun: `lumenapp::kit` (state, view, update;
-   only changes sent), 4 apps on it. Next: glass, morphs and the four parts in apps, live reload; jobs, notices.
+2. V1 step 1 built (glass, rim, shadows by one light, tier by GPU time). Apps stay open, frozen 5 s after hiding
+   (D139); the switcher (push up and hold); home cards from apps (D140). SDK step 5: `lumenapp::kit` (only changes sent), 5 apps on
+   it; apps drawn by the system lie on the sky, their cards glass, with no code. Next: glass bars over content,
+   morphs and the four parts (D126) in apps, live reload; jobs, notices.
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.

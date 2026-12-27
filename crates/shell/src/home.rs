@@ -185,6 +185,8 @@ pub struct Home {
     pub city: Option<place::City>,
     /// The accent's hue the sky gives now (D128); None at night, and never used over an accent the user pinned.
     pub sky_hue: Option<f32>,
+    /// What an app's page has behind it while it is a card (pushed, in the switcher): the sky's middle colour now.
+    pub ground: style::Color,
     pub regular: FontRef,
     pub semibold: FontRef,
     pub clock: String,
@@ -448,19 +450,33 @@ impl Home {
         self.battery = b;
     }
 
-    /// Whether the sky shows: no app window over it and no Settings page (opaque, the style's background) unless
-    /// the lock screen has taken its place. Unseen, the sky rests: its steps would cost GPU time for nothing.
+    /// The app of tile `i` is drawn by the system in its style: its page is the sky, its cards glass (D121). Not one
+    /// that draws itself in full, nor a stand-in.
+    fn on_sky(&self, i: usize) -> bool {
+        self.tiles.get(i).is_some_and(|t| t.is_app()) && !self.shown_of(i).is_some_and(|s| s.custom())
+    }
+
+    /// What the app of tile `i` shows: the one in sight its newest picture, another its last.
+    fn shown_of(&self, i: usize) -> Option<&crate::remote::Shown> {
+        match self.open {
+            Some(o) if o == i => self.remote.as_ref(),
+            _ => self.others.iter().find(|o| o.0 == i).map(|o| &o.1),
+        }
+    }
+
+    /// Whether the sky shows: everything lies on it but a window with a page of its own. Unseen, the
+    /// sky rests: its steps would cost GPU time for nothing.
     pub fn sky_seen(&self) -> bool {
-        self.open.is_none() || self.push.is_some() || self.settings.is_some() || self.switcher.is_some()
+        let covered = self.open.is_some_and(|i| !self.on_sky(i));
+        !covered || self.push.is_some() || self.settings.is_some() || self.switcher.is_some()
     }
 
     /// The bar over everything: the time, Wi-Fi and the battery.
     fn status_bar(&self) -> View<Msg> {
-        // Over the wallpaper: the dark style's glass roles; over a page of the user's style (Settings, with no
-        // lock screen on it): that style's ink. The bar's height is fixed, so its text is too.
-        let app_open = self.open.and_then(|i| self.tiles.get(i)).is_some_and(|t| t.is_app());
-        // Settings lies on the sky (D132): the wallpaper's ink there too.
-        let page = app_open && self.switcher.is_none() && self.lock.is_none() && self.first.is_none();
+        // On the sky (D121): the dark style's glass roles; over the plain page of an app that draws itself, the user's
+        // style. The bar's height is fixed, so its text is too.
+        let own = self.settings.is_none() && self.switcher.is_none() && self.lock.is_none() && self.first.is_none();
+        let page = own && self.open.is_some_and(|i| self.tiles.get(i).is_some_and(|t| t.is_app()) && !self.on_sky(i));
         let (n, ink) = if page { (&self.style, Role::OnSurface) } else { (&self.night, Role::OnGlass) };
         let (white, track) = (n.color(ink), n.color_at(ink, 0.34));
         let time = text(self.clock.clone(), &self.semibold, 14.0).color(white).key(STATUS + 1);
@@ -1248,6 +1264,10 @@ impl App for Home {
             // The window is the whole screen (D122): it grew out of its tile and goes back into it. Under the
             // finger it is a card again, as far from full size as it has been pushed.
             let window = self.window(i, self.push.is_some());
+            if self.push.is_none() && self.on_sky(i) {
+                // The app's page lies on the sky: the home, still there for the way back, is not seen through it.
+                layers = layers.into_iter().map(|v| v.opacity(0.0).disabled(true)).collect();
+            }
             layers.push(match self.push {
                 Some((dx, dy)) => {
                     let far = (-dy / HOME_REACH).clamp(0.0, 1.0);
@@ -1379,11 +1399,7 @@ impl Home {
     pub(crate) fn window(&self, i: usize, card: bool) -> View<Msg> {
         let Some(t) = self.tiles.get(i) else { return spacer() };
         let (name, c) = (t.name.clone(), t.colour);
-        // The app in sight has its newest picture, another its last.
-        let shown = match self.open {
-            Some(o) if o == i => self.remote.as_ref(),
-            _ => self.others.iter().find(|o| o.0 == i).map(|o| &o.1),
-        };
+        let shown = self.shown_of(i);
         let (regular, semibold) = (self.regular.clone(), self.semibold.clone());
         let message = move |m: usize| {
             let from = SENDERS[m * 5 % SENDERS.len()];
@@ -1399,24 +1415,30 @@ impl Home {
         let body = if t.is_app() {
             // An app's window: its own UI (empty until its first commit).
             // Tokens the app named are resolved in the user's style here, at every rebuild: a change of
-            // style restyles the app with no message to it (D110 (2)).
+            // style restyles the app with no message to it (D110 (2)). Its cards are glass while it is the screen;
+            // in motion under a finger or as a card of the switcher they are plain panes of the same tint (their
+            // backdrops would be made anew in every frame).
             let fonts = ui::Fonts { regular: self.regular.clone(), semibold: self.semibold.clone() };
-            let ui = shown.map(|s| s.view(&self.style, &fonts, &Msg::Remote));
+            let look = crate::remote::Page { style: &self.style, night: &self.night, fonts: &fonts, glass: !card };
+            let ui = shown.map(|s| s.view(&look, &Msg::Remote));
             ui.unwrap_or_else(|| column(vec![])).grow(1.0).key(LIST + 1)
         } else {
             list(MESSAGES, 72.0, message).spacing(8.0).padding_each(0.0, 8.0, 0.0, 0.0).grow(1.0).key(LIST)
         };
-        // An app's window is a page of the user's style (what the roles an app names are read on); a
-        // stand-in tile's window keeps the tile's own colour.
-        let st = &self.style;
-        let (ground, ink, dim) = if t.is_app() {
+        // A system-drawn app's page is the sky itself (D121); as a card it has the sky's colour behind it. An app that
+        // draws itself has a plain page of the user's style, a stand-in tile's window the tile's colour.
+        let (st, n) = (&self.style, &self.night);
+        let (ground, ink, dim) = if self.on_sky(i) {
+            let g = self.ground;
+            (g, n.color(Role::OnGlass), n.color(Role::OnGlassDim))
+        } else if t.is_app() {
             (st.color(Role::Background), st.color(Role::OnSurface), st.color(Role::OnSurfaceDim))
         } else {
             ([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 1.0], [1.0; 4], [1.0, 1.0, 1.0, 0.75])
         };
         // Pushed up, the window follows the finger, getting smaller.
         let bar = self.home_bar(dim).on_tap(Msg::Close);
-        column(vec![
+        let page = column(vec![
             text(name, &self.semibold, st.text(TextRole::Display).size).color(ink).padding_each(24.0, 0.0, 24.0, 0.0),
             body.padding_each(24.0, 0.0, 24.0, 0.0),
             bar,
@@ -1425,11 +1447,17 @@ impl Home {
         .main(Main::Start)
         .cross(Cross::Stretch)
         .padding_each(0.0, 58.0, 0.0, 0.0)
-        .fill(ground, if card { st.radius(Radius::Xl) } else { 0.0 }, 0.0)
         .morph(THING + i as u64)
         .key(1000 + i as u64)
         // A tap on the page is the page's: it stops here (never the home under it).
-        .on_tap(Msg::Ignore)
+        .on_tap(Msg::Ignore);
+        // Nothing behind the page on the sky: a wash, not a clear card, so that a ground that comes is another paint
+        // and there at once (another colour of the same card waits its turn to be painted, and the home would show
+        // through until then: an app that draws itself says so with its first screen).
+        match (card, self.on_sky(i)) {
+            (false, true) => page.wash([0.0; 4]),
+            _ => page.fill(ground, if card { st.radius(Radius::Xl) } else { 0.0 }, 0.0),
+        }
     }
 
     /// A message handled as the toolkit would hand it over (from the shell's own modules).
@@ -1454,6 +1482,7 @@ pub(crate) mod tests {
             night: style::Style::default(),
             city: None,
             sky_hue: None,
+            ground: style::NIGHT,
             regular: f(),
             semibold: f(),
             clock: String::new(),
@@ -1511,6 +1540,42 @@ pub(crate) mod tests {
         assert!(h.sky_seen(), "Settings lies on the sky (D132)");
         h.lock_now();
         assert!(h.sky_seen(), "the lock screen takes Settings' place and shows the sky");
+        let mut h = home();
+        h.tiles = tiles(&[], &[("A".into(), "/x".into())], &[], false);
+        h.open = Some(h.tiles.iter().position(|t| t.is_app()).unwrap());
+        assert!(h.sky_seen(), "an app's page lies on the sky (D121)");
+    }
+
+    /// An app that draws itself says so with its first screen: its plain page is there in that very frame, not when
+    /// a changed colour has had its turn to be painted (the home showed through until then).
+    #[test]
+    fn the_page_of_an_app_that_draws_itself_is_there_with_its_first_screen() {
+        let mut h = home();
+        h.width = 360.0;
+        h.tiles = tiles(&[], &[("A".into(), "/x".into())], &[], false);
+        let i = h.tiles.iter().position(|t| t.is_app()).unwrap();
+        h.open = Some(i);
+        let page = h.style.color(Role::Background);
+        let mut ui = ui::Ui::new(h, [360.0, 780.0], 1.0, render::Mode::Beautiful);
+        let solid = |ui: &ui::Ui<Home>| {
+            let page = |l: &render::Layer| matches!(l.paint(), render::Paint::Card { color, .. } if *color == page);
+            ui.scene.layers().any(|(_, l)| page(l) && l.size == [360.0, 780.0] && l.opacity == 1.0)
+        };
+        for f in 0..120 {
+            ui.frame(f * 16_666_667);
+        }
+        assert!(!solid(&ui), "nothing shown yet: the sky");
+        let mut t = crate::remote::Tree::new(1.0, i);
+        for m in [
+            appproto::Msg::Node(appproto::Node { id: 1, parent: 0, index: 0 }),
+            appproto::Msg::Surface(appproto::Surface { id: 1, width: 100, height: 100 }),
+            appproto::Msg::Commit(appproto::Commit { frame: 1 }),
+        ] {
+            t.apply(m).unwrap();
+        }
+        ui.with(|h| h.remote = Some(t.shown()));
+        ui.frame(121 * 16_666_667);
+        assert!(solid(&ui));
     }
 
     #[test]

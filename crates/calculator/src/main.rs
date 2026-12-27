@@ -5,7 +5,7 @@ mod calc;
 
 use calc::{Calc, Key, Op};
 use lumenapp::kit::*;
-use lumenapp::{Align, WHITE};
+use lumenapp::{Align, Radius, Role};
 
 /// How a key looks: a digit, an editing key, an operation.
 #[derive(Clone, Copy, PartialEq)]
@@ -44,20 +44,17 @@ const ROWS: [&[(&str, Key, f32, Look)]; 5] = [
     &[("0", Key::Digit(0), 2.0, Look::Digit), (".", Key::Point, 1.0, Look::Digit), ("=", Key::Equals, 1.0, Look::Op)],
 ];
 
-const ORANGE: u32 = 0xff9f_0aff;
-const ORANGE_LIT: u32 = 0xffd6_9eff;
-const DIGIT: u32 = 0xffff_ff24;
-const EDIT: u32 = 0xffff_ff4a;
-const GAP: f32 = 12.0;
+const GAP: f32 = 10.0;
+/// Around the keys, inside their pane.
+const EDGE: f32 = 14.0;
 /// A key's height (units): well above the 48-unit touch minimum.
 const KEY: f32 = 70.0;
 
-fn key_colour(k: Key, look: Look, lit: Option<Op>) -> (u32, u32) {
+/// A key's card and its ink, in the user's style.
+fn key_colour(look: Look) -> (Role, Role) {
     match look {
-        Look::Op if matches!(k, Key::Op(o) if Some(o) == lit) => (ORANGE_LIT, ORANGE),
-        Look::Op => (ORANGE, WHITE),
-        Look::Edit => (EDIT, WHITE),
-        Look::Digit => (DIGIT, WHITE),
+        Look::Op => (Role::Accent, Role::OnAccent),
+        Look::Edit | Look::Digit => (Role::Veil, Role::OnSurface),
     }
 }
 
@@ -75,10 +72,10 @@ impl App for Calc {
     type Msg = Key;
 
     fn view(&self, (w, _): (f32, f32)) -> View<Key> {
-        // Key widths from the room: four columns and three gaps across.
-        let one = ((w - 36.0 - 3.0 * GAP) / 4.0).max(48.0);
+        // Key widths from the room: four columns and three gaps across, in the pane.
+        let one = ((w - 2.0 * EDGE - 3.0 * GAP) / 4.0).max(48.0);
         let key = |&(name, k, span, look): &(&str, Key, f32, Look)| {
-            let (bg, fg) = key_colour(k, look, self.waiting());
+            let (bg, fg) = key_colour(look);
             let name = if k == Key::Clear && !self.all_clear() { "C" } else { name };
             let words = text(name).text_size(if look == Look::Op { 34.0 } else { 30.0 }).color(fg);
             // A wide key covers its columns and the gaps between them.
@@ -86,14 +83,18 @@ impl App for Calc {
                 .cross(Cross::Center)
                 .main(Main::Center)
                 .size(one * span + GAP * (span - 1.0), KEY)
-                .fill(bg, KEY / 2.0)
+                .fill(bg, Radius::Full)
+                // The operation that waits for its second number stays lit.
+                .selected(matches!(k, Key::Op(o) if Some(o) == self.waiting()))
                 .on_tap(k)
         };
         // The display: the number, right-aligned, at the bottom of the room the keys leave.
-        let shown = text(self.display()).text_size(display_size(self.display())).color(WHITE).align(Align::End);
-        let mut parts = vec![column(vec![shown]).main(Main::End).padding_each(8.0, 0.0, 8.0, 10.0).grow(1.0)];
-        parts.extend(ROWS.iter().map(|r| row(r.iter().map(key).collect()).main(Main::Center).spacing(GAP)));
-        column(parts).spacing(GAP).padding_each(18.0, 8.0, 18.0, 24.0).grow(1.0)
+        let shown = text(self.display()).text_size(display_size(self.display())).align(Align::End);
+        let display = column(vec![shown]).main(Main::End).padding_each(EDGE, 0.0, EDGE, 10.0).grow(1.0);
+        // The keys on one pane of glass.
+        let keys = ROWS.iter().map(|r| row(r.iter().map(key).collect()).main(Main::Center).spacing(GAP)).collect();
+        let pad = column(keys).spacing(GAP).padding_each(0.0, EDGE, 0.0, EDGE).fill(Role::Surface, Radius::Xl);
+        column(vec![display, pad]).spacing(GAP).padding_each(0.0, 8.0, 0.0, 10.0).grow(1.0)
     }
 
     fn update(&mut self, k: Key, _: &mut Sys) -> std::io::Result<()> {

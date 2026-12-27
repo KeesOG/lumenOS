@@ -746,11 +746,7 @@ impl Home {
     /// A pane of Settings on the sky (D132): clear glass in the dark look (its text the dark style's light ink),
     /// near-white frost in the light look (its text the light style's dark ink). `raised`: a button.
     fn pane(&self, v: View<Msg>, r: Radius, raised: bool) -> View<Msg> {
-        let tint = if self.choices.dark {
-            self.night.color(if raised { Role::GlassStrong } else { Role::Glass })
-        } else {
-            self.style.color_at(if raised { Role::SurfaceRaised } else { Role::Surface }, 0.82)
-        };
+        let tint = crate::remote::Page::tint(&self.style, &self.night, raised);
         v.glass(tint, self.style.radius(r), style::GLASS[0], style::GLASS[1])
     }
 

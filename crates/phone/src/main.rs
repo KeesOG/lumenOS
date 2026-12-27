@@ -2,7 +2,7 @@
 //! calls. Calls need the telephony service (M4, next); until it runs the app says so instead of pretending.
 
 use lumenapp::kit::*;
-use lumenapp::{Align, Elevation, WHITE};
+use lumenapp::{Align, Radius, Role};
 
 /// The pad: each key's digit and the letters under it.
 const PAD: [[(&str, &str); 3]; 4] = [
@@ -12,13 +12,10 @@ const PAD: [[(&str, &str); 3]; 4] = [
     [("*", ""), ("0", "+"), ("#", "")],
 ];
 /// A key's side (units): round keys, well above the 48-unit touch minimum.
-const KEY: f32 = 76.0;
+const KEY: f32 = 72.0;
 const GAP: f32 = 26.0;
 /// The longest number typed.
 const MAX: usize = 24;
-const GREEN: u32 = 0x34c7_59ff;
-const KEY_FILL: u32 = 0xffff_ff24;
-const DIM: u32 = 0xffff_ffa0;
 
 #[derive(Default)]
 struct Phone {
@@ -50,29 +47,33 @@ impl App for Phone {
     fn view(&self, _room: (f32, f32)) -> View<Msg> {
         // The number and a note under it, at the bottom of the room the pad leaves.
         let size = if self.typed.len() > 13 { 30.0 } else { 40.0 };
-        let number = text(self.typed.as_str()).text_size(size).color(WHITE).align(Align::Center);
-        let note = text(self.said).text_size(14.0).color(DIM).align(Align::Center);
-        let mut parts =
-            vec![column(vec![number, note]).main(Main::End).spacing(8.0).padding_each(0.0, 0.0, 0.0, 14.0).grow(1.0)];
-        parts.extend(PAD.iter().map(|line| {
-            let key = |&(digit, letters): &(&'static str, &str)| {
-                let mut inside = vec![text(digit).text_size(if digit == "*" { 38.0 } else { 32.0 }).color(WHITE)];
-                if !letters.is_empty() {
-                    inside.push(text(letters).text_size(10.0).color(DIM).bold());
-                }
-                cell(inside).fill(KEY_FILL, KEY / 2.0).on_tap(Msg::Digit(digit))
-            };
-            pad_row(line.iter().map(key).collect())
-        }));
+        let number = text(self.typed.as_str()).text_size(size).align(Align::Center);
+        let note = text(self.said).text_size(14.0).color(Role::OnSurfaceDim).align(Align::Center);
+        let shown = column(vec![number, note]).main(Main::End).spacing(8.0).padding_each(0.0, 0.0, 0.0, 6.0).grow(1.0);
+        let mut keys: Vec<_> = PAD
+            .iter()
+            .map(|line| {
+                let key = |&(digit, letters): &(&'static str, &str)| {
+                    let mut inside = vec![text(digit).text_size(if digit == "*" { 38.0 } else { 32.0 })];
+                    if !letters.is_empty() {
+                        inside.push(text(letters).text_size(10.0).color(Role::OnSurfaceDim).bold());
+                    }
+                    cell(inside).fill(Role::Veil, Radius::Full).on_tap(Msg::Digit(digit))
+                };
+                pad_row(line.iter().map(key).collect())
+            })
+            .collect();
         // The call key in the middle; delete to its right once there is something to delete.
-        let call = cell(vec![text("Call").text_size(19.0).color(WHITE).bold()]);
+        let call = cell(vec![text("Call").text_size(19.0).color(Role::OnPositive).bold()]);
         let delete = match self.typed.is_empty() {
             true => cell(vec![]),
-            false => cell(vec![text("Delete").text_size(15.0).color(WHITE).bold()]).on_tap(Msg::Delete),
+            false => cell(vec![text("Delete").text_size(15.0).bold()]).on_tap(Msg::Delete),
         };
-        let call = call.fill(GREEN, KEY / 2.0).lift(Elevation::Low).on_tap(Msg::Call);
-        parts.push(pad_row(vec![cell(vec![]), call, delete]));
-        column(parts).spacing(18.0).padding_each(20.0, 0.0, 20.0, 30.0).grow(1.0)
+        let call = call.fill(Role::Positive, Radius::Full).on_tap(Msg::Call);
+        keys.push(pad_row(vec![cell(vec![]), call, delete]));
+        // The keys on one pane of glass.
+        let pad = column(keys).spacing(14.0).padding_each(0.0, 18.0, 0.0, 18.0).fill(Role::Surface, Radius::Xl);
+        column(vec![shown, pad]).spacing(14.0).padding_each(0.0, 0.0, 0.0, 10.0).grow(1.0)
     }
 
     fn update(&mut self, m: Msg, _: &mut Sys) -> std::io::Result<()> {
