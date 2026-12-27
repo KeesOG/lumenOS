@@ -18,6 +18,7 @@ pub mod modules;
 pub mod pathre;
 pub mod props;
 pub mod script;
+pub mod secure;
 pub mod sensors;
 pub mod sepolicy;
 pub mod ueventd;

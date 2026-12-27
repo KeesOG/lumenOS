@@ -88,12 +88,14 @@ pub fn report(s: &Seen) -> Vec<Item> {
     });
     if let Some((g, _)) = s.data {
         let (level, detail) = match g {
-            Guard::Keymaster => (Level::Has, "Wrapped by a key that never leaves the phone's secure world (TEE)."),
+            Guard::SecureWorld => {
+                (Level::Has, "Wrapped under the PIN through a key that never leaves the phone's secure world.")
+            }
             Guard::Chip => (Level::Has, "Wrapped under the PIN through the chip's own key engine, with Argon2id."),
             Guard::Pin => (Level::Weak, "Wrapped under the PIN with Argon2id; no hardware key Lumen can use here."),
             Guard::None => (Level::Missing, "No hardware keystore and no PIN."),
         };
-        let worth = worth.clone().filter(|_| matches!(g, Guard::Chip | Guard::Pin));
+        let worth = worth.clone().filter(|_| g != Guard::None);
         let parts: Vec<String> = [Some(detail.to_string()), worth].into_iter().flatten().collect();
         v.push(item(Fact::KeyHardware, level, parts.join(" ")));
     }

@@ -694,6 +694,25 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
         ),
     );
 
+    // Who keeps the PIN's key (D149): the key store and the daemons its secure world needs.
+    let store = teekey::declared(&m);
+    let carried: Vec<&str> = vendorrc::secure::daemons(&scripts, &p, &lookup).iter().map(|s| s.name.as_str()).collect();
+    let state = if store.is_some() { State::Ok } else { State::Absent };
+    let serves = store.and_then(|n| {
+        let asked = if n.contains('@') { format!("{n}/default") } else { format!("aidl/{n}/default") };
+        scripts.serving(&asked).map(|s| s.name.clone())
+    });
+    r.put(
+        "keystore",
+        state,
+        format!(
+            "{} served by {}; its secure world is carried by [{}]",
+            store.unwrap_or("none declared"),
+            serves.as_deref().unwrap_or("nobody by script"),
+            carried.join(" ")
+        ),
+    );
+
     // The graphics driver, as `gles` picks it.
     let folder = root.join("vendor/lib64/egl");
     let files: Vec<String> = std::fs::read_dir(&folder)

@@ -62,6 +62,9 @@ pub struct VendorBoot {
     helpers: Vec<String>,
     /// Processes that have set a property (a helper's report, D80).
     reported: Vec<i32>,
+    /// The vendor's data partitions mounted before Lumen's data was open, whose writable copies come once it is (D114):
+    /// partition and place.
+    copies_due: Vec<(String, String)>,
 }
 
 /// The blocks a property set satisfied, as far as they have run.
@@ -142,9 +145,17 @@ impl VendorBoot {
         std::mem::take(&mut self.starts)
     }
 
-    /// The rest of the hardware setup, from `late-init` to `boot` (the early hardware class at `late-fs`).
-    pub fn rest_of_setup(&mut self, v: &Scripts, n: &Names) -> Starts {
-        self.raise(v, n, &vendorrc::BOOT_EVENTS[2..]);
+    /// The hardware setup that needs no `/data`, from `late-init` to `late-fs` (the early hardware class, last).
+    pub fn setup_before_data(&mut self, v: &Scripts, n: &Names) -> Starts {
+        let data = vendorrc::BOOT_EVENTS.iter().position(|e| *e == vendorrc::POST_FS_DATA);
+        self.raise(v, n, vendorrc::BOOT_EVENTS.get(2..data.unwrap_or(2)).unwrap_or_default());
+        std::mem::take(&mut self.starts)
+    }
+
+    /// The rest of the hardware setup, from `post-fs-data` to `boot`.
+    pub fn setup_with_data(&mut self, v: &Scripts, n: &Names) -> Starts {
+        let data = vendorrc::BOOT_EVENTS.iter().position(|e| *e == vendorrc::POST_FS_DATA);
+        self.raise(v, n, vendorrc::BOOT_EVENTS.get(data.unwrap_or(2)..).unwrap_or_default());
         std::mem::take(&mut self.starts)
     }
 
@@ -234,6 +245,11 @@ impl VendorBoot {
                 self.vendor_data();
             }
             if *ev == vendorrc::POST_FS_DATA {
+                for (partition, place) in std::mem::take(&mut self.copies_due) {
+                    if let Err(e) = writable_copy(&partition, &place) {
+                        log(&format!("vendor data: {partition}: no writable copy over it: {e}"));
+                    }
+                }
                 if data_open() {
                     log(&format!("the maker's settings: {} kept from before (D145)", self.props.take_kept()));
                 }
@@ -280,7 +296,9 @@ impl VendorBoot {
                 }
                 Ok(()) => {
                     places.push(e.mount_point.clone());
-                    if let Err(err) = writable_copy(&e.partition, &e.mount_point) {
+                    if !data_open() {
+                        self.copies_due.push((e.partition.clone(), e.mount_point));
+                    } else if let Err(err) = writable_copy(&e.partition, &e.mount_point) {
                         log(&format!("vendor data: {}: no writable copy over it: {err}", e.partition));
                     } else {
                         copies += 1;
@@ -292,8 +310,9 @@ impl VendorBoot {
             }
         }
         log(&format!(
-            "vendor data, read-only: {}; {copies} with a writable copy on Lumen's data over it (D114)",
-            if done.is_empty() { "none".into() } else { done.join(", ") }
+            "vendor data, read-only: {}; {copies} with a writable copy on Lumen's data over it (D114), {} once it is open",
+            if done.is_empty() { "none".into() } else { done.join(", ") },
+            self.copies_due.len()
         ));
     }
 

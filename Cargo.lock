@@ -458,6 +458,7 @@ dependencies = [
  "gles",
  "lp",
  "modlist",
+ "teekey",
  "vendorrc",
  "vintf",
 ]
@@ -1327,8 +1328,10 @@ dependencies = [
  "power",
  "props",
  "style",
+ "teekey",
  "text",
  "vendorrc",
+ "vintf",
 ]
 
 [[package]]
@@ -2492,6 +2495,17 @@ version = "0.1.0"
 dependencies = [
  "binder",
  "broken",
+ "vendorrc",
+ "vintf",
+]
+
+[[package]]
+name = "testkeys"
+version = "0.1.0"
+dependencies = [
+ "binder",
+ "crypto",
+ "lsys",
  "vendorrc",
 ]
 

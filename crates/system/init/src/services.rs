@@ -14,6 +14,9 @@
 //! A vendor driver's userspace half (D68: a battery driver that reports no charge until the vendor's gauge daemon
 //! runs) is started by init itself once the vendor's scripts are read, when the kernel says it waits for one
 //! ([`battery::driver_half`]); it belongs to no manager.
+//!
+//! Where a PIN keeps the data and the phone declares a key store, the managers, the secure world's daemon and the key
+//! store start before /data opens ([`Supervisor::before_data`], D149); the rest follows once it is open.
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
@@ -625,6 +628,12 @@ pub struct Supervisor {
     boot: crate::vendorboot::VendorBoot,
     /// Indexes of the service managers that have said `ready` this boot.
     ready: Vec<usize>,
+    /// The setup that needs no `/data` is done ([`Supervisor::before_data`]).
+    set_up: bool,
+    /// The key store is to be found once every service manager answers (D149).
+    key_store_due: bool,
+    /// The maker's daemons that carry the secure world, started for that.
+    carriers: Vec<String>,
     /// The system is starting ([`Supervisor::full`]; not a charging boot).
     up: bool,
     /// The wait for a driver's helper is logged (once).
@@ -772,6 +781,9 @@ impl Supervisor {
             again: Timer::new().map_err(|e| log(&format!("restart timer: {e}"))).ok(),
             boot: crate::vendorboot::VendorBoot::new(),
             ready: Vec::new(),
+            set_up: false,
+            key_store_due: false,
+            carriers: vec![],
             up: false,
             helper_waited: false,
             held_by: vec![],
@@ -786,9 +798,7 @@ impl Supervisor {
     /// Starts the services of [`Stage::Settled`] once the vendor's boot has settled (each once: a manager that comes
     /// back says `ready` again; its clients see its death and find the new one themselves).
     fn settled(&mut self, poller: &Poller) {
-        let mut managers =
-            self.svcs.iter().enumerate().filter(|(_, s)| matches!(s.origin, Origin::Own { talk: Talk::Manager, .. }));
-        let managers_ready = managers.all(|(i, _)| self.ready.contains(&i));
+        let managers_ready = self.managers_ready();
         let one_shot = self.svcs.iter().any(|s| self.is_step(s));
         // A job Lumen does in place of a maker's program is a step of the boot like the program it stands in
         // for: its driver's clients wait until it is done or serves the kernel.
@@ -872,8 +882,15 @@ impl Supervisor {
     pub fn start_stage(&mut self, stage: Stage, poller: &Poller) {
         for i in 0..self.svcs.len() {
             if matches!(self.svcs.get(i).map(|s| &s.origin), Some(Origin::Own { stage: s, .. }) if *s == stage) {
-                self.start(i, poller);
+                self.start_once(i, poller);
             }
+        }
+    }
+
+    /// Starts the service at `i` unless it was started already (the managers may be, before the data opened).
+    fn start_once(&mut self, i: usize, poller: &Poller) {
+        if self.svcs.get(i).is_some_and(|s| s.pid.is_none() && s.due.is_none()) {
+            self.start(i, poller);
         }
     }
 
@@ -907,11 +924,79 @@ impl Supervisor {
         self.full(poller);
     }
 
+    /// The vendor's hardware setup that needs no `/data`; with `key_store`, what the phone's secure world needs to
+    /// answer before the data opens too (D149): the maker's daemon that carries it, the service managers, the key store.
+    pub fn before_data(&mut self, key_store: bool, poller: &Poller) {
+        let Some((v, n)) = &self.vendor else { return };
+        if self.set_up {
+            return;
+        }
+        self.set_up = true;
+        let starts = self.boot.setup_before_data(v, n);
+        if key_store {
+            let none = vendorrc::sepolicy::Rules::default();
+            let rules = self.rules.as_ref().unwrap_or(&none);
+            let carriers: Vec<String> =
+                vendorrc::secure::daemons(v, rules, &vendorrc::prop).iter().map(|s| s.name.clone()).collect();
+            log(&format!(
+                "secure world: carried by {}",
+                if carriers.is_empty() { "no daemon this phone names".into() } else { carriers.join(", ") }
+            ));
+            // Before the early hardware class: the key store may be in it.
+            for name in &carriers {
+                self.beside.push(name.clone());
+                self.start_vendor_own(name, poller);
+            }
+            self.carriers = carriers;
+        }
+        self.start_own(starts, poller);
+        if key_store {
+            for i in 0..self.svcs.len() {
+                let manager =
+                    matches!(self.svcs.get(i), Some(s) if matches!(s.origin, Origin::Own { talk: Talk::Manager, .. }));
+                if manager {
+                    self.start_once(i, poller);
+                }
+            }
+            self.key_store_due = true;
+            self.find_key_store();
+        }
+    }
+
+    /// The key store is not used in this start, so what was started for it ends (D149 (2): the least that runs).
+    pub fn end_carriers(&mut self) {
+        for s in self.svcs.iter_mut().filter(|s| matches!(s.origin, Origin::Driver) && self.carriers.contains(&s.name))
+        {
+            (s.wanted, s.restart, s.due) = (false, false, None);
+            if let Some(pid) = s.pid
+                && let Err(e) = lsys::signal(pid, lsys::SIGTERM)
+            {
+                log(&format!("{} (pid {pid}): {e}", s.name));
+            }
+        }
+    }
+
+    /// Every service manager of this image has said `ready`.
+    fn managers_ready(&self) -> bool {
+        let mut managers =
+            self.svcs.iter().enumerate().filter(|(_, s)| matches!(s.origin, Origin::Own { talk: Talk::Manager, .. }));
+        managers.all(|(i, _)| self.ready.contains(&i))
+    }
+
+    /// The key store is asked for as soon as the managers answer.
+    fn find_key_store(&mut self) {
+        if self.key_store_due && self.managers_ready() {
+            self.key_store_due = false;
+            crate::tee::managers_ready();
+        }
+    }
+
     /// The rest of the vendor's hardware setup (D77), then Lumen's services of the vendor stage; then the system is
     /// up.
     pub fn full(&mut self, poller: &Poller) {
+        self.before_data(false, poller);
         let Some((v, n)) = &self.vendor else { return };
-        let starts = self.boot.rest_of_setup(v, n);
+        let starts = self.boot.setup_with_data(v, n);
         self.start_own(starts, poller);
         self.start_stage(Stage::Vendor, poller);
         // Every service's directories exist before the later stages start, whatever their order: one service
@@ -1366,6 +1451,7 @@ impl Supervisor {
             if !self.ready.contains(&i) {
                 self.ready.push(i);
             }
+            self.find_key_store();
             self.settled(poller);
         } else if let Some(iface) = line.strip_prefix("start ") {
             self.want(iface, i, poller);
@@ -1685,6 +1771,8 @@ impl Supervisor {
         let Some((scripts, _)) = &self.vendor else { return };
         for s in &self.svcs {
             let hal = scripts.service(&s.name).is_some_and(|v| v.classes.iter().any(|c| c.ends_with("hal")));
+            // (The secure world's daemon serves no manager, whatever class its script gives it.)
+            let hal = hal && !self.carriers.contains(&s.name);
             if let (Origin::Driver, Some(pid), true, true) = (&s.origin, s.pid, s.restart, hal) {
                 match lsys::signal(pid, lsys::SIGKILL) {
                     Ok(()) => log(&format!("{} (pid {pid}) starts again: its manager is gone", s.name)),

@@ -140,6 +140,16 @@ pub struct Store {
     pub name: String,
 }
 
+/// The key store the phone's own lists declare, by its interface's name; read from its partitions, nothing is asked or
+/// started. None: it has none.
+pub fn declared(phone: &vintf::Manifest) -> Option<&'static str> {
+    if phone.aidl(&format!("{KEYMINT}/{INSTANCE}")).is_some() {
+        return Some(KEYMINT);
+    }
+    let hidl = |n: &&str| phone.transport(n, INSTANCE) == Some(vintf::Transport::Hwbinder);
+    [KEYMASTER_4, KEYMASTER_3].into_iter().find(hidl)
+}
+
 impl Store {
     /// The key store the phone declares, started if it is not running; None: it declares none.
     pub fn open() -> Result<Option<Store>, Error> {
@@ -153,6 +163,10 @@ impl Store {
         }
         for (name, methods, tokens) in [(KEYMASTER_4, &V4, true), (KEYMASTER_3, &V3, false)] {
             let Ok(sm) = hidl::ServiceManager::open() else { return Ok(None) };
+            // One the phone does not declare never comes: not waited for.
+            if sm.transport(name, INSTANCE)? != hidl::Transport::Hwbinder {
+                continue;
+            }
             if let Some(hal) = sm.wait_for(name, INSTANCE, START_TIME)? {
                 return Store::known(Kind::Hidl { _open: sm, name, methods, tokens }, hal).map(Some);
             }

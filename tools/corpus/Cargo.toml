@@ -13,6 +13,7 @@ bootimg.workspace = true
 gles.workspace = true
 lp.workspace = true
 modlist.workspace = true
+teekey.workspace = true
 vendorrc.workspace = true
 vintf.workspace = true
 

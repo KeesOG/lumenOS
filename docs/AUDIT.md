@@ -394,8 +394,8 @@ shared code for a week because no second kind of phone ever ran it.
   phones in init's PIN screen (not run); most splash frames were late in emulation (not measured on hardware);
   the shell's GPU path on KMS (GBM/EGL through the vendor's driver, or the composer HAL where the vendor ships
   one); `composer` and `kms` behind the one `Display` trait in `screen`.
-- **U5 · Hardware key holders.** Only MediaTek's HACC has a backend. KeyMint/Keymaster, Gatekeeper and Weaver
-  (D51 (3), D57) are what nearly every other phone has. See S12 for what happens without one.
+- **U5 · Hardware key holders.** Backends: MediaTek's HACC, and (2026-12-27, S2) KeyMint/Keymaster in a secure world,
+  the latter seen working on the virtual phone only. Open: Weaver and Gatekeeper, which limit guesses (D51 (3), D57). See S12 for what happens without one.
 - **U6 · Docs said more than the code.** Done 2026-12-19: DESIGN.md §2 says which blocks are traits (display, input,
   key guard) and that no mainline backend exists; ROADMAP.md rewritten to say what is.
 - **U7 · Not checked here, worth a look with the corpus:** vendors with 32-bit HALs on a 64-bit kernel, 16 KiB
@@ -742,7 +742,7 @@ AOSP = android.googlesource.com/platform, LOS = github.com/LineageOS.
 | V7 | `wifihal`, `vendorrc::wifi` | Wi-Fi drivers and supplicants with AIDL only are not spoken to. | 5 of 15 | Fixed: the chip and the supplicant are each asked by the interface the phone declares, AIDL first. AOSP `wifi/aidl` `IWifi.aidl` (14 and main, the same methods), `default/wifi.cpp`. Corpus: the supplicant found and its control socket reached on all 15 phones whose scripts have one (6 AIDL, 9 HIDL). The reference phone (HIDL) joins as before; no AIDL phone has run it. Pixels keep the chip's driver in an APEX: V15 |
 | V8 | `vendorrc::fstab` | The chips' firmware partitions (`/vendor/firmware_mnt`, `/vendor/dsp`, `/efs`, `/persist`) were not mounted; `noload` was given to every filesystem; `slotselect` was ignored. | 286; 108; 29 | Fixed: all places of the maker's own, read-only, each filesystem's own options, the slot's partition. LOS `fstab.qcom` of OnePlus, Xiaomi, Motorola; Google crosshatch |
 | V9 | `init` | Qualcomm's helpers (`rmt_storage`, `tftp_server`, `pd-mapper`) never start: Wi-Fi of chips whose radio runs on the modem. | 258 to 282 ship them | DECISION: it means running the modem (DRIVERS §8) |
-| V10 | `init` | The secure world's daemon (`qseecomd`, `tzdaemon`) is not started for the key store. | up to 351 | Open, HIGH, begun (D149, tasks/S2.md): nothing used the key store yet, so its client came first (`teekey`, step 1). Google crosshatch `init.hardware.rc` line 77 |
+| V10 | `init` | The secure world's daemon (`qseecomd`, `tzdaemon`) is not started for the key store. | up to 351 | Built 2026-12-27 (D149, tasks/S2.md): the daemon is found by the policy or by who waits for it, and runs before /data opens where a PIN keeps the data; proven on the virtual phone, no phone with a real secure world has run it. Open: Lumen's own stand-ins for Trusty's and OP-TEE's (S2 step 4). Google crosshatch `init.hardware.rc` line 77 |
 | V11 | `init` heat | (a) thermal daemons written as `/system/vendor/bin/…` were skipped; (b) Unisoc's by its labels; (c) limits inside the thermal HAL (Pixel); (d) no floor of Lumen's own. | 67; 2; 25; all | (a), (d) fixed: that path is `/vendor`; over 68 °C at the battery the phone turns off (AOSP `BatteryService`). (b), (c) open, HIGH |
 | V12 | `init` `devnodes.rs` | Block devices lie in `/dev` and not `/dev/block`; no `/dev/block/platform/…/by-name`; UFS RPMB has another name. | 320; 188 | Open, HIGH. AOSP `init/devices.cpp` (8.1 to main) |
 | V13 | `vendorrc` scripts | `override`, `setenv` and the event `zygote-start` were ignored; the hardware's own script was read last. | 77; 69; 51 | Fixed as AOSP `init` has it |

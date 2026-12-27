@@ -9,6 +9,7 @@ description = "Vendor edge (D78): a key that never leaves the phone's secure wor
 [dependencies]
 binder.workspace = true
 vendorrc.workspace = true
+vintf.workspace = true
 
 [dev-dependencies]
 broken.workspace = true

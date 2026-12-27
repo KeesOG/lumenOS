@@ -18,3 +18,4 @@ Build commands are in `xtask` (`cargo xtask` lists them).
 | [fastboot](fastboot) | Speaks to a phone's bootloader, for the installer |
 | [usbhost](usbhost) | Finds a phone on USB, for `lum` and the installer |
 | [lumlink](lumlink) | The PC's end of the link to a phone |
+| [testkeys](testkeys) | The virtual phone's stand-in for a maker's key store (tests only) |

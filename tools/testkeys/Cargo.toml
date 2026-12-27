@@ -1,0 +1,16 @@
+[package]
+name = "testkeys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The virtual phone's stand-in for a maker's key store and its secure world's daemon (D149): tests only, never on a phone."
+
+[dependencies]
+binder.workspace = true
+crypto.workspace = true
+lsys.workspace = true
+vendorrc.workspace = true
+
+[lints]
+workspace = true

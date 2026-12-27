@@ -3,7 +3,8 @@
 //! Order: kernel filesystems → /dev from sysfs → log to /dev/kmsg → clear the "boot recovery" flag (so every
 //! reboot leaves recovery) → splash → the early services (the bridge, lumd, in dev builds only: D42) → on a worker thread: storage, vendor
 //! setup, device permissions; then the service managers (hwsm; sm on binder and vndbinder) with the vendor HALs
-//! they ask for (G1.2 B3). The main thread is one event loop (D39): ended children, the log socket, the managers' output, the test-image time limit (which reboots back into the phone's normal boot).
+//! they ask for (G1.2 B3). Where a PIN keeps the data and the phone has a key store, those managers and the key store
+//! start before the data opens (D149, `tee.rs`). The main thread is one event loop (D39): ended children, the log socket, the managers' output, the test-image time limit (which reboots back into the phone's normal boot).
 //! The kernel's device events and firmware requests have a thread of their own (D117).
 //! Services: `services.rs` (D44). Image settings: /lumen/boot.conf (`key=value`, from xtask image).
 
@@ -30,6 +31,7 @@ mod shutdown;
 mod splash;
 mod standin;
 mod storage;
+mod tee;
 mod userdata;
 mod vendor;
 mod vendorboot;
@@ -243,8 +245,8 @@ fn main() {
         let tell = post;
         match early {
             Early::Splash(splash) => {
-                let (v, splash) = boot_storage_and_vendor(splash);
-                tell(Work::Vendor(v));
+                let (then, splash) = boot_storage_and_vendor(splash);
+                tell(then);
                 // The light blooms on beside the vendor's boot; the shell waits for its end, nothing else does.
                 drop(splash);
                 tell(Work::ScreenFree);
@@ -259,6 +261,9 @@ fn main() {
                 match screen.wait() {
                     charger::Outcome::Off => tell(Work::Power(power::ctl::Request::Off)),
                     charger::Outcome::Start => {
+                        if tee::wanted() {
+                            tell(Work::BeforeData(None));
+                        }
                         let splash = pin_and_data(Some(splash::start(true)));
                         drop(splash);
                         tell(Work::Full);
@@ -379,6 +384,13 @@ fn main() {
                             Work::Developer => services.start_stage(services::Stage::Developer, &poller),
                             Work::Vendor(Some(v)) => services.vendor_ready(v, &poller),
                             Work::Vendor(None) | Work::Charging(None) => {}
+                            Work::BeforeData(v) => {
+                                if let Some(v) = v {
+                                    services.adopt_vendor(v, false, &poller);
+                                }
+                                services.before_data(true, &poller);
+                            }
+                            Work::NoSecureWorld => services.end_carriers(),
                             Work::Charging(Some(v)) => services.adopt_vendor(v, true, &poller),
                             Work::Full => services.full(&poller),
                             Work::Module(r) => services.module_loaded(r, &poller),
@@ -534,9 +546,15 @@ enum Work {
     Developer,
     /// Storage and the vendor's setup are done: the vendor's services (None when a step failed).
     Vendor(Option<(vendorrc::Scripts, vendorrc::Names)>),
+    /// The phone's secure world is to run before the data opens (D149): the vendor's services, where the loop does not
+    /// have them yet.
+    BeforeData(Option<Vendor>),
+    /// The secure world is not used in this start: the daemon that carries it has nothing to do.
+    NoSecureWorld,
     /// Charging (D72): the vendor's services, of which only the drivers' halves start.
     Charging(Option<(vendorrc::Scripts, vendorrc::Names)>),
-    /// The charging screen gave way to the phone: the vendor's services start (with the data mounted).
+    /// The data is open and the loop has the vendor's services already (the charging screen gave way to the phone, or
+    /// they were needed for the data): the rest of the system starts.
     Full,
     /// Turn off or restart (the charger was taken away).
     Power(power::ctl::Request),
@@ -581,26 +599,41 @@ fn reap_forever() -> ! {
     }
 }
 
-/// The worker's sequence: logical partitions, the vendor's setup, device permissions; then the vendor's services
-/// for the loop (None when a step failed: no service managers then, as before D39).
-fn boot_storage_and_vendor(splash: splash::Splash) -> (Option<Vendor>, Option<splash::Splash>) {
+/// The worker's sequence: logical partitions, the vendor's setup, device permissions; then what the loop does next (the
+/// vendor's services None when a step failed: no service managers then, as before D39).
+fn boot_storage_and_vendor(splash: splash::Splash) -> (Work, Option<splash::Splash>) {
     let mut splash = Some(splash);
     if !storage_and_modules(&mut splash) {
-        return (None, splash);
+        return (Work::Vendor(None), splash);
     }
+    // Where the secure world may keep the data's key (D149) the loop gets the vendor's services as soon as they are
+    // read, and the owner types the PIN meanwhile; elsewhere it gets them with the data open.
+    let first = tee::wanted();
+    let set_up = move || {
+        let v = vendor_and_services();
+        if !first {
+            return v;
+        }
+        match v {
+            Some(v) => post(Work::BeforeData(Some(v))),
+            None => tee::failed("the maker's setup failed"),
+        }
+        None
+    };
     // The vendor's setup needs nothing of /data: it is done while the owner types the PIN.
-    let prepared = thread::Builder::new().name("vendor".into()).spawn(vendor_and_services);
+    let prepared = thread::Builder::new().name("vendor".into()).spawn(set_up);
+    let prepared = prepared.map_err(|e| {
+        log(&format!("vendor drivers: no thread ({e}): set up now"));
+        set_up()
+    });
     let splash = pin_and_data(splash);
     // The light breathes on while the system starts (D75), until the shell takes the screen.
     let splash = splash.or_else(|| Some(splash::start(false)));
     let vendor = match prepared {
         Ok(t) => t.join().unwrap_or(None),
-        Err(e) => {
-            log(&format!("vendor drivers: no thread ({e}): set up now"));
-            vendor_and_services()
-        }
+        Err(v) => v,
     };
-    (vendor, splash)
+    (if first { Work::Full } else { Work::Vendor(vendor) }, splash)
 }
 
 /// The vendor's scripts and the names they use.
@@ -688,7 +721,7 @@ fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
     let mut note = None;
     let data = loop {
         let (choose, wrong) = match userdata::ask() {
-            Ok(userdata::Ask::Nothing) => break userdata::mount_data(None, None),
+            Ok(userdata::Ask::Nothing) => break userdata::mount_data(None),
             Ok(userdata::Ask::NewPin) => (true, 0),
             Ok(userdata::Ask::Pin { wrong }) => (false, wrong),
             Err(e) => break Err(e),
@@ -700,7 +733,7 @@ fn pin_and_data(mut splash: Option<splash::Splash>) -> Option<splash::Splash> {
         log(&format!("pin: {what}"));
         let limit = pinscreen::Limit { wrong, wipe_at: userdata::WIPE_AT, wait: userdata::wait_secs };
         match pinscreen::run(choose, note, limit, userdata::guess_seconds(), |pin| {
-            let line = userdata::mount_data(Some(pin), None)?;
+            let line = userdata::mount_data(Some(pin))?;
             if choose {
                 userdata::mark_first_start(); // the shell shows the rest of the first start (D106)
             }

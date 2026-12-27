@@ -46,9 +46,49 @@ enum Disk {
     InData,
     /// That phone before set-up: nothing at the end of its data partition yet.
     InDataEmpty,
+    /// A phone with a key store in its secure world (`testkeys`): a new PIN, its data kept there (D149).
+    Keys,
+    /// The next start of that phone, its software newer: a wrong PIN, the right one, the key brought up to date.
+    KeysAgain,
+    /// That phone's storage in another phone: the right PIN does not open it.
+    KeysElsewhere,
 }
-/// How long the virtual phone gets (the CPU is emulated: a start takes about half a minute).
-const LIMIT: Duration = Duration::from_secs(240);
+
+impl Disk {
+    fn keys(self) -> bool {
+        matches!(self, Disk::Keys | Disk::KeysAgain | Disk::KeysElsewhere)
+    }
+}
+
+/// The virtual phone's PIN (its keyboard types it).
+const PIN: &str = "2580";
+
+/// The vendor partition of a phone with a key store: its programs, their script, the manifest that declares it and just
+/// enough of a policy to say which program carries the secure world.
+fn keys_vendor(program: Vec<u8>) -> Vec<(String, Vec<u8>)> {
+    let text = |p: &str, t: &str| (p.to_string(), t.as_bytes().to_vec());
+    vec![
+        ("bin/testkeys".into(), program.clone()),
+        ("bin/testworld".into(), program),
+        text(
+            "etc/init/keys.rc",
+            "service test.world /vendor/bin/testworld carry\n    class core\n    user root\n\
+             service test.keys /vendor/bin/testkeys\n    class early_hal\n    user root\n    \
+             interface aidl android.hardware.security.keymint.IKeyMintDevice/default\n",
+        ),
+        text(
+            "etc/vintf/manifest.xml",
+            "<manifest version=\"2.0\" type=\"device\"><hal format=\"aidl\">\
+             <name>android.hardware.security.keymint</name><version>3</version>\
+             <fqname>IKeyMintDevice/default</fqname></hal></manifest>\n",
+        ),
+        text("etc/selinux/plat_sepolicy_vers.txt", "34.0\n"),
+        text("etc/selinux/vendor_sepolicy.cil", "(typetransition init tee_exec process tee)\n"),
+        text("etc/selinux/vendor_file_contexts", "/vendor/bin/testworld u:object_r:tee_exec:s0\n"),
+    ]
+}
+/// How long the virtual phone gets (the CPU is emulated: a start takes about a quarter of a minute).
+const LIMIT: Duration = Duration::from_secs(120);
 /// How long the try run lasts before Lumen restarts by itself.
 const TRY_SECS: u64 = 12;
 
@@ -127,22 +167,31 @@ const RESERVE: u64 = 64 << 20;
 
 /// `programs`: where Lumen's programs image goes. `Some(true)`: a partition of its own. `Some(false)`: the phone
 /// has no such partition and the image lies at the end of its data partition. `None`: as that, nothing written.
-fn disk(dir: &Path, programs: &[u8], own: Option<bool>) -> R<(PathBuf, u64)> {
+/// `vendor`: files of the vendor partition, for the phone with a key store (a disk of its own, room for real data).
+fn disk(dir: &Path, programs: &[u8], own: Option<bool>, vendor: &[(String, Vec<u8>)]) -> R<(PathBuf, u64)> {
     let own_partition = own == Some(true);
     let path = dir.join(match own {
+        _ if !vendor.is_empty() => "disk-keys.img",
         Some(true) => "disk.img",
         Some(false) => "disk-data.img",
         None => "disk-data-empty.img",
     });
     let _ = fs::remove_file(&path);
-    sh(Command::new("truncate").arg("-s").arg(if own_partition { "160M" } else { "300M" }).arg(&path))?;
+    sh(Command::new("truncate")
+        .arg("-s")
+        .arg(match own_partition {
+            true if vendor.is_empty() => "160M",
+            _ => "300M",
+        })
+        .arg(&path))?;
     let parts = ["misc", "system_a", "vendor_a", "vendor_b"];
     // `userdata` stands for another system's data: bytes Lumen does not know, which a try must leave as they are.
     let table: String = parts
         .iter()
         .map(|p| format!("name={p}, size=32M\n"))
         .chain(if own_partition {
-            vec!["name=userdata, size=16M\n".to_string(), "name=lumen, size=8M\n".to_string()]
+            let data = if vendor.is_empty() { 16 } else { 128 };
+            vec![format!("name=userdata, size={data}M\n"), "name=lumen, size=8M\n".to_string()]
         } else {
             vec!["name=userdata, size=160M\n".to_string()]
         })
@@ -174,7 +223,16 @@ fn disk(dir: &Path, programs: &[u8], own: Option<bool>) -> R<(PathBuf, u64)> {
         // A system image holds the root directory, its files under /system.
         let files = if name.starts_with("system") { tree.join("system") } else { tree.clone() };
         fs::create_dir_all(files.join("etc")).map_err(|e| e.to_string())?;
-        fs::write(files.join("build.prop"), format!("ro.lumen.virt.partition={name}\n")).map_err(|e| e.to_string())?;
+        // (Android 14: which form the phone's own programs speak binder in.)
+        let props = format!("ro.lumen.virt.partition={name}\nro.build.version.sdk=34\n");
+        fs::write(files.join("build.prop"), props).map_err(|e| e.to_string())?;
+        for (path, bytes) in vendor.iter().filter(|_| *name == "vendor_a") {
+            use std::os::unix::fs::PermissionsExt;
+            let to = files.join(path);
+            fs::create_dir_all(to.parent().unwrap_or(&files)).map_err(|e| e.to_string())?;
+            fs::write(&to, bytes).map_err(|e| e.to_string())?;
+            fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        }
         sh(Command::new("mke2fs")
             .args(["-q", "-F", "-t", "ext4", "-d"])
             .arg(&tree)
@@ -193,7 +251,9 @@ fn disk(dir: &Path, programs: &[u8], own: Option<bool>) -> R<(PathBuf, u64)> {
     use std::io::{Seek, SeekFrom};
     let mut f = fs::OpenOptions::new().write(true).open(&path).map_err(|e| e.to_string())?;
     f.seek(SeekFrom::Start(start * 512)).map_err(|e| e.to_string())?;
-    f.write_all(&b"another system's data ".repeat(190_000)).map_err(|e| e.to_string())?;
+    if vendor.is_empty() {
+        f.write_all(&b"another system's data ".repeat(190_000)).map_err(|e| e.to_string())?;
+    }
     if !own_partition {
         // D107: the image in the last 64 MiB of the data partition (160 MiB here, whole blocks).
         let at = start * 512 + (160 << 20) - RESERVE;
@@ -292,10 +352,21 @@ pub fn run(device: &str) -> R<()> {
     a.char_dev("dev/console", 0o600, 5, 1);
     let init = build_as(device, "lumen-init", true)?;
     a.file("init", 0o755, &fs::read(&init).map_err(|e| format!("{}: {e}", init.display()))?);
-    a.file("lumen/boot.conf", 0o644, b"# written by `cargo xtask virt`\nbuild=dev\n");
+    a.file(
+        "lumen/boot.conf",
+        0o644,
+        b"# written by `cargo xtask virt`\nbuild=dev\nbridge=\nappd=\nwifid=\nsensors=\nshell=\n",
+    );
     // D103: a programs partition with one file in it, its root in the signed pin file.
     let hello = ("lumen/bin/hello".to_string(), b"a program of Lumen's, read through dm-verity\n".to_vec());
-    let (programs, values) = crate::programs_image(&[hello])?;
+    // And the service managers, for the phone with a key store.
+    let mut on_partition = vec![hello];
+    for name in ["hwsm", "sm"] {
+        let path = build_as(device, name, false)?;
+        on_partition
+            .push((format!("lumen/bin/{name}"), fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?));
+    }
+    let (programs, values) = crate::programs_image(&on_partition)?;
     a.dir("lumen/bin");
     a.file("lumen/verity", 0o644, format!("{}\n", values.pin_line()).as_bytes());
     let archive = a.finish();
@@ -332,9 +403,12 @@ pub fn run(device: &str) -> R<()> {
     initrd.extend_from_slice(&tried[bootimg::gki::Boot::parse(&tried)?.ramdisk]);
     initrd.extend_from_slice(&bootconfig_trailer(initrd.len(), &config));
     fs::write(dir.join("initrd-try"), &initrd).map_err(|e| e.to_string())?;
-    let (disk, programs_at) = disk(&dir, &programs, Some(true))?;
-    let (disk_data, _) = self::disk(&dir, &programs, Some(false))?;
-    let (disk_empty, _) = self::disk(&dir, &programs, None)?;
+    let (disk, programs_at) = disk(&dir, &programs, Some(true), &[])?;
+    let (disk_data, _) = self::disk(&dir, &programs, Some(false), &[])?;
+    let (disk_empty, _) = self::disk(&dir, &programs, None, &[])?;
+    let keys = build_as(device, "testkeys", false)?;
+    let keys = fs::read(&keys).map_err(|e| format!("{}: {e}", keys.display()))?;
+    let (disk_keys, _) = self::disk(&dir, &programs, Some(true), &keys_vendor(keys))?;
     println!(
         "virt: kernel {} MiB (from boot v4), vendor ramdisk {} KiB + Lumen's {} KiB as {packing:?} (init_boot v4), \
          bootconfig {} bytes",
@@ -353,8 +427,15 @@ pub fn run(device: &str) -> R<()> {
         ("one byte of the programs partition's hash tree changed", Disk::Tampered),
         ("no partition for Lumen's programs: they lie at the end of the data partition", Disk::InData),
         ("that phone before set-up: nothing at the end of the data partition yet", Disk::InDataEmpty),
+        ("a key store in the secure world: a new PIN, its data kept there", Disk::Keys),
+        ("that phone again, its software newer: a wrong PIN, the right one", Disk::KeysAgain),
+        ("that phone's storage in another phone", Disk::KeysElsewhere),
     ];
-    for (name, kind) in runs {
+    // `LUMEN_VIRT=keys`: only that phone, while working on it.
+    let only_keys = std::env::var("LUMEN_VIRT").as_deref() == Ok("keys");
+    // Three phones at a time, each with a disk of its own; the starts of one disk come one after the other.
+    let one = |name: &str, kind: Disk| -> R<String> {
+        use std::fmt::Write as _;
         let start = Instant::now();
         if kind == Disk::Tampered {
             use std::io::{Read, Seek, SeekFrom, Write};
@@ -368,6 +449,7 @@ pub fn run(device: &str) -> R<()> {
         let disk = match kind {
             Disk::InData => &disk_data,
             Disk::InDataEmpty => &disk_empty,
+            k if k.keys() => &disk_keys,
             _ => &disk,
         };
         let before = crate::sha256_file(disk)?;
@@ -393,13 +475,33 @@ pub fn run(device: &str) -> R<()> {
                 before.get(..16).unwrap_or("")
             ));
         }
-        println!("virt: {name}");
+        let mut said = format!("virt: {name}\n");
         for p in &proof {
-            println!("virt:   {p}");
+            let _ = writeln!(said, "virt:   {p}");
         }
-        println!("virt: {name}: ok ({} s)", start.elapsed().as_secs());
-    }
-    Ok(())
+        let _ = write!(said, "virt: {name}: ok ({} s)", start.elapsed().as_secs());
+        Ok(said)
+    };
+    let of_disk = |k: Disk| match k {
+        Disk::InData | Disk::InDataEmpty => 1,
+        k if k.keys() => 2,
+        _ => 0,
+    };
+    std::thread::scope(|s| {
+        let lane = |n: usize| {
+            let (one, runs) = (&one, &runs);
+            s.spawn(move || -> R<Vec<String>> {
+                let mine = runs.iter().filter(|(_, k)| of_disk(*k) == n && (!only_keys || k.keys()));
+                mine.map(|(name, kind)| one(name, *kind)).collect()
+            })
+        };
+        let lanes = [lane(0), lane(1), lane(2)];
+        for l in lanes {
+            let said = l.join().map_err(|_| "virt: a run panicked".to_string())??;
+            said.iter().for_each(|t| println!("{t}"));
+        }
+        Ok(())
+    })
 }
 
 /// Reads QEMU's picture of the screen (binary PPM) and says whether the splash is on it: not all one colour, and
@@ -462,10 +564,21 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         .arg(dir.join("kernel"))
         .arg("-initrd")
         .arg(dir.join(if kind == Disk::Try { "initrd-try" } else { "initrd" }))
-        .args(["-append", "console=ttyAMA0 earlycon ignore_loglevel bootconfig panic=-1"])
+        .arg("-append")
+        .arg(format!(
+            "console=ttyAMA0 earlycon ignore_loglevel bootconfig panic=-1{}",
+            match kind {
+                Disk::KeysAgain => " lumen.test.patch=2",
+                Disk::KeysElsewhere => " lumen.test.patch=2 lumen.test.phone=2",
+                _ => "",
+            }
+        ))
         .arg("-drive")
         .arg(format!("if=none,file={},format=raw,id=d0", disk.display()));
-    let monitor = dir.join("monitor.sock");
+    if kind.keys() {
+        cmd.args(["-device", "virtio-keyboard-pci"]);
+    }
+    let monitor = dir.join(format!("monitor-{}.sock", kind as u8));
     let _ = fs::remove_file(&monitor);
     if late {
         // Only the USB controller at first: the disk is plugged in once init has loaded the modules and waits.
@@ -499,12 +612,15 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     let start = Instant::now();
     let mut log = Vec::new();
     let mut plugged = None;
+    let mut typed: Option<std::thread::JoinHandle<()>> = None;
     // The storage step's last line, or the kernel giving up, ends the run.
     let ended = loop {
         match rx.recv_timeout(LIMIT.saturating_sub(start.elapsed())) {
             Ok(line) => {
                 let end = (line.contains("lumen-init: storage: done")
-                    && !matches!(kind, Disk::Try | Disk::InDataEmpty))
+                    && !matches!(kind, Disk::Try | Disk::InDataEmpty)
+                    && !kind.keys())
+                    || kind.keys() && line.contains("lumen-init: data: ")
                     || line.contains("lumen-init: set-up mode (D105): waiting")
                     || line.contains("lumen-init: set-up: ") && !line.contains("(D107)")
                     || line.contains("lumen-init: time limit reached")
@@ -533,6 +649,18 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
                         std::thread::sleep(Duration::from_millis(200));
                     }
                 }
+                // The PIN screen is up: the owner types.
+                let pins: &[&str] = match kind {
+                    Disk::Keys if line.contains("lumen-init: pin: choosing") => &[PIN, PIN],
+                    Disk::KeysAgain if line.contains("lumen-init: pin: asking") => &["1111"],
+                    // (What is typed while a PIN is checked is dropped, so the next comes after the answer.)
+                    Disk::KeysAgain if line.contains("lumen-init: pin: wrong PIN") => &[PIN],
+                    Disk::KeysElsewhere if line.contains("lumen-init: pin: asking") => &[PIN],
+                    _ => &[],
+                };
+                if !pins.is_empty() {
+                    typed = Some(type_pins(&monitor, pins));
+                }
                 log.push(line);
                 if end {
                     // A moment more for the lines right behind it (the kernel's panic text), and for the splash,
@@ -552,6 +680,10 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         }
     };
     drop(plugged);
+    // (Before QEMU goes: it reads the keys from its monitor.)
+    if let Some(t) = typed.filter(|t| t.is_finished()) {
+        let _ = t.join();
+    }
     let _ = child.kill(); // the QEMU this command started
     let _ = child.wait();
     let file = match kind {
@@ -562,6 +694,9 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         Disk::Tampered => "virt-tampered.log",
         Disk::InData => "virt-data.log",
         Disk::InDataEmpty => "virt-data-empty.log",
+        Disk::Keys => "virt-keys.log",
+        Disk::KeysAgain => "virt-keys-again.log",
+        Disk::KeysElsewhere => "virt-keys-elsewhere.log",
     };
     fs::write(logs.join(file), log.join("\n") + "\n").map_err(|e| e.to_string())?;
 
@@ -663,10 +798,51 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
             return Err("virt: vendor was not mounted from the phone's own disk".into());
         }
     }
+    if kind.keys() {
+        proof.push(line("the daemon found by the policy", &["secure world: carried by test.world"])?);
+        proof.push(line("the key store in the secure world", &["secure world: Lumen's test key store answers"])?);
+        let kept = "key under the PIN and a key in the secure world";
+        match kind {
+            Disk::Keys => proof.push(line("the new data kept by it", &["data: userdata", kept, "new key"])?),
+            Disk::KeysAgain => {
+                proof.push(line("the wrong PIN refused", &["pin: wrong"])?);
+                proof.push(line("the key brought up to date", &["secure world: the PIN's key brought up to date"])?);
+                proof.push(line("the data opened", &["data: userdata", kept])?);
+            }
+            _ => {
+                proof.push(line(
+                    "the data not opened",
+                    &["data: key kept by the secure world, which does not give it"],
+                )?);
+                if ours.iter().any(|l| l.contains("data: userdata")) {
+                    return Err("virt: the storage opened in another phone".into());
+                }
+            }
+        }
+    }
     if ours.iter().any(|l| l.contains("vendor_b") && l.contains("->")) {
         return Err("virt: the other slot's vendor was mounted".into());
     }
     Ok(proof)
+}
+
+/// Types PINs on the virtual phone's keyboard, each with Enter, at a person's pace: one key at a time, as QEMU holds
+/// each for a moment. The screen takes keys once it is drawn.
+fn type_pins(monitor: &Path, pins: &[&str]) -> std::thread::JoinHandle<()> {
+    let monitor = monitor.to_path_buf();
+    let keys: Vec<String> = pins.iter().flat_map(|p| p.chars().map(String::from).chain(["ret".to_string()])).collect();
+    std::thread::spawn(move || {
+        let Ok(mut m) = std::os::unix::net::UnixStream::connect(&monitor) else { return };
+        std::thread::sleep(Duration::from_secs(2));
+        for k in keys {
+            if m.write_all(format!("sendkey {k}\n").as_bytes()).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        // The monitor's connection stays until QEMU has read it all.
+        std::thread::sleep(Duration::from_secs(1));
+    })
 }
 
 fn generic_len(init_boot: &[u8]) -> R<usize> {

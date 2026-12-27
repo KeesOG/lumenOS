@@ -34,9 +34,11 @@ modlist.workspace = true
 lumproto.workspace = true
 pinkey.workspace = true
 props.workspace = true
+teekey.workspace = true
 text.workspace = true
 style.workspace = true
 vendorrc.workspace = true
+vintf.workspace = true
 
 [dev-dependencies]
 pngw.workspace = true

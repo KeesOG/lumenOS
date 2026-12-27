@@ -325,19 +325,29 @@ pub fn memory_for(ram_kib: u64) -> u32 {
 }
 
 /// The cost of one guess on this phone: Argon2id on 1/16 of RAM, then as many chip rounds as take `chain_ms`,
-/// measured on this chip now (the time is what the attacker pays per guess, so it is measured, not assumed).
+/// measured on this chip now (the time is what the attacker pays per guess, so it is measured, not assumed). A secure
+/// world answers in milliseconds where a chip's own engine takes microseconds: the measuring itself is held to a tenth
+/// of `chain_ms`, and a slow chip gets few rounds, each of which only it can do.
 pub fn calibrate(chip: &dyn Chip, ram_kib: u64, chain_ms: u32) -> Result<Cost, Error> {
     const SAMPLE: u32 = 256;
     let mut b = [0u8; BLOCK];
+    // The first answer may wake the chip up: not counted, or every later guess would cost less than measured.
+    chip.run(&mut b).map_err(Error::Chip)?;
+    let most = std::time::Duration::from_millis(u64::from(chain_ms / 10));
     let t = std::time::Instant::now();
-    for _ in 0..SAMPLE {
+    let mut done = 0u32;
+    while done < SAMPLE && (done < LEAST_ROUNDS || t.elapsed() < most) {
         chip.run(&mut b).map_err(Error::Chip)?;
+        done = done.saturating_add(1);
     }
-    let per_round_ns = t.elapsed().as_nanos().checked_div(u128::from(SAMPLE)).unwrap_or(1).max(1);
+    let per_round_ns = t.elapsed().as_nanos().checked_div(u128::from(done)).unwrap_or(1).max(1);
     let rounds = u128::from(chain_ms).saturating_mul(1_000_000).checked_div(per_round_ns).unwrap_or(0);
-    let rounds = rounds.clamp(1024, u128::from(MAX_ROUNDS));
+    let rounds = rounds.clamp(u128::from(LEAST_ROUNDS), u128::from(MAX_ROUNDS));
     Ok(Cost { m_kib: memory_for(ram_kib), t: 1, rounds: u32::try_from(rounds).unwrap_or(MAX_ROUNDS) })
 }
+
+/// The fewest rounds a chain through a chip has, however slow the chip.
+const LEAST_ROUNDS: u32 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -439,7 +449,19 @@ mod tests {
         assert_eq!(memory_for(1 << 20), 64 << 10);
         assert_eq!(memory_for(0), 16 << 10);
         let c = calibrate(&Fake(1), 4 << 20, 50).unwrap();
-        assert!(c.rounds >= 1024 && c.rounds <= MAX_ROUNDS);
+        assert!(c.rounds > LEAST_ROUNDS && c.rounds <= MAX_ROUNDS);
+        // A slow secure world: neither the measuring nor a guess takes long.
+        struct Slow;
+        impl Chip for Slow {
+            fn run(&self, _: &mut [u8; BLOCK]) -> io::Result<()> {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Ok(())
+            }
+        }
+        let t = std::time::Instant::now();
+        let c = calibrate(&Slow, 4 << 20, 100).unwrap();
+        assert!((LEAST_ROUNDS..=20).contains(&c.rounds), "{}", c.rounds);
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
         assert!(calibrate(&Dead, 4 << 20, 50).is_err());
     }
 
