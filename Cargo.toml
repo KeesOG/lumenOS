@@ -59,6 +59,7 @@ ui = { path = "crates/graphics/ui" }
 usbhost = { path = "tools/usbhost" }
 vendorrc = { path = "crates/vendor/vendorrc" }
 vintf = { path = "crates/vendor/vintf" }
+teekey = { path = "crates/vendor/teekey" }
 wifihal = { path = "crates/vendor/wifihal" }
 wifiproto = { path = "crates/proto/wifiproto" }
 

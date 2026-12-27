@@ -61,6 +61,7 @@ The maker's drivers. The only place where Android names and protocols may appear
 | [sm](vendor/sm) | Directory of drivers, newer kind (AIDL) |
 | [vendorrc](vendor/vendorrc) | Reads the maker's start-up scripts, device rules and security policy |
 | [vintf](vendor/vintf) | Reads which drivers a phone says it has |
+| [teekey](vendor/teekey) | A key that never leaves the secure world, through the maker's key store |
 | [wifihal](vendor/wifihal) | The maker's Wi-Fi driver |
 
 ## storage

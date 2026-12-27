@@ -1,0 +1,17 @@
+[package]
+name = "teekey"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Vendor edge (D78): a key that never leaves the phone's secure world, through the maker's key store. Written for Lumen."
+
+[dependencies]
+binder.workspace = true
+vendorrc.workspace = true
+
+[dev-dependencies]
+broken.workspace = true
+
+[lints]
+workspace = true

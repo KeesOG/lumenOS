@@ -1078,3 +1078,15 @@ its owner did, or after it ended. Not chosen: D37 alone (those drivers do not wo
 `tools/` what never reaches a phone's image. Dependencies are named once, in the root Cargo.toml. Screenshots stay with
 the maintainer; the repository has the README's two (`docs/images/`). The website is a private project of its own beside this one (maintainer, 2026-12-27). Not chosen: all crates flat,
 common in Rust, but 72 names without order tell a visitor nothing.
+
+**D149 · 2026-12-27 · The phone's secure world keeps the PIN's key, built without a phone of each kind (amends D61's
+last sentence, builds D51 (3), D57).** Maintainer chose it as a question: our own code where possible, from published sources,
+tested on the virtual phone where that can be. (1) `teekey` speaks to the maker's key store (KeyMint, Keymaster 4 and
+3) from AOSP's interfaces; a key store that says it is software counts as none (D56). (2) The maker's secure-world daemon
+runs only when that key store is used. It is told without a list of names: the service the phone's own policy puts in
+Android's `tee` domain, or a daemon the maker's own start-up starts and waits for. (3) Where the daemon's
+protocol is published (Trusty's storage proxy, OP-TEE's supplicant) Lumen does its job itself; where it is not
+(Qualcomm's `qseecomd`, Samsung's `tzdaemon`) the maker's runs, with the least it needs (D116). (4) A key is used for
+data only after it was made, used and used again on that phone; else the PIN alone keeps it, and the phone says so.
+Attacker stopped (D90): one with a copy of the storage, guessing PINs on other machines. Not chosen: waiting for a phone
+of each kind; writing `qseecomd` anew by guessing at a closed protocol (a wrong write to the secure storage stays).

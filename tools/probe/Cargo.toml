@@ -22,4 +22,5 @@ avb.workspace = true
 dm.workspace = true
 crypto.workspace = true
 pinkey.workspace = true
+teekey.workspace = true
 nl80211.workspace = true

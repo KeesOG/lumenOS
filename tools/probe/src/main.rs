@@ -348,6 +348,12 @@ fn main() {
             }
             return;
         }
+        Some("teekey") => {
+            if let Err(e) = tee_key() {
+                println!("teekey: {e}");
+            }
+            return;
+        }
         Some("hacc") => {
             if let Err(e) = hacc() {
                 println!("hacc: {e}");
@@ -593,6 +599,40 @@ fn pin_cost() -> Result<(), Box<dyn std::error::Error>> {
     let opened = pinkey::unwrap(b"246810", &blob, &chip)?;
     let wrong = pinkey::unwrap(b"246811", &blob, &chip);
     println!("round trip: {}  wrong PIN: {:?}", opened == key, wrong.err().map(|e| e.to_string()));
+    Ok(())
+}
+
+/// The phone's key store: a key of our own made in it, its answers, the key's end. Touches no other key.
+fn tee_key() -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Instant;
+    let Some(store) = teekey::Store::open()? else {
+        println!("this phone declares no key store");
+        return Ok(());
+    };
+    println!("{:?}: {}", store.level, store.name);
+    let at = Instant::now();
+    let blob = store.make()?;
+    println!("key made: a blob of {} bytes, {:?}", blob.len(), at.elapsed());
+    let at = Instant::now();
+    let first = store.answer(&blob, &[7; 256])?;
+    println!("one answer: {:?}", at.elapsed());
+    let same = store.answer(&blob, &[7; 256])? == first;
+    let other = store.answer(&blob, &[8; 256])? != first;
+    let second = store.make()?;
+    let own = store.answer(&second, &[7; 256])? != first;
+    println!("same question, same answer: {same}; another question: {other}; another key: {own}");
+    let at = Instant::now();
+    for _ in 0..100 {
+        store.answer(&blob, &[7; 256])?;
+    }
+    println!("100 answers: {:?}", at.elapsed());
+    let mut bad = blob.clone();
+    if let Some(b) = bad.get_mut(blob.len() / 2) {
+        *b ^= 1;
+    }
+    println!("a changed blob: {:?}", store.answer(&bad, &[7; 256]).err());
+    println!("renewed: {:?}", store.renew(&blob).map(|b| b.map(|b| b.len())));
+    println!("forgotten: {:?}, {:?}", store.forget(&blob), store.forget(&second));
     Ok(())
 }
 

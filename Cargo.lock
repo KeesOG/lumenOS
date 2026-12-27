@@ -1943,6 +1943,7 @@ dependencies = [
  "pinkey",
  "power",
  "props",
+ "teekey",
  "vendorrc",
  "vintf",
 ]
@@ -2484,6 +2485,15 @@ dependencies = [
 [[package]]
 name = "systrace"
 version = "0.1.0"
+
+[[package]]
+name = "teekey"
+version = "0.1.0"
+dependencies = [
+ "binder",
+ "broken",
+ "vendorrc",
+]
 
 [[package]]
 name = "text"

@@ -263,8 +263,7 @@ impl<'a> Reader<'a> {
     }
 
     pub fn hidl_bytes(&mut self) -> Result<Vec<u8>, BadParcel> {
-        let len = count_of(self.buffer()?)?;
-        let b = self.buffer()?;
+        let (len, b) = self.vector()?;
         b.get(..len).map(<[u8]>::to_vec).ok_or_else(|| BadParcel(format!("{len} bytes in a buffer of {}", b.len())))
     }
 
@@ -273,6 +272,7 @@ impl<'a> Reader<'a> {
     fn vector(&mut self) -> Result<(usize, &'a [u8]), BadParcel> {
         let n = count_of(self.buffer()?)?;
         if n == 0 && !self.at_object() {
+            self.no_buffer();
             return Ok((0, &[]));
         }
         Ok((n, self.buffer()?))
@@ -545,6 +545,23 @@ mod tests {
 
     fn fd_raw(n: &Native) -> i32 {
         n.fds[0]
+    }
+
+    /// As a Keymaster of the reference phone answers `begin`: an empty vector, the record of its missing buffer
+    /// (not among the objects), then a number.
+    #[test]
+    fn what_follows_an_empty_vector_is_read_in_its_place() {
+        let mut p = Parcel::new();
+        p.buffer(header(&[], 0), None);
+        for word in [crate::sys::TYPE_PTR, 1, 0, 0, 0, 0, 0, 0, 0, 0] {
+            p.u32(word);
+        }
+        p.u64(0x0495_9d48_2430_abc3);
+        let mut r = read_back(&p);
+        assert_eq!(r.hidl_vec_raw().unwrap(), (0, &[][..]));
+        assert_eq!(r.u64().unwrap(), 0x0495_9d48_2430_abc3);
+        assert_eq!(read_back(&p).hidl_bytes().unwrap(), Vec::<u8>::new());
+        assert!(!r.no_buffer(), "nothing left");
     }
 
     #[test]

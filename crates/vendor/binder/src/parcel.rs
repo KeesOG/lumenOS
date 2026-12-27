@@ -185,6 +185,7 @@ pub enum Object<'a> {
 }
 
 /// Reading a parcel. `data` and `offsets` live in the driver's mapping (or a test's memory).
+#[derive(Clone)]
 pub struct Reader<'a> {
     data: &'a [u8],
     offsets: &'a [u64],
@@ -356,6 +357,20 @@ impl<'a> Reader<'a> {
     /// Whether the next object starts here.
     pub fn at_object(&self) -> bool {
         self.offsets.get(self.next) == Some(&(self.pos as u64))
+    }
+
+    /// Passes over the record of a buffer that is not there: libhwbinder writes one for an empty vector's elements
+    /// (a null pointer, no length) without listing it as an object, so it reads as plain bytes. False: none here.
+    pub fn no_buffer(&mut self) -> bool {
+        let start = self.pos;
+        if !self.at_object()
+            && let Ok(o) = self.read_struct::<BufferObj>()
+            && (o.kind, o.buffer, o.length) == (sys::TYPE_PTR, 0, 0)
+        {
+            return true;
+        }
+        self.pos = start;
+        false
     }
 
     /// The next object as a scatter-gather buffer.
