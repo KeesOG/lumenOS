@@ -1,5 +1,6 @@
 //! Saved networks (W1 piece 5): the ones joined before, joined again on their own. One file on /data (encrypted
-//! userdata, A2), the service's alone (0600, its directory 0700). Lines `<name hex> <password hex | ->`.
+//! userdata, A2), the service's alone (0600, its directory 0700). Lines `<name hex> <password hex | ->`,
+//! then ` hidden` for a network no scan shows.
 //!
 //! Read back as foreign bytes all the same (a broken line is skipped, the count is bounded).
 use std::io::Write;
@@ -16,6 +17,8 @@ pub struct Entry {
     pub name: Vec<u8>,
     /// None: an open network.
     pub password: Option<String>,
+    /// No scan showed it when it was joined: it is asked for by name.
+    pub hidden: bool,
     /// The supplicant's id for it, once given to the supplicant (not stored).
     pub id: Option<u32>,
 }
@@ -41,9 +44,9 @@ impl Saved {
     }
 
     /// Adds or replaces `name`; returns the replaced entry (its supplicant id is to be removed).
-    pub fn put(&mut self, name: &[u8], password: Option<&str>) -> Option<Entry> {
+    pub fn put(&mut self, name: &[u8], password: Option<&str>, hidden: bool) -> Option<Entry> {
         let old = self.remove(name);
-        self.list.push(Entry { name: name.to_vec(), password: password.map(String::from), id: None });
+        self.list.push(Entry { name: name.to_vec(), password: password.map(String::from), hidden, id: None });
         old
     }
 
@@ -66,7 +69,10 @@ impl Saved {
 
 fn text(list: &[Entry]) -> String {
     list.iter()
-        .map(|e| format!("{} {}\n", hex(&e.name), e.password.as_deref().map_or("-".into(), |p| hex(p.as_bytes()))))
+        .map(|e| {
+            let password = e.password.as_deref().map_or("-".into(), |p| hex(p.as_bytes()));
+            format!("{} {password}{}\n", hex(&e.name), if e.hidden { " hidden" } else { "" })
+        })
         .collect()
 }
 
@@ -74,12 +80,13 @@ fn parse(text: &str) -> Vec<Entry> {
     text.lines()
         .filter_map(|l| {
             let (n, p) = l.split_once(' ')?;
+            let (p, hidden) = p.strip_suffix(" hidden").map_or((p, false), |p| (p, true));
             let name = unhex(n).filter(|n| (1..=32).contains(&n.len()))?;
             let password = match p {
                 "-" => None,
                 p => Some(String::from_utf8(unhex(p)?).ok()?),
             };
-            Some(Entry { name, password, id: None })
+            Some(Entry { name, password, hidden, id: None })
         })
         .take(MAX)
         .collect()
@@ -92,8 +99,8 @@ mod tests {
     #[test]
     fn round_trip() {
         let list = vec![
-            Entry { name: b"home".to_vec(), password: Some("pass word\"1".into()), id: None },
-            Entry { name: b"cafe".to_vec(), password: None, id: None },
+            Entry { name: b"home".to_vec(), password: Some("pass word\"1".into()), hidden: true, id: None },
+            Entry { name: b"cafe".to_vec(), password: None, hidden: false, id: None },
         ];
         assert_eq!(parse(&text(&list)), list);
     }
@@ -101,7 +108,7 @@ mod tests {
     #[test]
     fn broken_lines() {
         let t = "\n686f6d65\nzz -\n -\n686f6d65 zz\n686f6d65 ff\n0000000000000000000000000000000000000000000000000000000000000000ff -\n61 -\n";
-        assert_eq!(parse(t), [Entry { name: b"a".to_vec(), password: None, id: None }]);
+        assert_eq!(parse(t), [Entry { name: b"a".to_vec(), password: None, hidden: false, id: None }]);
         let many: String = (0..1000).map(|_| "61 -\n").collect();
         assert_eq!(parse(&many).len(), MAX);
     }
@@ -109,9 +116,9 @@ mod tests {
     #[test]
     fn put_replaces() {
         let mut s = Saved { path: PathBuf::new(), list: vec![] };
-        assert!(s.put(b"a", None).is_none());
+        assert!(s.put(b"a", None, false).is_none());
         s.list[0].id = Some(3);
-        assert_eq!(s.put(b"a", Some("12345678")).and_then(|e| e.id), Some(3));
+        assert_eq!(s.put(b"a", Some("12345678"), false).and_then(|e| e.id), Some(3));
         assert_eq!(s.list.len(), 1);
         assert_eq!(s.get(b"a").and_then(|e| e.password.as_deref()), Some("12345678"));
     }

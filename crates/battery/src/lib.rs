@@ -47,6 +47,8 @@ impl Battery {
     pub const LOW: u8 = 15;
     /// Charge at or under which the warning is urgent.
     pub const CRITICAL: u8 = 5;
+    /// Degrees Celsius over which the phone turns itself off (Android's `config_shutdownBatteryTemperature`).
+    pub const MAX_C: f32 = 68.0;
 
     /// Charging or full on power: the charge is not going down.
     pub fn on_power(&self) -> bool {
@@ -62,6 +64,12 @@ impl Battery {
     /// charge (a gauge not ready) is never empty.
     pub fn empty(&self) -> bool {
         !self.on_power() && self.percent == Some(0)
+    }
+
+    /// Over the heat at which Android's battery service turns a phone off, whatever feeds it: past it a cell is in
+    /// danger. A floor for every phone, under what its maker's own drivers do before it.
+    pub fn too_hot(&self) -> bool {
+        self.temp_c.is_some_and(|t| t > Self::MAX_C)
     }
 
     /// Health that is not good (None for "Good", "Unknown" or none reported).
@@ -111,6 +119,12 @@ fn supplies(root: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
+/// Whether a supply of kernel type `ty` feeds the phone: mains, any kind of USB, wireless or a dock. Makers have types
+/// of their own for others (Samsung's `OTG` is the phone feeding something else).
+fn feeds(ty: &str) -> bool {
+    matches!(ty, "Mains" | "Wireless" | "Dock" | "BrickID") || ty.starts_with("USB")
+}
+
 /// The battery under `root` ([`CLASS`] on a phone), or None when the phone reports none.
 pub fn read(root: &Path) -> Option<Battery> {
     let all = supplies(root);
@@ -118,8 +132,11 @@ pub fn read(root: &Path) -> Option<Battery> {
     let text = fs::read_to_string(dir.join("uevent")).ok()?;
     let plugged = all
         .iter()
-        .filter(|(_, ty)| ty != "Battery")
-        .any(|(d, _)| fs::read_to_string(d.join("online")).is_ok_and(|o| o.trim() == "1"));
+        .filter(|(_, ty)| feeds(ty))
+        // (`Device`: the supply of something attached, a pen or a pad.)
+        .filter(|(d, _)| fs::read_to_string(d.join("scope")).map_or(true, |s| s.trim() != "Device"))
+        // 1 is on at a fixed voltage, 2 at one the phone sets (USB PD's programmable supplies).
+        .any(|(d, _)| fs::read_to_string(d.join("online")).is_ok_and(|o| o.trim().parse().is_ok_and(|n: u32| n > 0)));
     Some(parse(&text, plugged))
 }
 
@@ -166,6 +183,32 @@ mod tests {
         assert!(!parse("POWER_SUPPLY_STATUS=Charging\nPOWER_SUPPLY_CAPACITY=0\n", false).empty(), "charging");
         assert!(!parse("POWER_SUPPLY_STATUS=Discharging\nPOWER_SUPPLY_CAPACITY=1\n", false).empty());
         assert!(!parse("POWER_SUPPLY_STATUS=Discharging\nPOWER_SUPPLY_CAPACITY=-1\n", false).empty(), "unknown");
+    }
+
+    #[test]
+    fn what_feeds_the_phone() {
+        assert!(["Mains", "USB", "USB_PD", "USB_HVDCP", "Wireless", "Dock"].iter().all(|t| feeds(t)));
+        assert!(!["OTG", "Battery", "BMS", "UPS", ""].iter().any(|t| feeds(t)));
+        let root = std::env::temp_dir().join(format!("lumen-supplies-{}", std::process::id()));
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            fs::create_dir_all(root.join(name)).unwrap();
+            files.iter().for_each(|(f, t)| fs::write(root.join(name).join(f), t).unwrap());
+        };
+        supply("battery", &[("type", "Battery\n"), ("uevent", "POWER_SUPPLY_STATUS=Discharging\n")]);
+        supply("otg", &[("type", "OTG\n"), ("online", "1\n")]);
+        supply("pen", &[("type", "USB\n"), ("online", "1\n"), ("scope", "Device\n")]);
+        supply("usb", &[("type", "USB\n"), ("online", "0\n")]);
+        assert!(!read(&root).unwrap().plugged);
+        supply("usb", &[("online", "2\n")]);
+        assert!(read(&root).unwrap().plugged, "programmable supply");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn too_hot_whatever_feeds_it() {
+        let at = |t: i32| parse(&format!("POWER_SUPPLY_STATUS=Charging\nPOWER_SUPPLY_TEMP={t}\n"), true);
+        assert!(at(681).too_hot() && !at(680).too_hot() && !at(-100).too_hot());
+        assert!(!parse("POWER_SUPPLY_STATUS=Charging\n", true).too_hot(), "no reading");
     }
 
     #[test]

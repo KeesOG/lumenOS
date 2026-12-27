@@ -250,13 +250,24 @@ impl VendorBoot {
         let Some(path) = vendorrc::fstab::find(&hw) else { return log("vendor data: no vendor fstab") };
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let (mut done, mut copies) = (vec![], 0);
-        for e in vendorrc::fstab::vendor_data(&text) {
+        let mut places: Vec<String> = vec![];
+        let slot = self.props.get("ro.boot.slot_suffix").unwrap_or_default();
+        for e in vendorrc::fstab::vendor_data(&text, &slot) {
+            // (A place may have a line for each filesystem it could hold: the first that mounts.)
+            if places.contains(&e.mount_point) {
+                continue;
+            }
             let dev = format!("/dev/block/by-name/{}", e.partition);
             let r = lsys::block_read_only(&dev)
                 .and_then(|()| std::fs::create_dir_all(&e.mount_point))
-                .and_then(|()| lsys::mount_fs(&dev, &e.mount_point, &e.fs_type, MS_RDONLY_DATA, "noload"));
+                .and_then(|()| lsys::mount_fs(&dev, &e.mount_point, &e.fs_type, MS_RDONLY_DATA, &e.options));
             match r {
+                Ok(()) if e.fixed => {
+                    places.push(e.mount_point);
+                    done.push(e.partition)
+                }
                 Ok(()) => {
+                    places.push(e.mount_point.clone());
                     if let Err(err) = writable_copy(&e.partition, &e.mount_point) {
                         log(&format!("vendor data: {}: no writable copy over it: {err}", e.partition));
                     } else {

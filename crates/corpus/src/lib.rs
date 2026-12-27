@@ -534,7 +534,7 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
     match vendorrc::fstab::find_in(root, &hw) {
         Some(p) => {
             let text = std::fs::read_to_string(&p).unwrap_or_default();
-            let data: Vec<String> = vendorrc::fstab::vendor_data(&text)
+            let data: Vec<String> = vendorrc::fstab::vendor_data(&text, "")
                 .into_iter()
                 .map(|e| format!("{}→{}", e.partition, e.mount_point))
                 .collect();

@@ -721,3 +721,41 @@ D41; D43's benchmark any time. Each gets a task file in docs/tasks/ when started
    sized by those bytes. N2's fuzz tests enforce it.
 7. **Frame pipeline scaling** (P1) and, when measured, moving layer painting off the compose thread (paint ahead,
    D36, already has the shape: a worker paints, the compose thread only composites).
+
+## Audit of the driver system, 2026-12-27 (V)
+
+Asked by the maintainer: is the bring-up of makers' drivers right for all phones, held against published source. Five
+readers, one part each, against AOSP at several releases, makers' kernels and LineageOS trees; counted over the corpus
+(393 folders: 15 stock phones, 378 LineageOS trees, so a count says "the phone's files ask for it", not "seen failing").
+Nothing below ran on a second phone. "Fixed" means built, tested on files, and the reference phone starts as before.
+
+AOSP = android.googlesource.com/platform, LOS = github.com/LineageOS.
+
+| # | Where | What fails | Phones | State, source |
+|---|---|---|---|---|
+| V1 | `gles` `find_driver` | A GPU driver in one file (`libGLES_mali.so`) is never found: no screen. | 62 | Open, CRITICAL, next. AOSP `frameworks/native` `opengl/libs/EGL/Loader.cpp` (8.0 to main): `libGLES_X` before the split names |
+| V2 | `props` `boot.rs` | A bootconfig list (`"a", "b"`) keeps its quotes: the disk is not recognised, the phone does not start. | newer MediaTek | Open, CRITICAL. AOSP `system/core` `fs_mgr/fs_mgr_fstab.cpp` (12, 14) |
+| V3 | `init` `storage.rs` | `/vendor_dlkm`, `/odm_dlkm`, `/odm` are refused where the ramdisk of `vendor_boot` already has files there: their modules never load. | 3 of 5 images; up to 84 | Open, CRITICAL. LOS `android_device_google_zuma` `BoardConfig-common.mk` |
+| V4 | `init` `kmods.rs` | `system_dlkm` is never loaded; Wi-Fi modules need `rfkill` from it (Pixel 9). | 94 name it | Open, HIGH |
+| V5 | `init` modules | Modules named only by scripts or `init.insmod.*.cfg` are not loaded (touch, sound, Wi-Fi). | 210 | Open, HIGH (part of U3) |
+| V6 | `wifid` | The first wireless interface by name was taken: `p2p0` before `wlan0`. | 276 name `p2p0` | Fixed: the maker's `wifi.interface`, else `wlan0`. AOSP `hardware/interfaces` `wifi_chip.cpp` (10, main) |
+| V7 | `wifihal`, `vendorrc::wifi` | Wi-Fi drivers and supplicants with AIDL only are not spoken to. | 5 of 15 | Open, HIGH. AOSP `compatibility_matrix.8.xml` |
+| V8 | `vendorrc::fstab` | The chips' firmware partitions (`/vendor/firmware_mnt`, `/vendor/dsp`, `/efs`, `/persist`) were not mounted; `noload` was given to every filesystem; `slotselect` was ignored. | 286; 108; 29 | Fixed: all places of the maker's own, read-only, each filesystem's own options, the slot's partition. LOS `fstab.qcom` of OnePlus, Xiaomi, Motorola; Google crosshatch |
+| V9 | `init` | Qualcomm's helpers (`rmt_storage`, `tftp_server`, `pd-mapper`) never start: Wi-Fi of chips whose radio runs on the modem. | 258 to 282 ship them | DECISION: it means running the modem (DRIVERS §8) |
+| V10 | `init` | The secure world's daemon (`qseecomd`, `tzdaemon`) is not started for the key store. | up to 351 | Open, HIGH. Google crosshatch `init.hardware.rc` line 77 |
+| V11 | `init` heat | (a) thermal daemons written as `/system/vendor/bin/…` were skipped; (b) Unisoc's by its labels; (c) limits inside the thermal HAL (Pixel); (d) no floor of Lumen's own. | 67; 2; 25; all | (a), (d) fixed: that path is `/vendor`; over 68 °C at the battery the phone turns off (AOSP `BatteryService`). (b), (c) open, HIGH |
+| V12 | `init` `devnodes.rs` | Block devices lie in `/dev` and not `/dev/block`; no `/dev/block/platform/…/by-name`; UFS RPMB has another name. | 320; 188 | Open, HIGH. AOSP `init/devices.cpp` (8.1 to main) |
+| V13 | `vendorrc` scripts | `override`, `setenv` and the event `zygote-start` were ignored; the hardware's own script was read last. | 77; 69; 51 | Fixed as AOSP `init` has it |
+| V14 | `init` | A shell on the maker's own partition could be started by a maker's block (D63). | 24 | Fixed: refused by its label |
+| V15 | `init` | `init.svc.<name>` is never set; `ro.product.*` not derived; `odm`'s properties lose from `vendor`'s; `import` in property files skipped; `task_profiles` ignored; drivers in APEXes refused. | 389; 15 of 15; 6; 3; 324; 26 | Open, MEDIUM. AOSP `init/service.cpp`, `property_service.cpp` |
+| V16 | `composer` | Buffers are not marked as client target: Qualcomm leaves them uncompressed. Screenshots read them with the processor, which compressed ones do not allow. | 278 | Open, MEDIUM: the screenshot first. LOS `android_hardware_qcom_sm8150_display` `gr_utils.cpp` |
+| V17 | `screen` | A panel mounted turned is shown sideways. | 18 | Open. AOSP SurfaceFlinger `primary_display_orientation` |
+| V18 | `wifid` | Every saved network was called by name in each scan, which tells all near the phone where it has been. | all | Fixed: only one that no scan showed when it was joined. A hidden network saved before this must be joined once more |
+| V19 | `wifid` | WPA3's word is sent to supplicants that may not know it (Android 8, 9); no country code is set. | not counted; 48 | Open |
+| V20 | `battery` | Fast chargers with a programmable voltage (`online` 2) read as unplugged; Samsung's `OTG` as plugged. | not counted | Fixed. AOSP `BatteryMonitor.cpp`, mainline `tcpm.c` |
+| V21 | `sensors` | 10 of the 15 stock phones have the 2.x or AIDL sensor interface, which is not spoken. | 10 of 15 | Open (D130): only the light's tilt is lost |
+| V22 | shell vibration | Qualcomm's `qti-haptics` refuses the rumble it is given. | not counted | Open |
+| V23 | installer, `init` | A phone in the middle of an Android update (snapshots not merged) is mapped wrongly. | up to 218 | Open: the installer must refuse it |
+| V24 | makers' shell scripts | Processor tuning and a few plain writes in them are lost (D63). | 373 | Open: the plain writes and `modprobe` in our own code |
+| V25 | `power` | The processor floor is judged by a value that newer kernels change a moment later. | not counted | Open |
+| V26 | start pictures (KMS) | The picture may go black between start and shell when the card is closed. | not counted | Open: try on the virtual phone |

@@ -256,13 +256,14 @@ pub fn unescape(s: &str) -> Vec<u8> {
 }
 
 /// A network to join, as `SET_NETWORK` lines: the name in hex (any bytes), WPA2/WPA3 personal with the passphrase
-/// (the supplicant derives the keys: D16, crypto is never ours), or open. Err: a passphrase WPA cannot take.
-pub fn network(ssid: &[u8], passphrase: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+/// (the supplicant derives the keys: D16, crypto is never ours), or open; a `hidden` one is asked for by name in each
+/// scan. Err: a passphrase WPA cannot take.
+pub fn network(ssid: &[u8], passphrase: Option<&str>, hidden: bool) -> Result<Vec<(&'static str, String)>, String> {
     if ssid.is_empty() || ssid.len() > 32 {
         return Err(format!("a network name is 1 to 32 bytes, not {}", ssid.len()));
     }
     let hex: String = ssid.iter().map(|b| format!("{b:02x}")).collect();
-    let mut v = vec![("ssid", hex), ("scan_ssid", "1".into())];
+    let mut v = vec![("ssid", hex), ("scan_ssid", if hidden { "1" } else { "0" }.into())];
     match passphrase {
         None => v.push(("key_mgmt", "NONE".into())),
         Some(p) => {
@@ -359,15 +360,17 @@ mod tests {
 
     #[test]
     fn networks() {
-        let n = network(b"Home", Some("password1")).unwrap();
+        let n = network(b"Home", Some("password1"), false).unwrap();
         assert_eq!(n[0], ("ssid", "486f6d65".to_string()));
+        assert_eq!(n[1], ("scan_ssid", "0".to_string()), "its name is not called out");
+        assert_eq!(network(b"Home", None, true).unwrap()[1].1, "1");
         assert!(n.contains(&("psk", "\"password1\"".to_string())));
-        assert!(network(b"Home", None).unwrap().contains(&("key_mgmt", "NONE".to_string())));
-        assert!(network(b"", None).is_err());
-        assert!(network(&[0; 33], None).is_err());
-        assert!(network(b"x", Some("short")).is_err());
-        assert!(network(b"x", Some("new\nline!!")).is_err());
-        assert!(network(b"x", Some(&"a".repeat(64))).is_err());
+        assert!(network(b"Home", None, false).unwrap().contains(&("key_mgmt", "NONE".to_string())));
+        assert!(network(b"", None, false).is_err());
+        assert!(network(&[0; 33], None, false).is_err());
+        assert!(network(b"x", Some("short"), false).is_err());
+        assert!(network(b"x", Some("new\nline!!"), false).is_err());
+        assert!(network(b"x", Some(&"a".repeat(64)), false).is_err());
     }
 
     #[test]

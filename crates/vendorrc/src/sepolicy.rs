@@ -839,9 +839,14 @@ impl Rules {
             && s.classes.iter().any(|c| BOOT_CLASSES.contains(&c.as_str()));
         let path = s.argv.first().filter(|_| boots)?;
         let domain = self.domain_of_start(path, s.seclabel.as_deref())?;
-        let own =
-            !self.policy.is_a(&domain, HAL_SERVERS) && !self.files.label(path).is_some_and(|l| SHELLS.contains(&l));
+        let own = !self.policy.is_a(&domain, HAL_SERVERS) && !self.is_shell(path);
         own.then_some(domain)
+    }
+
+    /// Whether the program at `path` is a shell or a tool box by the phone's own labels: Android's, wherever it lies
+    /// (makers ship a copy on their own partition), so never run (D63).
+    pub fn is_shell(&self, path: &str) -> bool {
+        self.files.label(path).is_some_and(|l| SHELLS.contains(&l))
     }
 
     /// The domain a process of `from` enters when it runs the program at `path`: the policy's transition, else

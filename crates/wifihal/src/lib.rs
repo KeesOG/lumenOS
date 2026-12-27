@@ -31,6 +31,18 @@ const SUCCESS: u32 = 0;
 const STATUS_SIZE: usize = 24;
 const DESC_LEN_AT: usize = 16;
 
+/// Which of the chip's network interfaces is for joining networks. A driver may make more (`p2p0`, `wifi-aware0`:
+/// Qualcomm, Samsung); the vendor names its own, else it is `wlan0`, as Android's Wi-Fi HAL has it.
+pub fn station(made: &[String]) -> Option<&String> {
+    let named = vendorrc::props::prop("wifi.interface");
+    pick(made, named.as_deref())
+}
+
+fn pick<'a>(made: &'a [String], named: Option<&str>) -> Option<&'a String> {
+    let is = |n: &str| made.iter().find(|m| *m == n);
+    named.and_then(is).or_else(|| is("wlan0")).or(made.first())
+}
+
 /// The Wi-Fi chip, through the vendor's HAL.
 pub struct Chip {
     _sm: ServiceManager,
@@ -117,6 +129,16 @@ fn word(b: &[u8], at: usize) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interface_for_joining_is_not_the_first_by_name() {
+        let made = ["p2p0", "wifi-aware0", "wlan0", "wlan1"].map(String::from);
+        assert_eq!(pick(&made, None).unwrap(), "wlan0");
+        assert_eq!(pick(&made, Some("wlan1")).unwrap(), "wlan1");
+        assert_eq!(pick(&made, Some("gone0")).unwrap(), "wlan0");
+        assert_eq!(pick(&["wlp1s0".to_string()], None).unwrap(), "wlp1s0");
+        assert!(pick(&[], Some("wlan0")).is_none());
+    }
 
     #[test]
     fn words_of_a_status_struct() {

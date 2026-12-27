@@ -20,8 +20,19 @@ fn apex_etc(name: &str) -> PathBuf {
 
 /// The boot events Android's init raises in a normal boot, in order (`late-init` raises the ones after it); Lumen
 /// raises them too (D77). A charging boot raises `early-init`, `init`, then [`CHARGER`].
-pub const BOOT_EVENTS: [&str; 10] =
-    ["early-init", "init", "late-init", "early-fs", "fs", "post-fs", "late-fs", "post-fs-data", "early-boot", "boot"];
+pub const BOOT_EVENTS: [&str; 11] = [
+    "early-init",
+    "init",
+    "late-init",
+    "early-fs",
+    "fs",
+    "post-fs",
+    "late-fs",
+    "post-fs-data",
+    "zygote-start",
+    "early-boot",
+    "boot",
+];
 /// What Android's own init makes on `/data` for the vendor at `post-fs-data`, before the vendor's blocks for that
 /// event run (they make their directories inside these). Lumen does it too (D77), as script lines.
 pub const PLATFORM_DATA: [&str; 6] = [
@@ -49,6 +60,10 @@ pub struct Service {
     pub classes: Vec<String>,
     pub oneshot: bool,
     pub disabled: bool,
+    /// Takes the place of a service of the same name read before it.
+    pub overrides: bool,
+    /// From `setenv`: the program's environment, by name.
+    pub env: Vec<(String, String)>,
     /// From `interface` lines: HIDL `pkg@M.m::IFoo/instance`, AIDL `pkg.IFoo/instance`.
     pub interfaces: Vec<String>,
     /// For HAL binaries without `interface` lines: the HIDL interfaces the binary registers (`pkg@M.m::IFoo`),
@@ -267,9 +282,16 @@ impl Scripts {
                 [] => continue,
                 [first, name, argv @ ..] if first == "service" && !argv.is_empty() => {
                     section = Section::Service(self.services.len());
+                    let mut argv = argv.to_vec();
+                    // (Older scripts name the vendor partition by Android's link to it.)
+                    if let Some(p) = argv.first_mut()
+                        && let Some(rest) = p.strip_prefix("/system/vendor/")
+                    {
+                        *p = format!("/vendor/{rest}");
+                    }
                     self.services.push(Service {
                         name: name.clone(),
-                        argv: argv.to_vec(),
+                        argv,
                         file: file.to_string(),
                         ..Service::default()
                     });
@@ -298,10 +320,28 @@ impl Scripts {
                 },
             }
         }
+        self.one_of_each();
     }
 
-    /// The scripts init reads for the vendor: each of `dirs` (files by name), then
-    /// `<dirs[0]>/hw/init.<hardware>.rc`; a file's imports are read right after it, each file once. `prop` expands
+    /// One service of each name, as Android's init keeps them: the first read, unless a later one says `override`.
+    fn one_of_each(&mut self) {
+        let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut kept: Vec<Service> = Vec::with_capacity(self.services.len());
+        for s in std::mem::take(&mut self.services) {
+            match at.get(&s.name).and_then(|i| kept.get_mut(*i)) {
+                Some(old) if s.overrides => *old = s,
+                Some(_) => {}
+                None => {
+                    at.insert(s.name.clone(), kept.len());
+                    kept.push(s);
+                }
+            }
+        }
+        self.services = kept;
+    }
+
+    /// The scripts init reads for the vendor: `<dirs[0]>/hw/init.<hardware>.rc` (Android's own first script imports
+    /// it), then each of `dirs` (files by name); a file's imports are read right after it, each file once. `prop` expands
     /// `${…}`.
     pub fn load(dirs: &[&Path], hardware: Option<&str>, prop: &dyn Fn(&str) -> Option<String>) -> Scripts {
         Scripts::load_in(Path::new("/"), dirs, hardware, prop)
@@ -316,6 +356,9 @@ impl Scripts {
         prop: &dyn Fn(&str) -> Option<String>,
     ) -> Scripts {
         let mut queue: VecDeque<PathBuf> = VecDeque::new();
+        if let (Some(h), Some(d)) = (hardware, dirs.first()) {
+            queue.push_back(d.join("hw").join(format!("init.{h}.rc")));
+        }
         for d in dirs {
             let mut v: Vec<PathBuf> = std::fs::read_dir(d)
                 .into_iter()
@@ -326,9 +369,6 @@ impl Scripts {
                 .collect();
             v.sort();
             queue.extend(v);
-        }
-        if let (Some(h), Some(d)) = (hardware, dirs.first()) {
-            queue.push_back(d.join("hw").join(format!("init.{h}.rc")));
         }
         let mut s = Scripts::default();
         let mut read: Vec<PathBuf> = vec![];
@@ -433,6 +473,8 @@ fn option(s: &mut Service, w: &[String]) {
         ("class", c) => s.classes = c.to_vec(),
         ("oneshot", []) => s.oneshot = true,
         ("disabled", []) => s.disabled = true,
+        ("override", []) => s.overrides = true,
+        ("setenv", [k, v]) if !k.is_empty() && !k.contains('=') => s.env.push((k.clone(), v.clone())),
         ("interface", [kind, name]) if kind == "aidl" => s.interfaces.push(name.clone()),
         ("interface", [fq, instance]) => s.interfaces.push(format!("{fq}/{instance}")),
         ("socket", w) => s.sockets.extend(Socket::parse(w)),
@@ -522,6 +564,7 @@ impl Service {
         let (bin, args) = self.argv.split_first().ok_or_else(|| format!("service {}: no program", self.name))?;
         let mut cmd = std::process::Command::new(bin);
         cmd.args(args).current_dir("/").stdin(std::process::Stdio::null());
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         let mut socks = Vec::new();
         for s in &self.sockets {
             let fd = s.make(names)?;
@@ -615,6 +658,25 @@ pub fn apply_ownership(lines: &[Vec<String>], names: &Names, root: &Path) -> (us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_is_replaced_only_by_one_that_says_so() {
+        let mut s = Scripts::default();
+        s.parse(
+            "a.rc",
+            "service one /system/vendor/bin/a\nservice two /vendor/bin/b\n    setenv LIMIT 5\n    setenv A=B c\n",
+        );
+        s.parse(
+            "b.rc",
+            "service one /vendor/bin/later\nservice two /odm/bin/better\n    override\n    setenv X \"a b\"\n",
+        );
+        let program = |n: &str| s.service(n).and_then(|s| s.argv.first().cloned()).unwrap();
+        assert_eq!(
+            (s.services.len(), program("one"), program("two")),
+            (2, "/vendor/bin/a".into(), "/odm/bin/better".into())
+        );
+        assert_eq!(s.service("two").unwrap().env, [("X".to_string(), "a b".to_string())]);
+    }
 
     #[test]
     fn a_pid_file_is_a_plain_file_and_a_pipe_never_holds_the_start() {
@@ -828,7 +890,7 @@ service vendor.composer-hal /apex/com.v.gfx/bin/hw/composer
         let prop = |n: &str| (n == "ro.v").then(|| "one".to_string());
         let s = Scripts::load(&[init.as_path()], Some("mt"), &prop);
         let names: Vec<&str> = s.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["a", "o", "b", "h"]);
+        assert_eq!(names, ["h", "a", "o", "b"]);
 
         w(&root.join("dev/node"), "");
         let line = |m: &str, p: &str| vec!["chmod".to_string(), m.to_string(), p.to_string()];

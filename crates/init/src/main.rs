@@ -456,8 +456,14 @@ pub(crate) fn battery_changed() {
     thread::spawn(|| {
         loop {
             BATTERY.store(1, SeqCst);
-            if battery::read(std::path::Path::new(battery::CLASS)).is_some_and(|b| b.empty()) {
-                log("battery empty (0%, nothing feeding it)");
+            let now = battery::read(std::path::Path::new(battery::CLASS));
+            let why = match &now {
+                Some(b) if b.empty() => Some("battery empty (0%, nothing feeding it)"),
+                Some(b) if b.too_hot() => Some("battery over 68 °C: the phone turns off"),
+                _ => None,
+            };
+            if let Some(why) = why {
+                log(why);
                 post(Work::Power(power::ctl::Request::Empty));
             }
             if BATTERY.compare_exchange(1, 0, SeqCst, SeqCst).is_ok() {

@@ -166,7 +166,7 @@ impl Radio {
         if !chip.is_on()? {
             chip.power_on()?.map_err(|e| e.to_string())?;
         }
-        let iface = wireless().into_iter().next().ok_or("the chip made no wireless interface")?;
+        let iface = wifihal::station(&wireless()).cloned().ok_or("the chip made no wireless interface")?;
         let sup = wifihal::Supplicant::start(Path::new(wifiproto::DIR))?.ok_or("this phone has no supplicant")?;
         let ctrl = wpa::Ctrl::open(&sup.control)?;
         let events = wpa::Ctrl::open(&sup.control)?;
@@ -181,7 +181,7 @@ impl Radio {
         // The networks are ours to give: none but the saved ones.
         r.ok("REMOVE_NETWORK all")?;
         for e in &mut saved.list {
-            match r.add(&e.name, e.password.as_deref()) {
+            match r.add(&e.name, e.password.as_deref(), e.hidden) {
                 Ok(id) => e.id = Some(id),
                 Err(err) => println!("wifid: saved network {}: {err}", String::from_utf8_lossy(&e.name)),
             }
@@ -202,8 +202,8 @@ impl Radio {
     }
 
     /// Gives the supplicant a network, enabled (it joins it when it sees it); its id.
-    fn add(&self, name: &[u8], password: Option<&str>) -> Result<u32, String> {
-        let settings = wpa::network(name, password)?;
+    fn add(&self, name: &[u8], password: Option<&str>, hidden: bool) -> Result<u32, String> {
+        let settings = wpa::network(name, password, hidden)?;
         let id: u32 = self.request("ADD_NETWORK")?.trim().parse().map_err(|_| "ADD_NETWORK: no network id")?;
         for (k, v) in &settings {
             self.ok(&format!("SET_NETWORK {id} {k} {v}"))?;
@@ -527,13 +527,15 @@ impl Service {
 
     fn join(&mut self, stream: UnixStream, name: &[u8], password: Option<&str>) {
         let r = (|| {
-            wpa::network(name, password)?; // checked before anything changes
+            wpa::network(name, password, false)?; // checked before anything changes
             let radio = self.radio.as_ref().ok_or("Wi-Fi is off")?;
-            let mut old = self.saved.put(name, password);
+            // A network that no scan shows is asked for by name; only such a one, as that tells everyone near it.
+            let hidden = !wpa::scan_results(&radio.request("SCAN_RESULTS")?).iter().any(|s| s.ssid == name);
+            let mut old = self.saved.put(name, password, hidden);
             if let Some(id) = old.as_mut().and_then(|o| o.id.take()) {
                 radio.ok(&format!("REMOVE_NETWORK {id}"))?;
             }
-            let id = radio.add(name, password)?;
+            let id = radio.add(name, password, hidden)?;
             if let Some(e) = self.saved.list.last_mut() {
                 e.id = Some(id);
             }
@@ -730,7 +732,7 @@ impl Service {
             println!("wifid: {e}");
         }
         if let Some(mut old) = before {
-            let id = self.radio.as_ref().map(|r| r.add(&old.name, old.password.as_deref()));
+            let id = self.radio.as_ref().map(|r| r.add(&old.name, old.password.as_deref(), old.hidden));
             old.id = id.and_then(|r| r.map_err(|e| println!("wifid: the saved network: {e}")).ok());
             self.saved.list.push(old);
             if let Err(e) = self.saved.store() {

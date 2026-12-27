@@ -47,8 +47,17 @@ const ROWS: [&[(&str, Key, f32, Look)]; 5] = [
 const GAP: f32 = 10.0;
 /// Around the keys, inside their pane.
 const EDGE: f32 = 14.0;
-/// A key's height (units): well above the 48-unit touch minimum.
+/// A key's height (units) where there is room for it: well above the 48-unit touch minimum.
 const KEY: f32 = 70.0;
+/// The room the number needs over the keys, at its largest.
+const DISPLAY: f32 = 104.0;
+
+/// A key's height in a room `h` high: on a short screen lower ones, so that the number stays clear of them.
+fn key_height(h: f32) -> f32 {
+    // Over and under the page, the page's gap, the pane's edges, the gaps between five rows.
+    let around = 8.0 + 10.0 + GAP + 2.0 * EDGE + 4.0 * GAP;
+    ((h - around - DISPLAY) / ROWS.len() as f32).clamp(48.0, KEY)
+}
 
 /// A key's card and its ink, in the user's style.
 fn key_colour(look: Look) -> (Role, Role) {
@@ -71,9 +80,10 @@ fn display_size(s: &str) -> f32 {
 impl App for Calc {
     type Msg = Key;
 
-    fn view(&self, (w, _): (f32, f32)) -> View<Key> {
+    fn view(&self, (w, h): (f32, f32)) -> View<Key> {
         // Key widths from the room: four columns and three gaps across, in the pane.
         let one = ((w - 2.0 * EDGE - 3.0 * GAP) / 4.0).max(48.0);
+        let high = key_height(h);
         let key = |&(name, k, span, look): &(&str, Key, f32, Look)| {
             let (bg, fg) = key_colour(look);
             let name = if k == Key::Clear && !self.all_clear() { "C" } else { name };
@@ -82,7 +92,7 @@ impl App for Calc {
             column(vec![if look == Look::Digit { words } else { words.bold() }])
                 .cross(Cross::Center)
                 .main(Main::Center)
-                .size(one * span + GAP * (span - 1.0), KEY)
+                .size(one * span + GAP * (span - 1.0), high)
                 .fill(bg, Radius::Full)
                 // The operation that waits for its second number stays lit.
                 .selected(matches!(k, Key::Op(o) if Some(o) == self.waiting()))
@@ -105,4 +115,19 @@ impl App for Calc {
 
 pub fn main() {
     lumenapp::kit::main("calculator", Calc::new());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_leave_room_for_the_number() {
+        assert_eq!(key_height(700.0), KEY);
+        for h in [450.0, 480.0, 520.0] {
+            let keys = 5.0 * key_height(h) + 4.0 * GAP + 2.0 * EDGE + GAP + 18.0;
+            assert!(key_height(h) >= 48.0 && h - keys >= DISPLAY - 0.1, "{h}");
+        }
+        assert_eq!(key_height(100.0), 48.0, "never under a finger's size");
+    }
 }
