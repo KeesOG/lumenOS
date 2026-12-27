@@ -192,4 +192,5 @@ Painting ahead stopped at the first layer that did not fit. Now what fits behind
 the push. The gain is for every page that waits, not only the cards.
 Audit (D141). Speed: above, nothing for assembly. Flow: one counter less. Security: a page with one huge hidden layer
 can no longer hold up what the system paints ahead; a big layer still gets its turn after 30 frames, however many small
-ones come (test). Better ways: a flat colour needs no texture (B59).
+ones come (test). Better ways: a flat colour needed no
+texture as big as the screen; it takes 16 texels now, 4.3 MiB less in every state (B59). Audit of that: nothing else.

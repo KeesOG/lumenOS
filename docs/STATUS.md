@@ -24,8 +24,8 @@
    ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
-5. Whole-system audit (12-27, AUDIT.md B1–B59): home 4.42 → 2.90 s after the kernel. Open: B59 (a flat
-   colour kept as a full texture), B21, B27, B29, B30, B46, B47, B49, B54. The rest built or fixed (D144, D145).
+5. Whole-system audit (12-27, AUDIT.md B1–B59): home 4.42 → 2.90 s after the kernel. Open:
+   B21, B27, B29, B30, B46, B47, B49, B54. The rest built or fixed (D144, D145).
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

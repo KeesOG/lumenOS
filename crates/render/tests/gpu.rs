@@ -373,6 +373,22 @@ fn a_wash_dims_evenly_to_its_edges_and_a_cards_sheen_shows_no_bands() {
     for (x, y) in [(0, 0), (1, 300), (W - 1, 300), (180, 0), (180, 1), (180, H - 1), (W - 1, H - 1), (90, 500)] {
         assert_eq!(px(&shot, x, y), mid, "a wash is one colour, at {x},{y} too");
     }
+    // It is kept in a few texels: smaller, coloured and see-through it still ends at its own edges, and another size
+    // paints nothing.
+    let before = r.cache_bytes();
+    let w = s.add([40.0, 60.0], [200.0, 300.0], Paint::Wash { color: [1.0, 0.0, 0.0, 0.5] });
+    let (st, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!(st.painted, 1);
+    for (x, y) in [(40, 60), (239, 60), (40, 359), (239, 359), (140, 200)] {
+        assert!(near(px(&shot, x, y), [166, 38, 38], 2), "{x},{y}: {:?}", px(&shot, x, y));
+    }
+    for (x, y) in [(39, 200), (240, 200), (140, 59), (140, 360)] {
+        assert_eq!(px(&shot, x, y), mid, "outside it at {x},{y}");
+    }
+    s.place(w).unwrap().size = [300.0, 500.0];
+    let (st, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!((st.painted, r.cache_bytes()), (0, before), "one small slot, whatever its size");
+    assert!(near(px(&shot, 339, 559), [166, 38, 38], 2) && px(&shot, 340, 559) == mid);
     // The same dimming as a card: its sheen runs from top to bottom. A row's mean never steps from the row
     // above by more than the sheen itself climbs (well under one 8-bit level; unsmoothed it stepped by one).
     let mut s = Scene::new(Mode::Beautiful);

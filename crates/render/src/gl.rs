@@ -989,6 +989,8 @@ const SCREEN_MS: f32 = 8.0;
 const PAINT_CPU_MS: f32 = 0.3;
 /// How far the light may turn (either part of its direction) before a glass stand-in's rim is painted anew.
 const LIT_TURN: f32 = 0.08;
+/// The texels a wash is kept in, each way ([`Gles::extent_px`]).
+const WASH: i32 = 4;
 const COMPOSE_CPU_MS: f32 = 0.1;
 
 impl Gles {
@@ -1263,6 +1265,10 @@ impl Gles {
 
     /// The texels a layer's whole paint uses (its margin included), and the same in whole ones.
     fn extent_px(l: &crate::Layer, mode: Mode) -> ([f32; 2], i32, i32) {
+        // One colour: a few texels hold it at any size, so a wash that grows is not painted again.
+        if matches!(l.paint(), Paint::Wash { .. }) {
+            return ([WASH as f32; 2], WASH, WASH);
+        }
         let m = l.paint().margin(mode);
         let s = Self::texel(l);
         let used = [(l.size[0] + 2.0 * m) / s, (l.size[1] + 2.0 * m) / s];
@@ -1472,7 +1478,12 @@ impl Gles {
             let (x0, y0) = ((x - 1).max(0), (y - 1).max(0));
             (gl.glEnable)(c::SCISSOR_TEST);
             (gl.glScissor)(x0, y0, (x + w + 1).min(tw) - x0, (y + h + 1).min(th) - y0);
-            (gl.glClearColor)(0.0, 0.0, 0.0, 0.0);
+            // A wash is this clear, its border too: scaled up, its edges blend with its own colour (as a sky's do).
+            let [r, g, b, a] = match l.paint() {
+                Paint::Wash { color: [r, g, b, a] } => [r * a, g * a, b * a, *a],
+                _ => [0.0; 4],
+            };
+            (gl.glClearColor)(r, g, b, a);
             (gl.glClear)(c::COLOR_BUFFER_BIT);
             (gl.glDisable)(c::SCISSOR_TEST);
             // A sky goes on past its edges (its shader continues it): painted over the border too, a scaled-up
@@ -1490,6 +1501,8 @@ impl Gles {
         // SAFETY: GL calls on the current context; the uniforms belong to the bound programs.
         unsafe {
             match l.paint() {
+                // The clear above was it.
+                Paint::Wash { .. } => return,
                 Paint::Backdrop { top, bottom, glows } => {
                     let b = &self.backdrop;
                     (gl.glUseProgram)(b.prog);
@@ -1524,16 +1537,13 @@ impl Gles {
                         (gl.glUniform3f)(*bc, col[0], col[1], col[2]);
                     }
                 }
-                p @ (Paint::Card { .. } | Paint::Glass { .. } | Paint::Wash { .. }) => {
-                    // A wash is the card's flat face alone, with none of its effects.
-                    let fx = if matches!(p, Paint::Wash { .. }) { 0.0 } else { fx };
+                p @ (Paint::Card { .. } | Paint::Glass { .. }) => {
                     // A glass pane's cache is what it is where it cannot be glass. In Minimal mode: a card of its
                     // tint, opaque enough to read text on. In a group fading in or out (Beautiful mode): its tint as
                     // it is, see-through like the glass it stands for (an opaque one flashed near white while the
                     // home faded in after an unlock).
                     let (color, radius, elevation) = match p {
                         Paint::Card { color, radius, elevation, .. } => (*color, *radius, *elevation),
-                        Paint::Wash { color } => (*color, 0.0, 0.0),
                         Paint::Glass { tint, radius, .. } => {
                             let a = if mode == Mode::Minimal { tint[3].max(0.85) } else { tint[3] };
                             ([tint[0], tint[1], tint[2], a], *radius, 0.0)
@@ -2331,7 +2341,11 @@ impl Renderer for Gles {
         // A layer's area in screens; what painting it costs.
         let area = |e: &Rect| e.w * e.h / (screen.w * screen.h).max(1.0);
         // (A soft one is painted at a fraction of its pixels.)
-        let cost = |l: &crate::Layer, e: &Rect| area(e) / (Self::texel(l) * Self::texel(l)) + EACH;
+        // (A wash is a few texels.)
+        let cost = |l: &crate::Layer, e: &Rect| match l.paint() {
+            Paint::Wash { .. } => EACH,
+            _ => area(e) / (Self::texel(l) * Self::texel(l)) + EACH,
+        };
         // What this frame composes whatever is painted: every showing layer's part inside the damage (an
         // estimate from above: parts an opaque layer hides are counted too).
         let damage: Vec<Rect> = clip.map_or(vec![screen], |c| c.iter().map(|r| r.intersect(&screen)).collect());
