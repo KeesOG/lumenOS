@@ -18,11 +18,6 @@
   <a href="#write-an-app">Write an app</a>
 </p>
 
-<p align="center">
-  <sub>Written in <b>Rust</b> 98.3% · <b>ARM assembly</b> 0.7% (ten hand-written NEON loops) · <b>C</b> 0.4% ·
-  Python and shell 0.6%. GitHub's bar shows the small ones as "Other"</sub>
-</p>
-
 > [!IMPORTANT]
 > **LumenOS (Lumen for short) is early.** It runs as the installed system on one reference phone and starts on a
 > virtual phone. It cannot make calls yet and is not ready for daily use. This page keeps what works and what is
@@ -191,7 +186,8 @@ The maker's drivers are closed code that Lumen can fence in but not fix.
   on the GPU. An app that needs its own pixels, such as a game, is handed a surface with no copying.
 - **One program per job**, each as its own user with only the kernel calls it was measured to need.
 
-**What it is written in.** GitHub's bar above folds everything small into "Other"; this is what is in it:
+**What it is written in.** GitHub's bar counts the system itself, Rust and assembly; with the scripts and the C
+example beside it, the whole repository is:
 
 | Language | Share of the code | What it is |
 |---|---|---|
