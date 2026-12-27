@@ -32,7 +32,7 @@ pub enum Stage {
     /// Once the vendor's boot has settled: every service manager of this image has said `ready` (whichever the
     /// phone's HALs use, HIDL or AIDL) and no one-shot the vendor's boot started still runs (a driver loader, a
     /// calibration writer: the vendor's drivers expect their clients after these, as Android turns Wi-Fi on only
-    /// after its boot). For clients of the vendor's HALs.
+    /// after its boot), or [`HOLD`] has passed. For clients of the vendor's HALs.
     Settled,
     /// Once every service manager of this image has said `ready`: for what uses only HALs that are started when
     /// asked for (the shell: the composer and the allocator) and is no client of a driver the vendor's boot is
@@ -597,7 +597,14 @@ struct Svc {
     /// policy starts it in (D82), from its last start.
     exe: Option<String>,
     domain: Option<String>,
+    /// The process that has registered a service with a manager: a daemon, whatever its script calls it.
+    serves: Option<i32>,
 }
+
+/// The longest a maker's jobs hold back the clients of its drivers, from the moment the system is up. Android's init
+/// waits for none of them; Wi-Fi comes later there only because everything does. A job that hangs must not leave the
+/// phone without Wi-Fi, and `wifid` tries a radio that did not start again.
+const HOLD: Duration = Duration::from_secs(30);
 
 pub struct Supervisor {
     /// Init's own light is still on the screen: the shell waits for its end.
@@ -622,6 +629,10 @@ pub struct Supervisor {
     helper_waited: bool,
     /// The maker's one-time jobs said to hold the boot.
     held_by: Vec<String>,
+    /// When the maker's jobs stop holding it ([`HOLD`]); None: not up yet, settled, or passed.
+    hold_ends: Option<Instant>,
+    /// The time passed with a job still running.
+    hold_over: bool,
     /// Vendor daemons started beside the vendor's boot chain, as halves of kernel drivers (D113).
     beside: Vec<String>,
     /// Where each job that Lumen does in place of a maker's program is ([`crate::connsys::STAND_INS`], D116).
@@ -745,6 +756,7 @@ impl Supervisor {
                 inp: None,
                 exe: None,
                 domain: None,
+                serves: None,
             });
         }
         Supervisor {
@@ -760,6 +772,8 @@ impl Supervisor {
             up: false,
             helper_waited: false,
             held_by: vec![],
+            hold_ends: None,
+            hold_over: false,
             beside: Vec::new(),
             stand_ins: crate::connsys::STAND_INS.iter().map(|_| crate::standin::State::default()).collect(),
             rules: None,
@@ -772,12 +786,7 @@ impl Supervisor {
         let mut managers =
             self.svcs.iter().enumerate().filter(|(_, s)| matches!(s.origin, Origin::Own { talk: Talk::Manager, .. }));
         let managers_ready = managers.all(|(i, _)| self.ready.contains(&i));
-        // Not the daemons started beside the boot (D113): they are no step of the vendor's chain, and a script
-        // may say `oneshot` of a daemon that stays (measured: the gauge's data keeper), which would hold the
-        // boot for good.
-        let one_shot = self.svcs.iter().any(|s| {
-            !matches!(s.origin, Origin::Own { .. }) && !s.restart && s.pid.is_some() && !self.beside.contains(&s.name)
-        });
+        let one_shot = self.svcs.iter().any(|s| self.is_step(s));
         // A job Lumen does in place of a maker's program is a step of the boot like the program it stands in
         // for: its driver's clients wait until it is done or serves the kernel.
         let one_shot = one_shot || self.boot.loading() || self.stand_ins.iter().any(crate::standin::State::holds_boot);
@@ -791,7 +800,12 @@ impl Supervisor {
             return;
         }
         let settled = !one_shot && helper.is_none();
-        self.say_who_holds(settled);
+        if settled || self.hold_over {
+            self.hold_ends = None;
+        } else {
+            self.say_who_holds();
+        }
+        let settled = settled || self.hold_over;
         for i in 0..self.svcs.len() {
             let Some(s) = self.svcs.get(i) else { continue };
             // Not started yet; and not shutting down (that clears `restart`).
@@ -809,14 +823,21 @@ impl Supervisor {
         }
     }
 
-    /// The boot waits for a maker's job: named once each, so a phone whose Wi-Fi never comes says why.
-    fn say_who_holds(&mut self, settled: bool) {
-        if settled {
-            return;
-        }
-        let steps = self.svcs.iter().filter(|s| {
-            !matches!(s.origin, Origin::Own { .. }) && !s.restart && s.pid.is_some() && !self.beside.contains(&s.name)
-        });
+    /// `s` runs and is a step of the vendor's boot, to be waited for: a one-shot init started for the vendor's chain.
+    /// Makers call daemons `oneshot` too, to have them not started again (the Pixel 9's key store, 321 of 393 phones
+    /// for some HAL): one a manager asked for or that has registered a service is no step, nor is one started beside
+    /// the boot (D113; the gauge's data keeper).
+    fn is_step(&self, s: &Svc) -> bool {
+        matches!(s.origin, Origin::Driver)
+            && !s.restart
+            && s.pid.is_some()
+            && s.serves != s.pid
+            && !self.beside.contains(&s.name)
+    }
+
+    /// The boot waits for a maker's job: named once each, so a phone whose Wi-Fi comes late says why.
+    fn say_who_holds(&mut self) {
+        let steps = self.svcs.iter().filter(|s| self.is_step(s));
         let new: Vec<String> = steps.map(|s| s.name.clone()).filter(|n| !self.held_by.contains(n)).collect();
         if !new.is_empty() {
             log(&format!("Wi-Fi and the sensors wait for the maker's one-time jobs: {}", new.join(", ")));
@@ -900,7 +921,9 @@ impl Supervisor {
             }
         }
         self.up = true;
+        self.hold_ends = Instant::now().checked_add(HOLD);
         self.settled(poller);
+        self.arm();
         let Some((v, n)) = &self.vendor else { return };
         let starts = self.boot.system_up(v, n);
         self.start_own(starts, poller);
@@ -1148,6 +1171,7 @@ impl Supervisor {
             inp: None,
             exe: None,
             domain: None,
+            serves: None,
         });
         self.start(self.svcs.len() - 1, poller);
     }
@@ -1346,6 +1370,7 @@ impl Supervisor {
                 log(&format!("{}: {name} from pid {pid} refused: {why}", svc.name));
             }
             let answer = format!("owner {id} {}\n", if verdict.is_ok() { "yes" } else { "no" });
+            let serves = pid.parse().ok().filter(|_| verdict.is_ok());
             match svc.inp.as_mut().map(|inp| inp.write_all(answer.as_bytes())) {
                 Some(Ok(())) => {}
                 // A manager that does not read its answers (pipe full) or has no stdin cannot serve: end it, and
@@ -1360,6 +1385,11 @@ impl Supervisor {
                         let _ = lsys::signal(pid, lsys::SIGKILL);
                     }
                 }
+            }
+            // A daemon now: it may have been taken for the last step of the boot.
+            if let Some(s) = self.svcs.iter_mut().find(|s| serves.is_some() && s.pid == serves && s.serves != serves) {
+                s.serves = serves;
+                self.settled(poller);
             }
         }
     }
@@ -1415,6 +1445,7 @@ impl Supervisor {
                     inp: None,
                     exe: None,
                     domain: None,
+                    serves: None,
                 });
                 self.svcs.len() - 1
             }
@@ -1526,13 +1557,20 @@ impl Supervisor {
                 self.start(i, poller);
             }
         }
+        if self.hold_ends.is_some_and(|d| d <= now) {
+            (self.hold_ends, self.hold_over) = (None, true);
+            let still: Vec<&str> = self.svcs.iter().filter(|s| self.is_step(s)).map(|s| s.name.as_str()).collect();
+            let still = if still.is_empty() { "a driver's loader or helper".into() } else { still.join(", ") };
+            log(&format!("not done after {} s: {still}; Wi-Fi and the sensors start all the same", HOLD.as_secs()));
+            self.settled(poller);
+        }
         self.arm();
     }
 
     /// Sets the timer to the earliest delayed start (off when there is none).
     fn arm(&self) {
         let now = Instant::now();
-        let next = self.svcs.iter().filter_map(|s| s.due).min();
+        let next = self.svcs.iter().filter_map(|s| s.due).chain(self.hold_ends).min();
         // Not zero: that would turn the timer off with a start still waiting.
         let after = next.map(|d| d.saturating_duration_since(now).max(Duration::from_millis(1)));
         match &self.again {
@@ -1554,6 +1592,7 @@ impl Supervisor {
             s.restart = false;
             s.due = None;
         }
+        self.hold_ends = None;
         self.arm();
     }
 
@@ -1661,6 +1700,7 @@ mod tests {
             inp: None,
             exe: None,
             domain: None,
+            serves: None,
         });
         // Started as the test's own child (a vendor command switches user, which needs root).
         let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
@@ -1711,6 +1751,7 @@ mod tests {
             inp: None,
             exe: exe_of(me),
             domain: domain.map(str::to_string),
+            serves: None,
         };
         let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let kid = child.id() as i32;
@@ -1779,6 +1820,7 @@ mod tests {
             inp: None,
             exe: None,
             domain: None,
+            serves: None,
         });
         s.settled(&poller);
         assert!(s.svcs[wifi].pid.is_none(), "no manager ready yet");
@@ -1797,6 +1839,75 @@ mod tests {
         assert_eq!(s.svcs[shell].pid, Some(shown), "nor the shell");
         for i in [hw, vnd, wifi, shell] {
             lsys::signal(s.svcs[i].pid.unwrap(), lsys::SIGKILL).unwrap();
+        }
+    }
+
+    /// A daemon its maker calls `oneshot` is no job to wait for, once it serves; and a job that hangs holds Wi-Fi
+    /// back for a time, not for good.
+    #[test]
+    fn a_oneshot_that_serves_or_hangs_does_not_keep_wifi_off() {
+        let conf: HashMap<String, String> = [
+            ("hwservicemanager", "sleep 30"),
+            ("wifid", "sleep 30"),
+            ("servicemanager", ""),
+            ("vndservicemanager", ""),
+            ("appd", ""),
+            ("bridge", ""),
+        ]
+        .map(|(k, v)| (k.into(), v.into()))
+        .into();
+        let poller = Poller::new().unwrap();
+        for hangs in [false, true] {
+            let mut s = Supervisor::new(&conf, 16);
+            let at = |s: &Supervisor, n: &str| s.svcs.iter().position(|x| x.name == n).unwrap();
+            let (hw, wifi) = (at(&s, "hwservicemanager"), at(&s, "wifid"));
+            s.start_stage(Stage::Vendor, &poller);
+            (s.up, s.hold_ends) = (true, Instant::now().checked_add(HOLD));
+            let mut keys = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+            s.svcs.push(Svc {
+                name: "keymint".into(),
+                origin: Origin::Driver,
+                restart: false,
+                pid: Some(keys.id() as i32),
+                started: Instant::now(),
+                wanted: true,
+                asked: false,
+                ends: VecDeque::new(),
+                due: None,
+                waits: 0,
+                out: None,
+                inp: None,
+                exe: None,
+                domain: None,
+                serves: None,
+            });
+            s.line(hw, "ready", &poller);
+            assert!(s.svcs[wifi].pid.is_none(), "a job, as far as is known");
+            if hangs {
+                s.start_due(&poller);
+                assert!(s.svcs[wifi].pid.is_none(), "its time is not over");
+                s.hold_ends = Some(Instant::now());
+                s.start_due(&poller);
+            } else {
+                // (Its script and the phone's users, which say it may register the name.)
+                let rc = "service keymint /vendor/bin/keymint\n    class early_hal\n    interface aidl a.b.IKeys/default\n    oneshot\n";
+                let mut scripts = vendorrc::Scripts::default();
+                scripts.parse("keymint.rc", rc);
+                s.vendor = Some((scripts, vendorrc::Names::default()));
+                let id = keys.id();
+                s.line(hw, &format!("owner 1 {id} 0 other/name"), &poller);
+                assert!(s.svcs[wifi].pid.is_none(), "a name that is not its own makes it no daemon");
+                s.line(hw, &format!("owner 2 {id} 0 aidl/a.b.IKeys/default"), &poller);
+            }
+            let pid = s.svcs[wifi].pid.expect("Wi-Fi starts");
+            assert!(s.hold_ends.is_none() && s.hold_over == hangs);
+            keys.kill().unwrap();
+            let _ = keys.wait();
+            s.ended(keys.id() as i32, 9, &poller);
+            assert_eq!(s.svcs[wifi].pid, Some(pid), "once");
+            for i in [hw, wifi] {
+                lsys::signal(s.svcs[i].pid.unwrap(), lsys::SIGKILL).unwrap();
+            }
         }
     }
 
@@ -1872,6 +1983,7 @@ mod tests {
                 inp: None,
                 exe: None,
                 domain: None,
+                serves: None,
             });
         }
         let alloc = "android.hardware.graphics.allocator@2.0::IAllocator/default";
