@@ -122,6 +122,8 @@ impl Fold {
 pub type OnDrag<M> = Rc<dyn Fn(Drag) -> M>;
 
 pub struct View<M> {
+    /// The layout's own note: what it wants, in the layout under way.
+    pub(crate) measured: crate::layout::Measured,
     pub key: Option<u64>,
     pub axis: Axis,
     pub cross: Cross,
@@ -216,6 +218,7 @@ impl<M> View<M> {
             fold: None,
             scroll: false,
             lazy: None,
+            measured: Default::default(),
             children,
         }
     }

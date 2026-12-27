@@ -476,9 +476,10 @@ impl Scene {
 
     /// Puts the layers in `ids` in that order, back to front; layers not listed keep their place behind them.
     pub fn order(&mut self, ids: &[LayerId]) {
-        let rank: std::collections::HashMap<LayerId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-        // Stable: unlisted layers (rank none = before all) keep their relative order.
-        self.layers.sort_by_key(|(id, _)| rank.get(id).map_or(0, |r| r + 1));
+        let rank: IdMap<usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        // Stable: unlisted layers (rank none = before all) keep their relative order. (Each looked up once, not at every
+        // comparison, and each layer moved once.)
+        self.layers.sort_by_cached_key(|(id, _)| rank.get(id).map_or(0, |r| r + 1));
         self.reindex();
     }
 

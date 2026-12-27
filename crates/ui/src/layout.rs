@@ -4,6 +4,8 @@
 use crate::view::{Axis, Cross, Label, Main, Size, View};
 use render::FastMap;
 use render::Rect;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A view's frame in pixels, in pre-order (a view, then its children's subtrees).
 pub fn layout<M>(root: &View<M>, frame: Rect, unit: f32) -> Vec<Rect> {
@@ -21,10 +23,24 @@ pub fn layout_with<M>(root: &View<M>, frame: Rect, unit: f32, texts: &mut Texts)
 /// How a text is set: font, pixel size, width limit.
 type Set = (render::FontKey, u32, u32);
 
-/// What text measured to: (font, pixel size, width limit, text) -> laid-out width and height. Holds what the last
-/// two layouts used, so it stays the size of what is on screen.
+/// The layout under way, counted through the process: a size a view keeps ([`Measured`]) holds for that one only.
+static LAYOUTS: AtomicU64 = AtomicU64::new(1);
+
+/// The size a view was last measured to: in which layout (0: none), for which width. Not for which height: what a
+/// view wants does not depend on the height it is offered (text wraps by width, and nothing is cut to fit).
+pub type Measured = Cell<(u64, f32, [f32; 2])>;
+
+/// Letters (bytes) kept before what was not used since is let go: some screens full of text.
+const KEPT: usize = 32 << 10;
+
+/// What text measured to: (font, pixel size, width limit, text) -> laid-out width and height. Holds what the pages of
+/// late used, so one gone back to measures nothing; bounded by [`KEPT`], twice, and one layout's own text.
 #[derive(Default)]
 pub struct Texts {
+    /// The layout under way; 0: sizes are not kept in the views.
+    layout: u64,
+    /// Bytes of text in `now`.
+    held: usize,
     now: FastMap<Set, FastMap<String, [f32; 2]>>,
     last: FastMap<Set, FastMap<String, [f32; 2]>>,
     /// Text laid out (not found) since this was made: for tests and logs.
@@ -33,7 +49,11 @@ pub struct Texts {
 
 impl Texts {
     fn next(&mut self) {
-        self.last = std::mem::take(&mut self.now);
+        self.layout = LAYOUTS.fetch_add(1, Ordering::Relaxed);
+        if self.held > KEPT {
+            self.last = std::mem::take(&mut self.now);
+            self.held = 0;
+        }
     }
 
     fn size(&mut self, lb: &Label, px: f32, max_w: f32) -> [f32; 2] {
@@ -50,6 +70,7 @@ impl Texts {
                 (lb.text.clone(), [lay.width, lay.height])
             }
         };
+        self.held = self.held.saturating_add(text.len());
         self.now.entry(set).or_default().insert(text, s);
         s
     }
@@ -63,7 +84,20 @@ fn fixed(s: Size, unit: f32) -> Option<f32> {
 }
 
 /// The size `v` wants when it may be at most `max` (either side may be infinite).
+///
+/// Placing asks for each view again at every level above it: in a layout the answer is kept in the view, so that a
+/// page is measured once and not once a level.
 pub fn measure<M>(v: &View<M>, max: [f32; 2], unit: f32, tx: &mut Texts) -> [f32; 2] {
+    let (layout, width, size) = v.measured.get();
+    if layout == tx.layout && layout != 0 && width == max[0] {
+        return size;
+    }
+    let size = want(v, max, unit, tx);
+    v.measured.set((tx.layout, max[0], size));
+    size
+}
+
+fn want<M>(v: &View<M>, max: [f32; 2], unit: f32, tx: &mut Texts) -> [f32; 2] {
     let [l, t, r, b] = v.padding.map(|p| p * unit);
     let (fw, fh) = (fixed(v.width, unit), fixed(v.height, unit));
     if let (Some(w), Some(h)) = (fw, fh) {
@@ -148,11 +182,13 @@ fn place<M>(v: &View<M>, frame: Rect, unit: f32, tx: &mut Texts, out: &mut Vec<R
         }
         return;
     }
-    let wants: Vec<[f32; 2]> = v.children.iter().map(|k| measure(k, limit, unit, tx)).collect();
     let gap = v.spacing * unit;
     let n = v.children.len();
     // In a scrolling view there is no room to share: growing children are their own length.
     let grows = |k: &View<M>| !v.scroll && matches!(rule(k).0, Size::Grow(_));
+    // (One that grows along a row is measured below, at the width it gets.)
+    let wants: Vec<[f32; 2]> =
+        (v.children.iter()).map(|k| if along && grows(k) { [0.0; 2] } else { measure(k, limit, unit, tx) }).collect();
     let weights: f32 = v
         .children
         .iter()
@@ -244,6 +280,43 @@ mod tests {
         // The row holds both lines, and what follows starts under them.
         assert_eq!((the_row.h, below.y), (the_text.h, the_text.h));
         assert_eq!(the_text.y, 0.0);
+    }
+
+    #[test]
+    fn a_page_is_measured_once_however_deep_and_a_layout_never_takes_the_size_of_another() {
+        use crate::view::text;
+        let font = render::FontRef::new(
+            text::Font::new(include_bytes!("../../../data/fonts/inter/Inter-Regular.ttf").to_vec()).unwrap(),
+        );
+        // A word twelve boxes deep.
+        let deep = || {
+            let mut v: V = text("a word", &font, 16.0);
+            for _ in 0..12 {
+                v = column(vec![v]).padding(1.0);
+            }
+            v
+        };
+        let v = deep();
+        let screen = Rect::new(0.0, 0.0, 300.0, 400.0);
+        let mut tx = Texts::default();
+        let one = layout_with(&v, screen, 1.0, &mut tx);
+        // The same view again at another scale, and at another width: as if it was never measured.
+        let two = layout_with(&v, screen, 2.0, &mut tx);
+        assert_eq!(two, layout(&deep(), screen, 2.0));
+        assert!(two[12].h > one[12].h * 1.9);
+        assert_eq!(layout_with(&v, screen, 1.0, &mut tx), one);
+        // What was measured on a page is still known on coming back to it; text without end is let go.
+        let known = tx.misses;
+        layout_with(&v, screen, 1.0, &mut tx);
+        assert_eq!(tx.misses, known);
+        for i in 0..400 {
+            let long: V = text(format!("{i:0500}"), &font, 8.0);
+            layout_with(&long, screen, 1.0, &mut tx);
+        }
+        let bytes = |m: &FastMap<Set, FastMap<String, [f32; 2]>>| -> usize {
+            m.values().flat_map(|t| t.keys()).map(String::len).sum()
+        };
+        assert!(bytes(&tx.now) + bytes(&tx.last) <= 2 * KEPT + 1000);
     }
 
     #[test]

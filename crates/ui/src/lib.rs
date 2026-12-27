@@ -1578,7 +1578,7 @@ impl<A: App> Ui<A> {
         // In the order they were drawn in (they stay over each other as they were).
         let mut gone: Vec<_> = self.live.keys().filter(|k| !seen.contains(k)).copied().collect();
         let rank: HashMap<LayerId, usize> = self.order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-        gone.sort_by_key(|k| self.live.get(k).and_then(|l| rank.get(&l.id)).copied().unwrap_or(usize::MAX));
+        gone.sort_by_cached_key(|k| self.live.get(k).and_then(|l| rank.get(&l.id)).copied().unwrap_or(usize::MAX));
         let mut sizes: HashMap<u64, usize> = HashMap::default();
         for k in &gone {
             *sizes.entry(top_gone(k.0).unwrap_or(k.0)).or_default() += 1;

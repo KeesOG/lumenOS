@@ -147,3 +147,21 @@ living type, icons and the start-up quicker.
 **Looked at, not worth assembly:** springs (0.013 ms a frame in all), text layout (1 us a character, only for text
 not seen before), PNG (dev only), hashing and PIN stretch (crypto, D16).
 **Open:** memory management is still about 30 % of a rebuild; the vendor's composer and the GPU bound moving frames.
+
+## 6. A page's build, 2026-12-27
+Bench: `cargo test --release -p shell page_build -- --ignored --nocapture` (two pages of 20 rows, 120 texts); also
+built for arm64 and run on the reference phone.
+
+| | PC before | PC after | phone before | phone after |
+|---|---|---|---|---|
+| another page | 480 us | 267 us | 3.8 ms | 2.8 ms |
+| one word changed | 260 us | 200 us | 2.5 ms | 2.4 ms |
+
+**Done:** a view keeps what it measured to for the layout under way (each level of a page measured all below it again:
+a text 8 times); keyed by width alone, height never matters. Texts measured stay known for some screens (32 KiB,
+twice), so a page gone back to measures nothing. Two sorts looked a hash up at every comparison: once a layer now.
+In use on the phone the slowest toolkit frame of the notes example went from 3.7 to about 3.4 ms only (it holds
+more than the build); 0 late of 1,401 frames.
+**Tried, not taken:** an allocator of our own in place of musl's: 2.4 and 1.95 ms, 15 to 19 % less. It would take the
+heap's hardening from the process that holds the maker's GL driver and every app's bytes (D90).
+**Next:** build only the part of a page that changed: one word still costs almost a whole page.

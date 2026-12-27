@@ -5,7 +5,7 @@
 
 use crate::home::{Home, Msg};
 use style::{Radius, Role, TextRole};
-use ui::{Cross, Drag, Phase, Size, Spring, View, column, row, spacer, text};
+use ui::{Cross, Drag, Main, Phase, Size, Spring, View, column, row, spacer, text};
 
 /// A card's size, as a share of the screen's.
 pub const CARD: f32 = 0.66;
@@ -22,6 +22,8 @@ const PARK: f32 = 0.95;
 pub const PAGE: u64 = 4700;
 pub const END_ALL: u64 = 4701;
 pub const COVER: u64 = 4800;
+/// Key: the app's name over card `i`.
+pub const NAME: u64 = 5800;
 
 /// The switcher while it is open.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -134,6 +136,22 @@ impl Home {
         }
     }
 
+    /// Which app a card is (D142): its installed name and icon, drawn by the system over the card, whatever title the
+    /// app writes on its own page.
+    fn who(&self, tile: usize) -> Option<View<Msg>> {
+        let t = self.tiles.get(tile)?;
+        let n = &self.night;
+        let name = text(t.name.clone(), &self.semibold, n.text(TextRole::Body).size).color(n.color(Role::OnGlass));
+        let who = row(vec![self.small_icon(t, 24.0), name]).cross(Cross::Center).spacing(8.0);
+        // Right over the card's top edge, wherever that is on this screen.
+        let over = column(vec![who]).main(Main::End).cross(Cross::Center).padding_each(0.0, 0.0, 0.0, 10.0);
+        Some(
+            column(vec![over.grow((1.0 - CARD) * 0.5), spacer().grow((1.0 + CARD) * 0.5)])
+                .cross(Cross::Stretch)
+                .grow(1.0),
+        )
+    }
+
     /// The button under the cards, or the same waiting under the screen's foot (`parked`).
     fn end_all_button(&self, parked: bool) -> View<Msg> {
         let n = &self.night;
@@ -190,6 +208,9 @@ impl Home {
             let (x, y) = (away * self.step(), RAISE + up);
             let still = |v: View<Msg>| if s.held.is_some() { v.spring(Spring::NONE) } else { v };
             windows.push(still(self.window(tile, true).scale(CARD).offset(x, y)));
+            if let Some(who) = self.who(tile) {
+                windows.push(still(who.offset(x, y).key(NAME + tile as u64)));
+            }
             covers.push(
                 spacer()
                     .grow(1.0)
@@ -316,6 +337,26 @@ mod tests {
         assert!(ui.rect(1000 + a as u64).is_some_and(|r| r.x + r.w < 0.0));
     }
 
+    /// An app can write any title on its page; over its card stands who it is.
+    #[test]
+    fn a_card_says_which_app_it_is_right_over_its_top_edge() {
+        let mut h = three();
+        h.width = 360.0;
+        let c = h.open.unwrap();
+        h.switch();
+        let mut ui = ui::Ui::new(h, [360.0, 780.0], 1.0, render::Mode::Beautiful);
+        for i in 1..90 {
+            ui.frame(i * 16_666_667);
+        }
+        let card = ui.rect(1000 + c as u64).unwrap();
+        let named = ui.scene.layers().filter(|(_, l)| match l.paint() {
+            render::Paint::Text { text, .. } => &**text == "C" && l.opacity > 0.9,
+            _ => false,
+        });
+        let over = named.filter(|(_, l)| l.at[1] + l.size[1] <= card.y && l.at[1] > card.y - 60.0);
+        assert!(over.count() >= 1, "{card:?}");
+    }
+
     /// What waits beside the screen is not in the way of the app in sight.
     #[test]
     fn taps_reach_the_app_in_sight_and_its_home_bar_while_others_are_open() {
@@ -351,6 +392,83 @@ mod tests {
         let r = ui.rect(crate::home::HOME_BAR).unwrap();
         tap(&mut ui, r);
         assert_eq!(ui.app.open, None);
+    }
+
+    /// How long the toolkit takes for the frame in which an app's page is another one, and for one in which one word
+    /// changed: `cargo test --release -p shell page_build -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn page_build_takes() {
+        let mut h = three();
+        h.width = 360.0;
+        let c = h.open.unwrap();
+        // Two pages of twenty rows, each a card with two lines and a button.
+        let page = |p: u32, word: &str| {
+            use appproto::{Fill, Label, Layout, Msg as M, Node, Tap};
+            let mut t = crate::remote::Tree::new(2.0, c);
+            let mut id = p * 1000 + 1;
+            let mut add = |parent: u32, index: u32, axis: u8, words: Option<String>, card: bool| {
+                id += 1;
+                let l = Layout {
+                    id,
+                    axis,
+                    cross: 3,
+                    spacing: 4.0,
+                    padding: vec![12.0, 8.0, 12.0, 8.0],
+                    ..Default::default()
+                };
+                let mut ms = vec![M::Node(Node { id, parent, index }), M::Layout(l)];
+                if card {
+                    ms.push(M::Fill(Fill { id, color: 0x2030_40ff, radius: 18.0, ..Default::default() }));
+                    ms.push(M::Tap(Tap { id, tag: id }));
+                }
+                if let Some(text) = words {
+                    ms.push(M::Label(Label { id, size: 16.0, color: 0xffff_ffff, text, ..Default::default() }));
+                }
+                for m in ms {
+                    t.apply(m).unwrap();
+                }
+                id
+            };
+            let root = add(0, 0, 0, None, false);
+            for r in 0..20 {
+                let card = add(root, r, 1, None, true);
+                let lines = add(card, 0, 0, None, false);
+                add(lines, 0, 0, Some(format!("Note {r} of {p}")), false);
+                add(
+                    lines,
+                    1,
+                    0,
+                    Some(if r == 0 { word.into() } else { "What can be done with it".to_string() }),
+                    false,
+                );
+                let button = add(card, 1, 0, None, true);
+                add(button, 0, 0, Some("Open".into()), false);
+            }
+            t.apply(appproto::Msg::Commit(appproto::Commit { frame: 1 })).unwrap();
+            t.shown()
+        };
+        let pages = [page(1, "a"), page(2, "a"), page(2, "b")];
+        h.remote = Some(pages[0].clone());
+        let mut ui = ui::Ui::new(h, [720.0, 1560.0], 2.0, render::Mode::Beautiful);
+        let (mut at, mut took) = (0u64, [vec![], vec![]]);
+        for n in 0..240usize {
+            // First page, second, one word of it, back.
+            let (to, kind) = [(0, 0), (1, 0), (2, 1), (1, 1)][n % 4];
+            ui.with(|h| h.remote = Some(pages[to].clone()));
+            at += 16_666_667;
+            let from = std::time::Instant::now();
+            ui.frame(at);
+            took[kind].push(from.elapsed().as_secs_f64() * 1e6);
+            for _ in 0..90 {
+                at += 16_666_667;
+                ui.frame(at);
+            }
+        }
+        for (t, what) in took.iter_mut().zip(["another page", "one word"]) {
+            t.sort_by(f64::total_cmp);
+            println!("{what}: {:.0} us (middle), {:.0} us (9 in 10)", t[t.len() / 2], t[t.len() * 9 / 10]);
+        }
     }
 
     #[test]

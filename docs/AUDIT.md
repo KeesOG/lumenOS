@@ -615,9 +615,10 @@ Numbers keep their first names; S4, S6, S9, N3, S5, S10, S8 and P2 were fixed (F
   `composer` (fence and handle fds: every one owned once, closed on every path; nothing found) → F16–F21. Left:
   `gles`, `render::gl`, `ui`: our own data only, so a question of speed (per-frame allocations, P1-type scans),
   which D43's benchmark answers.
-- **DECISION, an app can write its own page title** (V1 step 5 part 5): with the `Title` message the window no longer shows the
-  app's real name, so an app can call itself anything, as on other phones. Its name and icon stay true on the home, in
-  the switcher and on its cards, and the system's own questions are drawn over it. Option: show the real name beside it.
+- An app's own page title ✅ D142: the switcher says which app each card is. Left: on the page itself nothing does.
+- **Opening the switcher drops one frame now and then** (reference phone, 2026-12-27: 1 of 71, 33 ms, seen before and
+  after this day's work; the frame paints several layers and new backdrops). Find what is not painted ahead.
+
 ## Better ways to build the core
 Answers (2026-12-13): 1+2 → D39, 3+4 → D40 (built at M3), 5 → D41 (before M3), 6 → the rule in CLAUDE.md,
 7 → D43. Order of work (small items done 2026-12-13):

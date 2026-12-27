@@ -1026,3 +1026,8 @@ faster, in assembly where needed; also for code flow, security and better ways. 
 changed and touches is gone through four times: speed (measured on the phone; hot loops in assembly where it gains,
 D129), code flow, security (as an attacker, D90), better ways. What is found is fixed, or written in AUDIT.md; the
 task file says what the audit found, also when that is nothing. The rule stands in CLAUDE.md.
+
+**D142 · 2026-12-27 · Over an open app's card the system says who it is.** Maintainer left the choice to the work: an app
+may write its own page title (V1 step 5 part 5), so its page no longer proves its name. The switcher draws each app's
+installed icon and name over its card; the app cannot reach or change them. Attacker stopped (D90): an app that poses
+as another. Not chosen: the real name on every page beside the app's title (noise in every honest app); no own titles.
