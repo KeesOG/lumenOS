@@ -1,8 +1,3 @@
-# GitHub counts languages by file type: our hand-written NEON loops are in crates/*/src/neon/*.S.
+# GitHub counts languages by file type: our hand-written NEON loops are in crates/*/src/neon/*.S. Everything is
+# counted; GitHub names a language from 1% on and folds the smaller ones into "Other".
 *.S linguist-language=Assembly
-# The bar shows what the system is written in. GitHub folds languages under 1% into "Other" as soon as there are two
-# of them, so the helper scripts and the C header and example are not counted (the README's table lists them).
-*.py linguist-detectable=false
-*.sh linguist-detectable=false
-*.c linguist-detectable=false
-*.h linguist-detectable=false

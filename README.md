@@ -186,8 +186,8 @@ The maker's drivers are closed code that Lumen can fence in but not fix.
   on the GPU. An app that needs its own pixels, such as a game, is handed a surface with no copying.
 - **One program per job**, each as its own user with only the kernel calls it was measured to need.
 
-**What it is written in.** GitHub's bar counts the system itself, Rust and assembly; with the scripts and the C
-example beside it, the whole repository is:
+**What it is written in.** GitHub's bar names a language from 1% on and folds the smaller ones into "Other";
+this is what is in it:
 
 | Language | Share of the code | What it is |
 |---|---|---|
