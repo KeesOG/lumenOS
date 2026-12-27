@@ -3,6 +3,9 @@
 //! the tree, lays it out, animates every change and turns touches into [`Event`]s, so an app only says what changed
 //! (D49 (3)); a slow app never makes the screen stutter.
 //!
+//! Most apps are written with [`kit`]: a state and a function that says what the screen is for it. Under it are the
+//! calls below, for an app that wants to edit the tree itself:
+//!
 //! ```no_run
 //! let mut app = lumenapp::App::connect("hello")?;
 //! let col = app.column(lumenapp::ROOT)?;
@@ -19,6 +22,8 @@
 //! ```
 
 use std::io;
+
+pub mod kit;
 
 pub use lumenc::Layout;
 
@@ -137,6 +142,19 @@ impl App {
             0 => Err(io::Error::other("no node")),
             id => Ok(Node(id)),
         }
+    }
+
+    /// A new node at child position `index` of `parent` (past the end: last).
+    pub fn node_at(&mut self, parent: Node, index: u32) -> io::Result<Node> {
+        match lumenc::lumen_node_at(self.0, parent.0, index) {
+            0 => Err(io::Error::other("no node")),
+            id => Ok(Node(id)),
+        }
+    }
+
+    /// To child position `index` among its siblings, counted without it: the system moves it there.
+    pub fn move_to(&mut self, n: Node, index: u32) -> io::Result<()> {
+        ok(lumenc::lumen_move(self.0, n.0, index))
     }
 
     pub fn remove(&mut self, n: Node) -> io::Result<()> {
@@ -328,24 +346,43 @@ impl App {
         self.sized(n, text, size, Role::OnSurface)
     }
 
+    /// Raw values and tokens mixed (D88): `style` and `role` are token numbers or [`lumenc::RAW`].
+    #[allow(clippy::too_many_arguments)]
+    fn label_mixed(
+        &mut self,
+        n: Node,
+        text: &str,
+        size: f32,
+        color: u32,
+        align: Align,
+        bold: bool,
+        style: u8,
+        role: u8,
+    ) -> io::Result<()> {
+        let (s, len, align, bold) = (text.as_ptr(), text.len(), align as u8, u8::from(bold));
+        // SAFETY: a live string of that length.
+        ok(unsafe { lumenc::lumen_set_label_mixed(self.0, n.0, s, len, size, color, align, bold, style, role) })
+    }
+
+    /// Raw values and tokens mixed (D88): the last three are token numbers or [`lumenc::RAW`].
+    #[allow(clippy::too_many_arguments)]
+    fn fill_mixed(
+        &mut self,
+        n: Node,
+        color: u32,
+        radius: f32,
+        elevation: f32,
+        role: u8,
+        round: u8,
+        lift: u8,
+    ) -> io::Result<()> {
+        ok(lumenc::lumen_set_fill_mixed(self.0, n.0, color, radius, elevation, role, round, lift))
+    }
+
     /// Text at a raw size in a colour role (the size is the app's, the colour follows the style).
     fn sized(&mut self, n: Node, text: &str, size: f32, role: Role) -> io::Result<()> {
         // The raw colour beside the role is what a system without the role would draw: white, as before.
-        // SAFETY: a live string of that length.
-        ok(unsafe {
-            lumenc::lumen_set_label_mixed(
-                self.0,
-                n.0,
-                text.as_ptr(),
-                text.len(),
-                size,
-                WHITE,
-                Align::Start as u8,
-                0,
-                lumenc::RAW,
-                role as u8,
-            )
-        })
+        self.label_mixed(n, text, size, WHITE, Align::Start, false, lumenc::RAW, role as u8)
     }
 
     /// A line of text in a text style of the system (it follows the user's text size), in the text colour.

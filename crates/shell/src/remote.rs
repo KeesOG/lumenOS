@@ -163,6 +163,15 @@ impl Tree {
                     }
                 }
             }
+            Msg::Move(m) => {
+                if m.id == 0 {
+                    return Err("the root cannot move".into());
+                }
+                let parent = self.node(m.id)?.parent;
+                let c = &mut self.node(parent)?.children;
+                c.retain(|&c| c != m.id);
+                c.insert((m.index as usize).min(c.len()), m.id);
+            }
             Msg::Layout(l) => {
                 let n = self.node(l.id)?;
                 if l.axis > 2 || l.cross > 3 || l.main > 3 || l.width_kind > 2 || l.height_kind > 2 {
@@ -425,6 +434,22 @@ mod tests {
         }
         assert_ne!(dark.color(Role::Surface), light.color(Role::Surface));
         assert_eq!(light.text(TextRole::Body).size, 22.5);
+    }
+
+    #[test]
+    fn a_node_moves_among_its_siblings_only() {
+        let mut t = Tree::default();
+        for id in 1..=3 {
+            t.apply(node(id, 0)).unwrap();
+        }
+        t.apply(node(4, 1)).unwrap();
+        let mv = |id, index| Msg::Move(appproto::Move { id, index });
+        for (id, index, order) in [(3, 0, [3, 1, 2]), (3, 1, [1, 3, 2]), (1, u32::MAX, [3, 2, 1]), (1, 2, [3, 2, 1])] {
+            t.apply(mv(id, index)).unwrap();
+            assert_eq!(t.nodes[&0].children, order);
+        }
+        assert_eq!(t.nodes[&1].children, [4]);
+        assert!(t.apply(mv(0, 0)).is_err() && t.apply(mv(9, 0)).is_err());
     }
 
     /// Disabled: dimmed once (not again for each child), no taps under it; selected: the soft accent card and

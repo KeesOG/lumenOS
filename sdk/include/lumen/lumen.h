@@ -51,6 +51,9 @@ void lumen_free(lumen_app *a);
 float lumen_width(lumen_app *a);
 float lumen_height(lumen_app *a);
 uint32_t lumen_node(lumen_app *a, uint32_t parent);
+uint32_t lumen_node_at(lumen_app *a, uint32_t parent, uint32_t index); /* at that child position */
+/* To another place among its siblings, counted without it: the system moves it there. */
+int lumen_move(lumen_app *a, uint32_t id, uint32_t index);
 int lumen_remove(lumen_app *a, uint32_t id);
 int lumen_set_layout(lumen_app *a, uint32_t id, const lumen_layout *l);
 int lumen_set_fill(lumen_app *a, uint32_t id, uint32_t color, float radius, float elevation);

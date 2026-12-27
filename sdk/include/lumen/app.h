@@ -116,6 +116,11 @@
 #define LUMEN_CARD_AT 5 /* u64 */
 #define LUMEN_CARD_PROGRESS 6 /* u8 */
 
+/* Move (from the app) */
+#define LUMEN_MSG_MOVE 15
+#define LUMEN_MOVE_ID 1 /* u32 */
+#define LUMEN_MOVE_INDEX 2 /* u32 */
+
 /* Welcome (from the system) */
 #define LUMEN_MSG_WELCOME 64
 #define LUMEN_WELCOME_PROTOCOL 1 /* u32 */

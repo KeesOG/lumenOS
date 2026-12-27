@@ -16,7 +16,8 @@
 1. **X1 done** (docs/tasks/X1.md): touch to glass 36.5 → 28–32 ms, 0 late frames in 37 gesture runs. Next: V1.
 2. V1 step 1 built (glass, rim, shadows by one light, tier by GPU time); glass in apps: SDK (step 5).
    Life cycle (D139) on the phone: apps stay open, frozen 5 s after hiding; the switcher (push up and hold: cards;
-   tap, end one, end all). Home cards from apps (D140). Next: the declarative SDK (step 5), jobs, notices; step 8.
+   tap, end one, end all). Home cards from apps (D140). SDK step 5 begun: `lumenapp::kit` (state, view, update;
+   only changes sent), 4 apps on it. Next: glass, morphs and the four parts in apps, live reload; jobs, notices.
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.
@@ -30,11 +31,10 @@
 - Init does not accept service paths under `/system/vendor/`.
 - `xtask run shell` beside the installed shell gets no composer (error 6): fbdev path; GPU time compares, pacing not.
 ## How to test
-- `cargo xtask check` must print `check: ok` (read its exit status, never through a pipe). `cargo xtask home`.
+- `cargo xtask check` must print `check: ok` (read its exit status). After a start: backlight to 40; one client.
 - Promote: `cargo xtask install` (writes `boot`, keeps a backup, restarts the phone). Then `lum pin`,
   unless the phone runs without one. Over Wi-Fi: set `LUM_NET` (address in `.private/phone-ip`).
 - Test slot: `cargo xtask image && cargo xtask flash-recovery --boot`. Way back: Vol Up + Power → fastboot.
-- After each start set the backlight to 40. One bridge client at a time.
 ## Open questions for the maintainer
 - One used phone per chip family (Qualcomm, Exynos, Tensor, Unisoc) would prove the real drivers.
 - S1 bootloader part: decision still open.

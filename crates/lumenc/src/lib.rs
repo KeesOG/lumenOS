@@ -210,14 +210,26 @@ pub extern "C" fn lumen_height(a: *mut LumenApp) -> f32 {
 /// A new node at the end of `parent`'s children (0: the root); its id, or 0 on failure.
 #[unsafe(no_mangle)]
 pub extern "C" fn lumen_node(a: *mut LumenApp, parent: u32) -> u32 {
+    lumen_node_at(a, parent, u32::MAX)
+}
+
+/// A new node at child position `index` of `parent` (past the end: last); its id, or 0 on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_node_at(a: *mut LumenApp, parent: u32, index: u32) -> u32 {
     let Some(a) = app(a) else { return 0 };
     let id = a.next_id;
     let Some(next) = id.checked_add(1) else { return 0 };
-    if a.conn.send(&Msg::Node(appproto::Node { id, parent, index: u32::MAX })).is_err() {
+    if a.conn.send(&Msg::Node(appproto::Node { id, parent, index })).is_err() {
         return 0;
     }
     a.next_id = next;
     id
+}
+
+/// The node goes to child position `index` among its siblings, counted without it (past the end: last).
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_move(a: *mut LumenApp, id: u32, index: u32) -> i32 {
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Move(appproto::Move { id, index }))))
 }
 
 /// The node and everything under it go.
