@@ -3,14 +3,15 @@
 //!
 //! The light comes from the world's up. Held upright, it is the design's light (`rest`, a little left of straight
 //! up); turned, it turns with the world; lying flat, up has no direction on the screen and the light eases back to
-//! `rest`. Screen axes: x right, y down; the vector points at the light, length 1.
+//! `rest`. Screen axes: x right, y down; the vector points at the light, length 1,
+//! or shorter on its way between the two (a light nearly overhead): so it never swings round in one go.
 //!
-//! Wire: 8 bytes, x and y as little-endian f32, sent only when the light moved by more than [`STEP`].
+//! Wire: 8 bytes, x and y as little-endian f32, sent only when the light moved ([`follow`]).
 
-/// The least turn worth sending (radians, about 1°): below it no frame is drawn for the light.
+/// How far the light may be from what the phone's tilt says (radians, about 1°): within it no frame is drawn.
 pub const STEP: f32 = 0.017;
 
-/// The least turn worth sending for a phone held as gravity `g` says. The flatter it lies, the less of gravity
+/// [`STEP`] for a phone held as gravity `g` says. The flatter it lies, the less of gravity
 /// lies in the screen and the more a reading's noise turns the direction of up: the step grows by as much (a
 /// phone resting on a table must send nothing; the shell glides between the lights it gets).
 pub fn step(g: crate::Gravity) -> f32 {
@@ -45,9 +46,20 @@ pub fn from_gravity(g: crate::Gravity, rest: [f32; 2]) -> [f32; 2] {
     let a = roll + LEAD * dir[0] * smoothstep(0.15, 0.5, upright);
     let (sin, cos) = a.sin_cos();
     let turned = [rest[0] * cos - rest[1] * sin, rest[0] * sin + rest[1] * cos];
-    // Flat on a table the direction of up is noise: the light eases back to where it rests.
-    let w = smoothstep(0.03, 0.12, upright);
-    unit([rest[0] + (turned[0] - rest[0]) * w, rest[1] + (turned[1] - rest[1]) * w]).unwrap_or(rest)
+    // Flat on a table the direction of up is noise: the light eases back to where it rests. Straight across, not
+    // round: when it stood opposite, it passes overhead (made length 1 there, it flipped over within a degree).
+    let w = smoothstep(0.04, 0.2, upright);
+    [rest[0] + (turned[0] - rest[0]) * w, rest[1] + (turned[1] - rest[1]) * w]
+}
+
+/// The light to send after `sent`, now that the tilt says `now`: `None` while it is within `slack` of it, else as
+/// far as `slack` behind it. A slow tilt so moves the light a little with every reading; sent only when it had
+/// moved by a whole step, it went in steps, and showed them. A phone at rest still sends nothing.
+pub fn follow(sent: [f32; 2], now: [f32; 2], slack: f32) -> Option<[f32; 2]> {
+    let d = [now[0] - sent[0], now[1] - sent[1]];
+    let far = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    let go = (far.is_finite() && far > slack).then_some((far - slack) / far)?;
+    Some([sent[0] + d[0] * go, sent[1] + d[1] * go])
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -61,7 +73,8 @@ fn unit(v: [f32; 2]) -> Option<[f32; 2]> {
 }
 
 /// The angle between two lights (radians).
-pub fn turn(a: [f32; 2], b: [f32; 2]) -> f32 {
+#[cfg(test)]
+fn turn(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos()
 }
 
@@ -72,10 +85,13 @@ pub fn encode(l: [f32; 2]) -> [u8; 8] {
     b
 }
 
-/// A light from the wire (foreign bytes): only a finite direction, made length 1.
+/// A light from the wire (foreign bytes): only finite, and no longer than 1.
 pub fn decode(b: [u8; 8]) -> Option<[f32; 2]> {
     let [a0, a1, a2, a3, b0, b1, b2, b3] = b;
-    unit([f32::from_le_bytes([a0, a1, a2, a3]), f32::from_le_bytes([b0, b1, b2, b3])])
+    let l = [f32::from_le_bytes([a0, a1, a2, a3]), f32::from_le_bytes([b0, b1, b2, b3])];
+    let len = (l[0] * l[0] + l[1] * l[1]).sqrt();
+    // (Two huge numbers have no finite length.)
+    len.is_finite().then(|| if len > 1.0 { [l[0] / len, l[1] / len] } else { l })
 }
 
 #[cfg(test)]
@@ -122,18 +138,28 @@ mod tests {
             met[((l[1].atan2(l[0]).to_degrees() + 360.0) % 360.0 / 10.0) as usize % 36] = true;
         }
         assert!(met.iter().filter(|m| **m).count() >= 30, "{met:?}");
-        // Lying nearly flat (7° from the table), tipped toward each side in turn: lit from that side.
-        for (g, to) in [([1.2, 0.0, 9.7], [1.0, 0.0]), ([-1.2, 0.0, 9.7], [-1.0, 0.0]), ([0.0, -1.2, 9.7], [0.0, 1.0])]
+        // Lying low (12° from the table), tipped toward each side in turn: lit from that side.
+        for (g, to) in
+            [([1.96, 0.0, 9.6], [1.0, 0.0]), ([-1.96, 0.0, 9.6], [-1.0, 0.0]), ([0.0, -1.96, 9.6], [0.0, 1.0])]
         {
             let l = from_gravity(g, [0.0, -1.0]);
-            assert!(near(l, to), "{g:?}: {l:?}");
+            assert!(l[0] * to[0] + l[1] * to[1] > 0.95, "{g:?}: {l:?}");
         }
-        let mut last = from_gravity([3.0, 3.0, 0.0], REST);
-        for i in 1..=1000 {
-            let z = i as f32 / 100.0;
-            let l = from_gravity([3.0, 3.0, z], REST);
-            assert!(turn(l, last) < 0.02, "laying it flat, z {z}: {last:?} -> {l:?}");
-            last = l;
+        // Laid flat from any side, the opposite of where the light rests too: it never jumps.
+        for side in 0..36 {
+            let (s, c) = (side as f32 * 10.0).to_radians().sin_cos();
+            let at = |deg: f32| {
+                let (up, out) = deg.to_radians().sin_cos();
+                from_gravity([9.8 * up * s, 9.8 * up * c, 9.8 * out], REST)
+            };
+            let mut last = at(90.0);
+            for i in (0..900).rev() {
+                let l = at(i as f32 / 10.0);
+                let gone = (l[0] - last[0]).hypot(l[1] - last[1]);
+                assert!(gone < 0.05, "from side {side}, {} degrees up: {last:?} -> {l:?}", i as f32 / 10.0);
+                last = l;
+            }
+            assert!(near(last, r), "flat, it rests: {last:?}");
         }
         // The step worth sending: a degree held up, more the flatter the phone lies (its noise turns up further).
         assert_eq!(step([0.0, 9.8, 0.0]), STEP);
@@ -143,20 +169,49 @@ mod tests {
         // No reading worth the name: the design's light.
         assert!(near(from_gravity([0.0, 0.0, 0.0], REST), r));
         assert!(near(from_gravity([f32::NAN, 9.8, 0.0], REST), r));
-        // Always length 1.
+        // Held up, length 1; never more.
         for g in [[1.0, 2.0, 9.0], [5.0, 5.0, 5.0], [-3.0, 0.5, 9.0]] {
             let l = from_gravity(g, REST);
             assert!(((l[0] * l[0] + l[1] * l[1]).sqrt() - 1.0).abs() < 1e-4, "{g:?}");
         }
+        assert!(from_gravity([0.3, -1.0, 9.8], REST).iter().map(|v| v * v).sum::<f32>() <= 1.0001);
+    }
+
+    #[test]
+    fn a_slow_tilt_moves_the_light_every_reading_and_a_phone_at_rest_not_at_all() {
+        let at = |a: f32| [a.sin(), -a.cos()];
+        // A tenth of the slack a reading: after the first ones each reading moves it, by as much, not a step.
+        let (mut sent, mut quiet) = (at(0.0), 0);
+        for i in 1..=200 {
+            match follow(sent, at(i as f32 * STEP * 0.1), STEP) {
+                Some(l) => {
+                    assert!((l[0] - sent[0]).hypot(l[1] - sent[1]) < STEP * 0.15, "reading {i}");
+                    sent = l;
+                }
+                None => quiet += 1,
+            }
+        }
+        assert!(quiet <= 11, "{quiet}");
+        let left = at(200.0 * STEP * 0.1);
+        assert!((left[0] - sent[0]).hypot(left[1] - sent[1]) < STEP * 1.05);
+        // Noise within the slack: nothing.
+        let held = sent;
+        for i in 0..100 {
+            let noise = STEP * 0.4 * if i % 2 == 0 { 1.0 } else { -1.0 };
+            let now = 20.0 * STEP - STEP * 0.5 + noise;
+            assert_eq!(follow(held, at(now), STEP), None);
+        }
+        assert_eq!(follow(sent, [f32::NAN, 0.0], STEP), None);
     }
 
     #[test]
     fn the_wire_takes_only_directions() {
         let l = [0.6, -0.8];
         assert!(near(decode(encode(l)).unwrap(), l));
-        assert!(near(decode(encode([3.0, -4.0])).unwrap(), l), "made length 1");
+        assert!(near(decode(encode([3.0, -4.0])).unwrap(), l), "no longer than 1");
+        assert_eq!(decode(encode([0.0, 0.25])), Some([0.0, 0.25]), "nearly overhead");
+        assert_eq!(decode(encode([f32::MAX, f32::MAX])), None);
         assert_eq!(decode(encode([f32::NAN, 1.0])), None);
-        assert_eq!(decode(encode([0.0, 0.0])), None);
         assert_eq!(decode(encode([f32::INFINITY, 0.0])), None);
         assert!((turn([0.0, -1.0], [1.0, 0.0]) - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
     }

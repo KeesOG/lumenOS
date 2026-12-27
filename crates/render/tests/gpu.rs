@@ -1199,8 +1199,69 @@ fn the_simpler_glass_bends_nothing_and_switching_makes_the_backdrops_again() {
     let lite: Vec<u8> = lite.to_vec();
     let (_, flat) = draw(&ctx, &mut screen, &mut r, &scene(0.0), None);
     let differ = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 2).count();
-    assert_eq!(differ(&lite, &flat), 0, "the simpler glass draws a bent pane as an unbent one");
+    // (Around it, the bent one throws the shadow its thickness gives.)
+    let inside = |shot: &[u8]| -> Vec<u8> {
+        // (One pixel in from the rounded edge: the pane is at [20, 80], 320 x 200, its corners round by 16.)
+        let within = |x: usize, y: usize| {
+            let past = |v: usize, mid: f32, half: f32| ((v as f32 + 0.5 - mid).abs() - half + 16.0).max(0.0);
+            past(x, 180.0, 160.0).hypot(past(y, 180.0, 100.0)) <= 15.0
+        };
+        let all = (0..H as usize).flat_map(|y| (0..W as usize).map(move |x| (x, y)));
+        all.filter(|&(x, y)| within(x, y)).flat_map(|(x, y)| px(shot, x as _, y as _)).collect()
+    };
+    assert_eq!(differ(&inside(&lite), &inside(&flat)), 0, "the simpler glass draws a bent pane as an unbent one");
     assert!(differ(&lite, &full) > 1000, "and differs from the full glass");
+}
+
+/// A pane throws a soft shadow around itself (D121), away from the light, without making its backdrop anew; a frame
+/// limited to the damage matches a whole one, also where only the shadow is touched; in a group it is there too.
+#[test]
+fn glass_throws_a_shadow_around_itself_that_follows_the_light() {
+    let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let all = Rect::new(0.0, 0.0, W as f32, H as f32);
+    let mut s = Scene::new(Mode::Beautiful);
+    s.add([0.0; 2], [W as f32, H as f32], Paint::Backdrop { top: [0.6; 3], bottom: [0.6; 3], glows: vec![] });
+    let dot = Paint::Card { color: [0.6, 0.6, 0.6, 1.0], radius: 0.0, elevation: 0.0, lit: false };
+    let dot = s.add([40.0, 306.0], [6.0, 4.0], dot);
+    let pane = Paint::Glass { radius: 20.0, tint: [1.0, 1.0, 1.0, 0.1], blur: 12.0, bend: 28.0 };
+    let pane = s.add([40.0, 100.0], [280.0, 200.0], pane);
+    s.light = [0.0, -1.0];
+    let above = draw(&ctx, &mut screen, &mut r, &s, None).1;
+    let v = |shot: &[u8], x, y| i32::from(px(shot, x, y)[0]);
+    let bare = v(&above, 180, 40);
+    assert!(v(&above, 180, 302) < bare - 20, "under it: {} of {bare}", v(&above, 180, 302));
+    assert!(v(&above, 180, 97) > v(&above, 180, 302) + 10, "less on the side of the light");
+    assert!((v(&above, 180, 322) - bare).abs() <= 1, "gone where it ends");
+    // The light turns: the shadow goes over to the other side; the backdrop stays.
+    let made = r.backdrops_made();
+    s.light = [0.0, 1.0];
+    let below = draw(&ctx, &mut screen, &mut r, &s, None).1;
+    assert!(v(&below, 180, 97) < v(&below, 180, 302) - 10);
+    assert_eq!(r.backdrops_made(), made);
+    // Something small moves in its shadow only: the frame of that damage is the whole one there.
+    let before = s.record();
+    s.place(dot).unwrap().at = [120.0, 306.0];
+    let d = damage(&before, &s.record(), all);
+    let part = draw(&ctx, &mut screen, &mut r, &s, Some(&d)).1;
+    let whole = draw(&ctx, &mut screen, &mut r, &s, None).1;
+    let off = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 2).count();
+    assert_eq!(off(&part, &whole), 0);
+    // The pane goes: its shadow goes with it.
+    let before = s.record();
+    s.place(pane).unwrap().opacity = 0.0;
+    let d = damage(&before, &s.record(), all);
+    let part = draw(&ctx, &mut screen, &mut r, &s, Some(&d)).1;
+    assert_eq!(v(&part, 180, 305), bare);
+    s.place(pane).unwrap().opacity = 1.0;
+    // In a group's picture it is the same shadow.
+    let g = s.add([20.0, 80.0], [320.0, 240.0], Paint::Group);
+    s.place(pane).unwrap().group = Some(g);
+    let grouped = draw(&ctx, &mut screen, &mut r, &s, None).1;
+    for (x, y) in [(180, 95), (180, 303), (34, 200), (325, 200)] {
+        assert!((v(&grouped, x, y) - v(&whole, x, y)).abs() <= 3, "at {x} {y}");
+    }
 }
 
 /// The renderer's answer to an app that asks for more than a texture holds: a page far longer than the screen (its

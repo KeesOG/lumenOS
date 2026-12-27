@@ -210,7 +210,7 @@ fn solid(r: f32, k: f32) -> f32 {
 
 /// How the light glides to each new reading: quick and without overshoot (a light swinging past where the phone
 /// points would look wrong).
-const LIGHT_SPRING: Spring = Spring { response: 0.12, damping: 1.0 };
+const LIGHT_SPRING: Spring = Spring { response: 0.18, damping: 1.0 };
 
 /// Where a shadow of blur `blur` sits from its card's centre under `light` (where the light comes from): away from
 /// it, as far as 0.6 of the blur for the light of a scene nobody tilts (from above), more when the light is low.
@@ -439,9 +439,11 @@ fn mix(h: u64, k: u64) -> u64 {
 impl<A: App> Ui<A> {
     /// `size` in pixels; `unit` pixels per unit (from the display's density, read by the caller).
     pub fn new(app: A, size: [f32; 2], unit: f32, mode: Mode) -> Ui<A> {
+        let mut scene = Scene::new(mode);
+        scene.unit = unit;
         Ui {
             app,
-            scene: Scene::new(mode),
+            scene,
             unit,
             size,
             items: vec![],
@@ -819,9 +821,10 @@ impl<A: App> Ui<A> {
     /// The light where its spring is at `t`: the scene lit from there, the shadows shifted by its turn.
     fn step_light(&mut self, t: f64) -> bool {
         let [x, y] = self.light.each_ref().map(|v| v.at(t).0);
+        // (As long as it is, up to 1: a light from nearly straight above is short. Made whole again it would swing
+        // right round where it passes the middle.)
         let len = (x * x + y * y).sqrt();
-        // (Between two directions the springs cut the corner, a little short of length 1: made whole again.)
-        let now = if (len - 1.0).abs() < 1e-3 || len < 1e-3 { [x, y] } else { [x / len, y / len] };
+        let now = if len > 1.0 { [x / len, y / len] } else { [x, y] };
         let was = self.scene.light;
         if was == now {
             return false;
@@ -1086,7 +1089,7 @@ impl<A: App> Ui<A> {
         let mode = self.scene.mode;
         for (_, l) in self.scene.layers() {
             if let Some(g) = l.group.filter(|_| l.opacity > 0.0 && l.paint().shown(mode)) {
-                let r = l.shown(mode);
+                let r = l.drawn(mode);
                 if !r.is_empty() {
                     boxes.entry(g).and_modify(|b| *b = b.union(&r)).or_insert(r);
                 }
@@ -2294,7 +2297,7 @@ mod tests {
         u.set_light([1.0, 0.0]);
         assert!(u.frame(4016 * MS), "a turn of the light is a frame to draw");
         let mid = u.scene.light;
-        assert!(mid[0] > 0.0 && mid[0] < 0.9 && ((mid[0] * mid[0] + mid[1] * mid[1]).sqrt() - 1.0).abs() < 1e-3);
+        assert!(mid[0] > 0.0 && mid[0] < 0.9 && mid[1] < 0.0 && mid[0].hypot(mid[1]) <= 1.001);
         assert!(u.frame(4032 * MS));
         u.frame(5000 * MS);
         u.frame(5016 * MS);
@@ -2533,7 +2536,8 @@ mod tests {
         let c = held.clip.unwrap();
         // (Half a pixel of slack beside its words counts as hanging out.)
         let off = [c.x - b.x, c.y - b.y, c.w - b.w, c.h - b.h];
-        assert!(off.iter().all(|d| d.abs() < 0.6) && (held.scale, held.opacity) == (1.0, 1.0), "{c:?} {b:?}");
+        // (So does the shadow of its bar: 6 pixels to each side.)
+        assert!(off.iter().all(|d| d.abs() < 14.0) && (held.scale, held.opacity) == (1.0, 1.0), "{c:?} {b:?}");
         let words = |u: &Ui<Rows>| {
             let of = |l: &render::Layer| matches!(l.paint(), Paint::Text { text, .. } if text == "Page");
             u.scene.layers().find(|(_, l)| of(l)).unwrap().1.at[1]

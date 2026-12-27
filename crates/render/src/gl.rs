@@ -8,6 +8,36 @@ use crate::fast::{FastMap as HashMap, FastSet};
 use crate::{FrameStats, LayerId, Mode, Paint, Rect, Renderer, Scene};
 use gles::{Context, GLint, GLuint, Gl, c};
 
+/// The edge of a thing under the one light (D121), the same text in every shader that draws one, so a pane, its
+/// stand-in and a card agree. `turned`: how far the place `at` on a thing (-1 to 1 each way) lies toward the light, 1
+/// to -1. It goes by the place and not by the way the edge faces: a straight side is not one brightness that goes on
+/// and off as the light turns, the bright spot slides along it and round the corners, with no step anywhere. A light
+/// from straight above (length 0) lights every side alike. `edge`: `d` from the edge (negative inside), `fine` 1 at 2
+/// pixels a unit: (the light it adds, how much it darkens). A line on the rim, and a rounded lip inside it, bright
+/// toward the light and dark away from it: that is what gives the thing its thickness.
+macro_rules! edge {
+    () => {
+        "
+float turned(vec2 at, vec2 light) { return dot(at, light) * inversesqrt(max(dot(at, at), 0.01)); }
+vec2 edge(float d, float to, float fine) {
+  float a = 0.5 + 0.5 * to, b = 1.0 - a;
+  a *= a; b *= b;
+  float line = 1.0 - smoothstep(0.0, 1.8 * fine, abs(d + 0.9 * fine));
+  float lip = clamp(1.0 + d / (11.0 * fine), 0.0, 1.0);
+  lip *= lip;
+  float add = line * (0.10 + 0.72 * a * a + 0.26 * b * b) + lip * 0.30 * a * a;
+  return vec2(min(add, 1.0), lip * 0.34 * b);
+}"
+    };
+}
+/// How deep an edge's lip reaches, in pixels at `fine` 1 (`edge!`).
+const LIP: f32 = 11.0;
+
+/// `fine` for a pane whose edge bends by `bend` pixels: 1 for the style's glass at 2 pixels a unit.
+fn fine_of(bend: f32) -> f32 {
+    (bend / 28.0).clamp(1.0, 3.0)
+}
+
 const VS_FULL: &str = "#version 300 es
 void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0; gl_Position = vec4(p, 0.0, 1.0); }";
 
@@ -54,8 +84,11 @@ void main() {
   o = vec4(c + (n - 0.5) / 255.0, 1.0);
 }";
 
-const FS_CARD: &str = "#version 300 es
-precision mediump float;
+const FS_CARD: &str = concat!(
+    "#version 300 es
+precision mediump float;",
+    edge!(),
+    "
 uniform vec2 u_org; uniform vec2 u_half; uniform float u_margin; uniform vec4 u_color; uniform vec3 u_re;
 uniform vec3 u_lit;
 out vec4 o;
@@ -72,7 +105,7 @@ void main() {
   float gloss = 0.10 * (1.0 - (p.y + u_half.y) / (2.0 * u_half.y));
   // Inside, away from the rounded edge and its rim: the face alone (most pixels of a big card; tiles of pixels take
   // the same branch).
-  vec2 q = abs(p) - u_half + max(r, 3.0);
+  vec2 q = abs(p) - u_half + max(r, max(3.0, 11.0 * u_lit.z));
   if (max(q.x, q.y) < 0.0 && e < 0.01) {
     // Light is added into the room a colour has left (a screen blend): a dark card gets its sheen, a light one
     // is not washed out to white.
@@ -81,18 +114,18 @@ void main() {
     return;
   }
   float d = sd(p, u_half, r);
-  if (u_lit.z > 0.5) {
+  if (abs(u_lit.z) > 0.5) {
     // A glass pane's stand-in (in a fading group): its tint, see-through, with the rim glass has, lit from the
     // same light by the same rule (FS_GLASS), so the edge is there while the page fades and does not appear
     // when the fade ends. Light over what is behind: it covers by its own strength.
-    vec2 c = abs(p) - u_half + r;
-    vec2 n = (c.x > 0.0 && c.y > 0.0) ? normalize(c) : (c.x > c.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
-    float facing = dot(n * sign(p), u_lit.xy);
-    float lit = (1.0 - smoothstep(0.0, 2.5, abs(d + 1.0))) * (0.8 * max(facing, 0.0) + 0.22 * max(-facing, 0.0));
+    // (A lit card's own edge is drawn while composing: below 0, the face alone.)
+    vec2 e = u_lit.z > 0.0 ? edge(d, turned(p / u_half, u_lit.xy), u_lit.z) : vec2(0.0);
     float a = u_color.a;
     vec3 face = u_color.rgb + gloss * fx * (1.0 - u_color.rgb);
     float cv = clamp(0.5 - d, 0.0, 1.0);
-    o = vec4(face * a * (1.0 - lit) + lit, a + lit - a * lit) * cv + vec4(vec3(nz(fx) * cv), 0.0);
+    // (What the lip darkens, then what the light adds, over a see-through face.)
+    vec4 t = vec4(face * a * (1.0 - e.y), a + e.y - a * e.y);
+    o = vec4(t.rgb * (1.0 - e.x) + e.x, t.a + e.x - t.a * e.x) * cv + vec4(vec3(nz(fx) * cv), 0.0);
     return;
   }
   float cov = clamp(0.5 - d, 0.0, 1.0) * u_color.a;
@@ -104,32 +137,58 @@ void main() {
   float rim = 0.18 * (1.0 - smoothstep(0.0, 1.5, abs(d + 1.0)));
   vec3 col = u_color.rgb + (gloss + rim) * fx * (1.0 - u_color.rgb);
   o = vec4(col * cov + nz(fx) * clamp(0.5 - d, 0.0, 1.0), cov) + vec4(0.0, 0.0, 0.0, sh) * (1.0 - cov);
-}";
+}"
+);
 
 /// The rims of lit cards, drawn over their caches while composing (many at once, from [`ring`]): the light FS_GLASS
 /// puts on a pane's edge, by the light as it is now. A turning light so paints nothing anew, and every card follows it
-/// in the same frame. `a_arc`: from the middle of the nearest corner's arc to here, the arc's radius, the opacity.
+/// in the /// in the same frame. `a_arc`: from the middle of the nearest corner's arc to here, the arc's radius, the opacity;
+/// `a_at`: the place on the card, -1 to 1 each way.
 const VS_RIM: &str = "#version 300 es
 uniform vec2 u_size;
-in vec2 a_pos; in vec4 a_arc;
-out highp vec4 v_arc;
+in vec2 a_pos; in vec4 a_arc; in vec2 a_at;
+out highp vec4 v_arc; out mediump vec2 v_at;
 void main() {
   v_arc = a_arc;
+  v_at = a_at;
   gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
 }";
 
-const FS_RIM: &str = "#version 300 es
-precision mediump float;
-uniform vec2 u_light;
-in highp vec4 v_arc;
+const FS_RIM: &str = concat!(
+    "#version 300 es
+precision mediump float;",
+    edge!(),
+    "
+uniform vec3 u_light;
+in highp vec4 v_arc; in mediump vec2 v_at;
 out vec4 o;
 void main() {
   highp float far = length(v_arc.xy);
   float d = far - v_arc.z;
-  float facing = dot(v_arc.xy / max(far, 0.01), u_light);
-  float rim = (1.0 - smoothstep(0.0, 2.5, abs(d + 1.0))) * clamp(0.5 - d, 0.0, 1.0);
-  o = vec4(rim * (0.8 * max(facing, 0.0) + 0.22 * max(-facing, 0.0)) * v_arc.w);
-}";
+  vec2 e = edge(d, turned(v_at, u_light.xy), u_light.z) * clamp(0.5 - d, 0.0, 1.0) * v_arc.w;
+  o = vec4(vec3(e.x), e.x + e.y - e.x * e.y);
+}"
+);
+
+/// The shadow a pane of glass throws around itself, a ring outside its edge drawn while composing (from [`ring`]): soft,
+/// deeper on the side turned from the light. The pane itself stays clear, what lies behind it is not darkened, and a
+/// turning light paints nothing and makes no backdrop anew. `u_halo`: how far it reaches, how dark it is.
+const FS_HALO: &str = concat!(
+    "#version 300 es
+precision mediump float;",
+    edge!(),
+    "
+uniform vec3 u_light; uniform vec2 u_halo;
+in highp vec4 v_arc; in mediump vec2 v_at;
+out vec4 o;
+void main() {
+  highp float far = length(v_arc.xy);
+  float d = far - v_arc.z;
+  float q = clamp(1.0 - d / u_halo.x, 0.0, 1.0);
+  float away = 0.5 - 0.5 * turned(v_at, u_light.xy);
+  o = vec4(0.0, 0.0, 0.0, u_halo.y * q * q * (0.3 + 0.7 * away) * clamp(d + 0.5, 0.0, 1.0) * v_arc.w);
+}"
+);
 
 /// A card's flat inside, painted apart from its edge: the face colour with its gloss, worked out per vertex (gloss is
 /// linear in y) so each pixel only writes it. On the GE8320 this halves the cost of painting a big card.
@@ -245,20 +304,24 @@ const VS_GLASS: &str = "#version 300 es
 uniform highp vec2 u_size; uniform highp vec4 u_back; uniform highp vec2 u_centre; uniform highp vec3 u_box;
 uniform highp vec4 u_light;
 in vec2 a_pos; in vec2 a_uv;
-out highp vec2 v_back; out highp vec2 v_p; out mediump float v_sheen;
+out highp vec2 v_back; out highp vec2 v_p; out mediump float v_sheen; out mediump vec2 v_at;
 void main() {
   v_back = (a_pos - u_back.xy) * u_back.zw;
   v_p = a_pos - u_centre;
-  v_sheen = dot(v_p / u_box.xy, u_light.xy) * 0.5 + 0.5;
+  v_at = v_p / u_box.xy;
+  v_sheen = dot(v_at, u_light.xy) * 0.5 + 0.5;
   gl_Position = vec4(a_pos / u_size * 2.0 - 1.0, 0.0, 1.0);
 }";
 
-const FS_GLASS: &str = "#version 300 es
-precision mediump float;
+const FS_GLASS: &str = concat!(
+    "#version 300 es
+precision mediump float;",
+    edge!(),
+    "
 uniform sampler2D u_tex; uniform highp vec4 u_back; uniform highp vec2 u_centre; uniform highp vec3 u_box;
 uniform vec4 u_tint; uniform highp vec4 u_light; uniform float u_opacity; uniform float u_bgr;
-uniform vec3 u_lens;
-in highp vec2 v_back; in highp vec2 v_p; in mediump float v_sheen;
+uniform vec3 u_lens; uniform float u_fine;
+in highp vec2 v_back; in highp vec2 v_p; in mediump float v_sheen; in mediump vec2 v_at;
 out vec4 o;
 float sd(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
 void main() {
@@ -274,14 +337,11 @@ void main() {
   // nothing to see there, and the ring the full shader runs on ends there.
   float e = 1.0 - smoothstep(0.0, band, -d);
   float k = max(e * e - u_lens.x, 0.0) * u_lens.y;
-  vec2 n = vec2(0.0);
-  if (k > 0.0 || d > -6.0) {
+  if (k > 0.0) {
     // The edge's outward normal (the rounded box's gradient).
     vec2 q = abs(p) - half_ + r;
-    n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+    vec2 n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
     n *= sign(p);
-  }
-  if (k > 0.0) {
     vec2 off = n * bend * k * u_back.zw;
     // Colours split only where the split is half a texel or more (u_lens.z): under a heavy blur it never is,
     // and two reads are saved.
@@ -294,31 +354,31 @@ void main() {
     }
   }
   c = mix(c, u_tint.rgb, u_tint.a);
-  // The rim: bright where the edge faces the light, a fainter glint on the far side (light through the glass).
-  float rim = 1.0 - smoothstep(0.0, 2.5, abs(d + 1.0));
-  float facing = dot(n, u_light.xy);
-  float lit = rim * (0.8 * max(facing, 0.0) + 0.22 * max(-facing, 0.0)) + k * 0.12 * max(facing, 0.0);
-  // Its thickness: just inside the rim, the side turned from the light is a little darker (the slab's inner wall).
-  float wall = (1.0 - smoothstep(1.5, 5.0, -d)) * smoothstep(1.0, 2.5, -d) * max(-facing, 0.0);
-  c *= 1.0 - 0.22 * wall;
+  // The lip: lit toward the light, a little darker away from it (the slab's inner wall), its line on the rim.
+  vec2 g = edge(d, turned(v_at, u_light.xy), u_fine);
+  c *= 1.0 - g.y;
+  float lit = g.x;
   // The sheen: the face a little brighter toward the light, so a turn of the light slides over the whole pane.
   float f = clamp(v_sheen, 0.0, 1.0);
   lit += 0.1 * f * f * f;
   c += lit * (1.0 - c);
   vec4 t = vec4(c, 1.0) * cov * u_opacity;
   o = u_bgr > 0.5 ? t.bgra : t;
-}";
+}"
+);
 
 /// A straight stretch of a glass pane's edge band, between its corners: what [`FS_GLASS`] computes there, for a
 /// fraction of the work (the GE8320 is ALU-bound). The distance to the edge is a straight line (`u_axis.xy` the
 /// edge's axis, `u_axis.z` the half size along it) and the normal is the edge's own, so the lens shift
-/// (`u_shift`, the full shift in backdrop units) and how the edge faces the light (`u_face`: rim, glow, wall)
-/// are worked out once on the processor. Only without the colour split (one lens read).
-const FS_GLASS_EDGE: &str = "#version 300 es
-precision mediump float;
+/// (`u_shift`, the full shift in backdrop units) is worked out once on the processor. Only without the colour split (one lens read).
+const FS_GLASS_EDGE: &str = concat!(
+    "#version 300 es
+precision mediump float;",
+    edge!(),
+    "
 uniform sampler2D u_tex; uniform highp vec4 u_light; uniform vec4 u_tint; uniform float u_opacity;
-uniform float u_bgr; uniform vec3 u_lens; uniform highp vec3 u_axis; uniform highp vec2 u_shift; uniform vec3 u_face;
-in highp vec2 v_back; in highp vec2 v_p; in mediump float v_sheen;
+uniform float u_bgr; uniform vec3 u_lens; uniform highp vec3 u_axis; uniform highp vec2 u_shift; uniform float u_fine;
+in highp vec2 v_back; in highp vec2 v_p; in mediump float v_sheen; in mediump vec2 v_at;
 out vec4 o;
 void main() {
   vec3 c = texture(u_tex, v_back).rgb;
@@ -330,16 +390,16 @@ void main() {
     c = texture(u_tex, v_back + u_shift * k).rgb;
   }
   c = mix(c, u_tint.rgb, u_tint.a);
-  float rim = 1.0 - smoothstep(0.0, 2.5, abs(d + 1.0));
-  float lit = rim * u_face.x + k * u_face.y;
-  float wall = (1.0 - smoothstep(1.5, 5.0, -d)) * smoothstep(1.0, 2.5, -d) * u_face.z;
-  c *= 1.0 - 0.22 * wall;
+  vec2 g = edge(d, turned(v_at, u_light.xy), u_fine);
+  c *= 1.0 - g.y;
+  float lit = g.x;
   float f = clamp(v_sheen, 0.0, 1.0);
   lit += 0.1 * f * f * f;
   c += lit * (1.0 - c);
   vec4 t = vec4(c, 1.0) * cov * u_opacity;
   o = u_bgr > 0.5 ? t.bgra : t;
-}";
+}"
+);
 
 /// The middle of a glass pane, away from its edge band: what [`FS_GLASS`] computes there, without the lens, rim
 /// and wall that are zero there (G2: the GE8320 is ALU-bound on big panes; the edge band is a thin ring).
@@ -434,11 +494,11 @@ struct Ring {
     edges: [([i32; 4], [f32; 2]); 4],
 }
 
-fn glass_split(b: &Rect, band: f32, radius: f32) -> Option<([i32; 4], Ring)> {
+fn glass_split(b: &Rect, band: f32, radius: f32, lip: f32) -> Option<([i32; 4], Ring)> {
     // A point `m` inside both straight edges lies at least `m sqrt 2 - (sqrt 2 - 1) r` inside a corner of radius
     // `r`: `m = depth + 0.3 r` puts it `depth` deep everywhere. The straight edges' boxes (the cheaper edge
     // shader) must hold no curve, so the corners' boxes are at least `r` wide (an unbent pane's band is thin).
-    let m = (band.max(6.0) + 0.3 * radius).max(radius);
+    let m = (band.max(lip) + 0.3 * radius).max(radius);
     let (ox0, oy0) = (b.x.floor() as i32 - 1, b.y.floor() as i32 - 1);
     let (ox1, oy1) = ((b.x + b.w).ceil() as i32 + 1, (b.y + b.h).ceil() as i32 + 1);
     let (ix0, iy0) = ((b.x + m).ceil() as i32, (b.y + m).ceil() as i32);
@@ -693,7 +753,7 @@ struct GlassProg {
     bgr: GLint,
     axis: GLint,
     shift: GLint,
-    face: GLint,
+    fine: GLint,
 }
 
 /// What lies behind one glass pane, blurred: two textures of its region at 1/`down` of its size (the blur goes
@@ -755,6 +815,22 @@ struct RimProg {
     verts: Vec<f32>,
 }
 
+impl HaloProg {
+    /// Makes this the program that draws, blending, with the rims' vertices: a shadow reaching `far` pixels.
+    fn bind(&self, gl: &Gl, rim: &RimProg, size: [f32; 2], light: [f32; 2], far: f32, on_pane: bool) {
+        let [free, laid] = HALO;
+        // SAFETY: GL calls on the current context; program and vertex array are this backend's.
+        unsafe {
+            (gl.glUseProgram)(self.prog);
+            (gl.glBindVertexArray)(rim.vao);
+            (gl.glUniform2f)(self.size, size[0], size[1]);
+            (gl.glUniform3f)(self.light, light[0], light[1], 1.0);
+            (gl.glUniform2f)(self.halo, if on_pane { far * 0.6 } else { far }, if on_pane { laid } else { free });
+            (gl.glEnable)(c::BLEND);
+        }
+    }
+}
+
 impl RimProg {
     /// Sends the vertices to the GPU. The caller binds its own vertex array again.
     fn upload(&self, gl: &Gl) {
@@ -770,17 +846,28 @@ impl RimProg {
     }
 
     /// Makes this the program that draws, blending, over a target of `size` pixels.
-    fn bind(&self, gl: &Gl, size: [f32; 2], light: [f32; 2]) {
+    fn bind(&self, gl: &Gl, size: [f32; 2], light: [f32; 2], fine: f32) {
         // SAFETY: GL calls on the current context; program and vertex array are this backend's.
         unsafe {
             (gl.glUseProgram)(self.prog);
             (gl.glBindVertexArray)(self.vao);
             (gl.glUniform2f)(self.size, size[0], size[1]);
-            (gl.glUniform2f)(self.light, light[0], light[1]);
+            (gl.glUniform3f)(self.light, light[0], light[1], fine);
             (gl.glEnable)(c::BLEND);
         }
     }
 }
+
+/// The shadow around glass ([`FS_HALO`]); it shares the rims' vertices.
+struct HaloProg {
+    prog: GLuint,
+    size: GLint,
+    light: GLint,
+    halo: GLint,
+}
+
+/// How dark a pane's shadow is at its edge, on the side turned from the light; less for one lying on another pane.
+const HALO: [f32; 2] = [0.44, 0.30];
 
 struct Compose {
     prog: GLuint,
@@ -810,6 +897,7 @@ pub struct Gles {
     atlas: Atlas,
     compose: Compose,
     rim: RimProg,
+    halo: HaloProg,
     blur: BlurProg,
     glass: GlassProg,
     /// The same uniforms, for a pane's middle ([`FS_GLASS_INNER`]).
@@ -836,6 +924,8 @@ pub struct Gles {
     used: f32,
     /// The scene's light in the frame being drawn (D121): glass stand-ins are painted with their rim lit by it.
     light: [f32; 2],
+    /// How thick the edges are drawn ([`Scene::fine`]).
+    fine: f32,
     /// Frames without room before one is painted all the same: [`PATIENCE`], or none ([`Renderer::hurry`]).
     patience: u32,
     /// The glass panes of the last frame and their sizes: one that changes size is not painted.
@@ -967,7 +1057,7 @@ impl Gles {
             (gl.glVertexAttribPointer)(1, 2, c::FLOAT, 0, 16, 8 as *const _);
             (gl.glBindVertexArray)(0);
         }
-        let rp = ctx.program(VS_RIM, FS_RIM, &["a_pos", "a_arc"])?;
+        let rp = ctx.program(VS_RIM, FS_RIM, &["a_pos", "a_arc", "a_at"])?;
         let mut rim =
             RimProg { prog: rp, size: uni(rp, "u_size"), light: uni(rp, "u_light"), vao: 0, vbo: 0, verts: vec![] };
         // SAFETY: GL calls on the current context; the attribute layout matches `RimProg::verts`.
@@ -980,8 +1070,12 @@ impl Gles {
             (gl.glVertexAttribPointer)(0, 2, c::FLOAT, 0, (RIM_FLOATS * 4) as _, std::ptr::null());
             (gl.glEnableVertexAttribArray)(1);
             (gl.glVertexAttribPointer)(1, 4, c::FLOAT, 0, (RIM_FLOATS * 4) as _, 8 as *const _);
+            (gl.glEnableVertexAttribArray)(2);
+            (gl.glVertexAttribPointer)(2, 2, c::FLOAT, 0, (RIM_FLOATS * 4) as _, 24 as *const _);
             (gl.glBindVertexArray)(0);
         }
+        let hp = ctx.program(VS_RIM, FS_HALO, &["a_pos", "a_arc", "a_at"])?;
+        let halo = HaloProg { prog: hp, size: uni(hp, "u_size"), light: uni(hp, "u_light"), halo: uni(hp, "u_halo") };
         let dp = ctx.program(VS_COMPOSE, FS_DOWN, &["a_pos", "a_uv"])?;
         let down_prog = DownProg {
             prog: dp,
@@ -1007,7 +1101,7 @@ impl Gles {
                 bgr: uni(g, "u_bgr"),
                 axis: uni(g, "u_axis"),
                 shift: uni(g, "u_shift"),
-                face: uni(g, "u_face"),
+                fine: uni(g, "u_fine"),
             })
         };
         let glass = glass_prog(FS_GLASS)?;
@@ -1039,6 +1133,7 @@ impl Gles {
             atlas,
             compose,
             rim,
+            halo,
             blur,
             glass,
             glass_inner,
@@ -1056,6 +1151,7 @@ impl Gles {
             starved: 0,
             used: 0.0,
             light: crate::LIGHT,
+            fine: 1.0,
             patience: PATIENCE,
             glass_sizes: HashMap::default(),
             limit: LONGEST.min(largest),
@@ -1417,16 +1513,16 @@ impl Gles {
                     (gl.glUniform3f)(k.re, *radius, e, fx);
                     // Glass by the light as it is; a lit card without a rim: composing draws it ([`ring`]).
                     let by = match p {
-                        Paint::Glass { .. } => Some(light),
-                        Paint::Card { lit: true, .. } => Some([0.0; 2]),
+                        Paint::Glass { bend, .. } => Some((light, fine_of(*bend))),
+                        Paint::Card { lit: true, .. } => Some(([0.0; 2], -1.0)),
                         _ => None,
                     };
                     let by = by.filter(|_| mode == Mode::Beautiful && e < 0.01);
-                    let [lx, ly] = by.unwrap_or_default();
-                    (gl.glUniform3f)(k.lit, lx, ly, if by.is_some() { 1.0 } else { 0.0 });
+                    let ([lx, ly], fine) = by.unwrap_or_default();
+                    (gl.glUniform3f)(k.lit, lx, ly, fine);
                     // Without a shadow of its own, a card's inside (past the rounded edge and the rim) is flat: the
                     // card shader paints only the ring of four bands around it, a flat fill the rest.
-                    let inset = (m + radius.max(3.0)).ceil() as i32;
+                    let inset = (m + radius.max(3.0).max(LIP * fine)).ceil() as i32;
                     let (ox, oy) = (org.0 as i32, org.1 as i32);
                     let (fw, fh) = (used[0].ceil().max(1.0) as i32, used[1].ceil().max(1.0) as i32);
                     let (iw, ih) = (fw - 2 * inset, fh - 2 * inset);
@@ -1521,16 +1617,18 @@ impl Gles {
         (cc.version, cc.mode, cc.used, cc.off) = (version, mode, used, off);
         let (x, y, w, h, tw, th, fbo) = (cc.x, cc.y, cc.w, cc.h, cc.tw, cc.th, cc.fbo);
         let boxed = Rect::new(g.at[0], g.at[1], g.size[0], g.size[1]);
+        let fine = self.fine;
         let (dx, dy) = (x as f32 - off[0] - g.at[0], y as f32 - off[1] - g.at[1]);
         let k = &mut self.compose;
         k.verts.clear();
         self.rim.verts.clear();
         let mut draws = vec![];
-        for (m, ml) in members {
+        for (mi, (m, ml)) in members.iter().enumerate() {
             let Some(mc) = self.cache.get(m) else { continue };
             let e = ml.extent(mode);
             let p = ml.shown(mode).intersect(&boxed);
-            if p.is_empty() || e.is_empty() {
+            let on = ml.drawn(mode).intersect(&boxed);
+            if on.is_empty() || e.is_empty() {
                 continue;
             }
             let (su, sv) = (mc.used[0] / e.w / mc.tw as f32, mc.used[1] / e.h / mc.th as f32);
@@ -1544,11 +1642,18 @@ impl Gles {
                 x0, y0, u0, v0,  x1, y0, u1, v0,  x0, y1, u0, v1,
                 x1, y0, u1, v0,  x1, y1, u1, v1,  x0, y1, u0, v1,
             ]);
-            // A lit card's rim right over it, as it is drawn on its own.
-            let rim = rim_of(ml, mode).map(|r| {
+            // A lit card's rim right over it, a pane's shadow right under it, as they are drawn on their own.
+            let halo = halo_of(ml, mode);
+            let on_pane = |b: &Rect| {
+                let under = members.iter().take(mi).filter(|(_, u)| matches!(u.paint(), Paint::Glass { .. }));
+                under.into_iter().any(|(_, u)| u.bounds().contains(b))
+            };
+            let far = halo.map(|((b, ..), far)| (far, on_pane(&b)));
+            let round = halo.map(|(r, far)| (r, [1.0, far]));
+            let rim = round.or_else(|| rim_of(ml, mode).map(|r| (r, [LIP * fine, 1.0]))).map(|(r, lines)| {
                 let first = (self.rim.verts.len() / RIM_FLOATS) as i32;
-                ring(r, [dx, dy], &mut self.rim.verts);
-                (first, pixels_of(&Rect::new(p.x + dx, p.y + dy, p.w, p.h)))
+                ring(r, [dx, dy], lines, &mut self.rim.verts);
+                (first, pixels_of(&Rect::new(on.x + dx, on.y + dy, on.w, on.h)), far)
             });
             draws.push((mc.tex, ml.opacity, first as i32, rim));
         }
@@ -1574,18 +1679,28 @@ impl Gles {
             (gl.glEnable)(c::BLEND);
             (gl.glBlendFunc)(c::ONE, c::ONE_MINUS_SRC_ALPHA);
             for (tex, opacity, first, rim) in draws {
-                (gl.glBindTexture)(c::TEXTURE_2D, tex);
-                (gl.glUniform1f)(k.opacity, opacity);
-                (gl.glDrawArrays)(c::TRIANGLES, first, 6);
-                if let Some((first, [rx, ry, rw, rh])) = rim {
+                let around = |(at, [rx, ry, rw, rh], far): (i32, [i32; 4], Option<(f32, bool)>)| {
                     // (Inside its clip, and the slot.)
                     let (cx, cy) = (rx.max(x), ry.max(y));
                     (gl.glScissor)(cx, cy, ((rx + rw).min(x + w) - cx).max(0), ((ry + rh).min(y + h) - cy).max(0));
-                    self.rim.bind(&gl, [tw as f32, th as f32], self.light);
-                    (gl.glDrawArrays)(c::TRIANGLES, first, RIM_VERTS as i32);
+                    let size = [tw as f32, th as f32];
+                    match far {
+                        Some((far, on_pane)) => self.halo.bind(&gl, &self.rim, size, self.light, far, on_pane),
+                        None => self.rim.bind(&gl, size, self.light, fine),
+                    }
+                    (gl.glDrawArrays)(c::TRIANGLES, at, RIM_VERTS as i32);
                     (gl.glScissor)(x, y, w, h);
                     (gl.glBindVertexArray)(k.vao);
                     (gl.glUseProgram)(k.prog);
+                };
+                if let Some(shadow) = rim.filter(|r| r.2.is_some()) {
+                    around(shadow);
+                }
+                (gl.glBindTexture)(c::TEXTURE_2D, tex);
+                (gl.glUniform1f)(k.opacity, opacity);
+                (gl.glDrawArrays)(c::TRIANGLES, first, 6);
+                if let Some(rim) = rim.filter(|r| r.2.is_none()) {
+                    around(rim);
                 }
             }
             (gl.glDisable)(c::SCISSOR_TEST);
@@ -1593,9 +1708,6 @@ impl Gles {
         }
     }
 }
-
-/// How far inside a card's edge its rim still shows, in pixels.
-const RIM: f32 = 3.5;
 
 /// A lit card's rim on screen: the card's box, its corner radius and opacity. None for any other layer.
 fn rim_of(l: &crate::Layer, mode: Mode) -> Option<(Rect, f32, f32)> {
@@ -1609,28 +1721,37 @@ fn rim_of(l: &crate::Layer, mode: Mode) -> Option<(Rect, f32, f32)> {
 }
 
 /// Whether drawing on `x` leaves the rim of a card (box `b`, radius `r`) alone: beside the card, or inside its rim.
-fn clear_of_rim(b: &Rect, r: f32, x: &Rect) -> bool {
+fn clear_of_rim(b: &Rect, r: f32, x: &Rect, rim: f32) -> bool {
     let inside = |px: f32, py: f32| {
         let qx = (px - b.x - b.w * 0.5).abs() - b.w * 0.5 + r;
         let qy = (py - b.y - b.h * 0.5).abs() - b.h * 0.5 + r;
-        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r <= -RIM
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r <= -rim
     };
     // (A rounded box holds a box when it holds its corners.)
     let (x1, y1) = (x.x + x.w, x.y + x.h);
     !b.outset(1.0).intersects(x) || (inside(x.x, x.y) && inside(x1, x.y) && inside(x.x, y1) && inside(x1, y1))
 }
 
+/// The shadow a pane of glass throws: its box, corner radius and opacity, and how far it reaches.
+fn halo_of(l: &crate::Layer, mode: Mode) -> Option<((Rect, f32, f32), f32)> {
+    let Paint::Glass { radius, .. } = l.paint() else { return None };
+    let (b, far) = (l.bounds(), l.halo(mode));
+    (far > 0.0).then(|| ((b, (radius * l.scale).clamp(0.0, b.w.min(b.h) * 0.5), l.opacity), far))
+}
+
 /// Vertices of one rim ([`ring`]), and numbers in each.
 const RIM_VERTS: usize = 96;
-const RIM_FLOATS: usize = 6;
+const RIM_FLOATS: usize = 8;
 
 /// A thin closed ring of triangles over the rim of a card, moved by `by`: three pieces for each corner's arc, one for
 /// each side, so no pixel of the card's inside is touched ([`VS_RIM`] says what a vertex holds).
-fn ring((b, r, opacity): (Rect, f32, f32), by: [f32; 2], out: &mut Vec<f32>) {
+/// From `within` pixels inside the edge to `beyond` outside it.
+fn ring((b, r, opacity): (Rect, f32, f32), by: [f32; 2], [within, beyond]: [f32; 2], out: &mut Vec<f32>) {
     // From up to right, in steps of 30 degrees; each next corner a quarter turn on (y grows down).
     const ARC: [[f32; 2]; 4] = [[0.0, -1.0], [0.5, -0.866_025_4], [0.866_025_4, -0.5], [1.0, 0.0]];
     // (The outer line runs outside the arc between two steps: 1 / cos 15 degrees.)
-    let (inner, outer) = ((r - RIM).max(0.0), (r + 1.0) * 1.035_276_2);
+    let (inner, outer) = ((r - within).max(0.0), (r + beyond) * 1.035_276_2);
+    let (mid, half) = ([b.x + b.w * 0.5 + by[0], b.y + b.h * 0.5 + by[1]], [b.w * 0.5, b.h * 0.5].map(|v| v.max(0.5)));
     let at = |i: usize| {
         let [x, y] = ARC.get(i % 4).copied().unwrap_or_default();
         let (left, right) = (b.x + r + by[0], b.x + b.w - r + by[0]);
@@ -1648,7 +1769,8 @@ fn ring((b, r, opacity): (Rect, f32, f32), by: [f32; 2], out: &mut Vec<f32>) {
             [(c0, d0, inner), (c0, d0, outer), (c1, d1, inner), (c1, d1, inner), (c0, d0, outer), (c1, d1, outer)]
         {
             let (x, y) = (d[0] * k, d[1] * k);
-            out.extend_from_slice(&[c[0] + x, c[1] + y, x, y, r, opacity]);
+            let (px, py) = (c[0] + x, c[1] + y);
+            out.extend_from_slice(&[px, py, x, y, r, opacity, (px - mid[0]) / half[0], (py - mid[1]) / half[1]]);
         }
     }
 }
@@ -2122,7 +2244,7 @@ impl Renderer for Gles {
                 self.release(&cc);
             }
         }
-        self.light = scene.light;
+        (self.light, self.fine) = (scene.light, scene.fine());
         let screen = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
         self.screen = [screen.w, screen.h];
         // Layers on screen. Those still transparent are painted too, though not composed: a view that fades in is
@@ -2355,6 +2477,7 @@ impl Renderer for Gles {
                 matches!(l.paint(), Paint::Glass { .. }) || !c.is_some_and(|c| c.contains(&l.shown(scene.mode)))
             })
             .collect();
+        let fine = scene.fine();
         let k = &mut self.compose;
         k.verts.clear();
         self.rim.verts.clear();
@@ -2373,6 +2496,12 @@ impl Renderer for Gles {
             let (su, sv) = (cc.used[0] / e.w / cc.tw as f32, cc.used[1] / e.h / cc.th as f32);
             let (ou, ov) = ((cc.x as f32 - cc.off[0]) / cc.tw as f32, (cc.y as f32 - cc.off[1]) / cc.th as f32);
             let shown = l.shown(scene.mode);
+            // A pane's shadow reaches past its box: a clip may hold a piece of that alone.
+            let halo = halo_of(l, scene.mode).filter(|_| {
+                let on = l.drawn(scene.mode);
+                let hid = |p: &Rect| above.iter().chain(above_bands).flatten().any(|c| c.contains(p));
+                clips.iter().any(|r| on.intersects(r) && !hid(&on.intersect(r)))
+            });
             for r in clips.iter().filter(|r| shown.intersects(r)) {
                 let p = shown.intersect(r);
                 if above.iter().chain(above_bands).flatten().any(|c| c.contains(&p)) {
@@ -2393,11 +2522,15 @@ impl Renderer for Gles {
                 }
             }
             let n = k.verts.len() / 4 - first;
-            if n > 0 {
+            if n > 0 || halo.is_some() {
                 draws.push((i, first as i32, n as i32));
-                if let Some(r) = rim_of(l, scene.mode) {
+                let round = match halo {
+                    Some((r, far)) => Some((r, [1.0, far])),
+                    None => rim_of(l, scene.mode).map(|r| (r, [LIP * fine, 1.0])),
+                };
+                if let Some((r, lines)) = round {
                     let start = (self.rim.verts.len() / RIM_FLOATS) as i32;
-                    ring(r, [0.0; 2], &mut self.rim.verts);
+                    ring(r, [0.0; 2], lines, &mut self.rim.verts);
                     rims.insert(i, (start, pixels_of(&l.clip.map_or(screen, |c| c.intersect(&screen)))));
                 }
                 stats.composed += 1;
@@ -2462,7 +2595,7 @@ impl Renderer for Gles {
                 |lit: &mut Option<([i32; 4], i32, i32)>, on: &mut Vec<(Rect, f32)>, blend: &mut Option<bool>| {
                     on.clear();
                     let Some(([x, y, w, h], first, n)) = lit.take() else { return };
-                    self.rim.bind(&gl, [screen.w, screen.h], scene.light);
+                    self.rim.bind(&gl, [screen.w, screen.h], scene.light, fine);
                     *blend = Some(true);
                     (gl.glEnable)(c::SCISSOR_TEST);
                     for r in &clips {
@@ -2479,8 +2612,8 @@ impl Renderer for Gles {
                 };
             for (i, first, n) in draws {
                 let (Some((id, l, _)), Some(cover)) = (visible.get(i), covers.get(i)) else { continue };
-                let on = l.shown(scene.mode);
-                if lit_on.iter().any(|(b, r)| !clear_of_rim(b, *r, &on)) {
+                let on = l.drawn(scene.mode);
+                if lit_on.iter().any(|(b, r)| !clear_of_rim(b, *r, &on, LIP * fine)) {
                     flush(&mut run, &mut blend);
                     light_up(&mut lit, &mut lit_on, &mut blend);
                 }
@@ -2491,12 +2624,33 @@ impl Renderer for Gles {
                 {
                     flush(&mut run, &mut blend);
                     blend = Some(true);
+                    // Its shadow first, on what lies around it.
+                    if let (Some(&(start, [x, y, w, h])), Some((_, far))) = (rims.get(&i), halo_of(l, scene.mode)) {
+                        let on_pane = glass.get(&i).is_some_and(|(owner, _)| *owner != *id);
+                        self.halo.bind(&gl, &self.rim, [screen.w, screen.h], scene.light, far, on_pane);
+                        (gl.glEnable)(c::SCISSOR_TEST);
+                        for r in &clips {
+                            let [rx, ry, rw, rh] = pixels_of(r);
+                            let (x0, y0, x1, y1) = (x.max(rx), y.max(ry), (x + w).min(rx + rw), (y + h).min(ry + rh));
+                            if x1 > x0 && y1 > y0 {
+                                (gl.glScissor)(x0, y0, x1 - x0, y1 - y0);
+                                (gl.glDrawArrays)(c::TRIANGLES, start, RIM_VERTS as i32);
+                            }
+                        }
+                        (gl.glDisable)(c::SCISSOR_TEST);
+                        (gl.glBindVertexArray)(k.vao);
+                        (gl.glUseProgram)(k.prog);
+                    }
+                    if n == 0 {
+                        continue;
+                    }
                     let tint = fold.over(*tint).tint();
                     let b = l.bounds();
                     let (hw, hh) = (b.w * 0.5, b.h * 0.5);
                     let (cw, ch) = (pane.cap[0] as f32, pane.cap[1] as f32);
                     let (tw, th) = (cw * pane.down, ch * pane.down);
                     // The simpler glass bends nothing: no lens, its rim and sheen stay.
+                    let fine = fine_of(bend * l.scale);
                     let bend = if self.glass_lite { 0.0 } else { bend.max(0.0) * l.scale };
                     let radius = (radius * l.scale).clamp(0.0, hw.min(hh));
                     stats.glass += 1;
@@ -2514,12 +2668,13 @@ impl Renderer for Gles {
                         (gl.glUniform3f)(g.bx, hw, hh, radius);
                         (gl.glUniform4f)(g.tint, tint[0], tint[1], tint[2], tint[3].clamp(0.0, 1.0));
                         (gl.glUniform4f)(g.light, scene.light[0], scene.light[1], bend, band);
+                        (gl.glUniform1f)(g.fine, fine);
                         (gl.glUniform1f)(g.opacity, l.opacity);
                         (gl.glUniform1f)(g.bgr, if bgr { 1.0 } else { 0.0 });
                     };
                     // The middle, where the lens, rim and wall are all zero, takes the cheap shader; only the
                     // ring around it takes the full one (G2: the GE8320 is ALU-bound on big panes).
-                    let split = glass_split(&b, lens.depth, radius);
+                    let split = glass_split(&b, lens.depth, radius, LIP * fine);
                     set(&self.glass);
                     match &split {
                         None => (gl.glDrawArrays)(c::TRIANGLES, first, n),
@@ -2540,10 +2695,6 @@ impl Renderer for Gles {
                                     (gl.glUniform3f)(g.axis, along[0], along[1], along[2]);
                                     let (sx, sy) = (nrm[0] * bend / tw, nrm[1] * bend / th);
                                     (gl.glUniform2f)(g.shift, sx, sy);
-                                    let f = nrm[0] * scene.light[0] + nrm[1] * scene.light[1];
-                                    let face =
-                                        [0.8 * f.max(0.0) + 0.22 * (-f).max(0.0), 0.12 * f.max(0.0), (-f).max(0.0)];
-                                    (gl.glUniform3f)(g.face, face[0], face[1], face[2]);
                                     (gl.glScissor)(*x, *y, *w, *h);
                                     (gl.glDrawArrays)(c::TRIANGLES, first, n);
                                 }
@@ -2666,7 +2817,7 @@ mod split_tests {
     fn the_straight_edge_boxes_hold_no_corner_curve_even_without_a_bend() {
         let b = Rect { x: 20.0, y: 80.0, w: 320.0, h: 200.0 };
         for (band, radius) in [(1.0, 16.0), (0.0, 40.0), (35.0, 16.0), (1.0, 0.0)] {
-            let (_, ring) = glass_split(&b, band, radius).unwrap();
+            let (_, ring) = glass_split(&b, band, radius, 6.0).unwrap();
             for (e, _) in ring.edges {
                 let [x, y, w, h] = e.map(|v| v as f32);
                 // Across the edge its box starts at least `radius` past each corner.

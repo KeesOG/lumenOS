@@ -371,6 +371,25 @@ impl Layer {
         let e = self.extent(mode);
         self.clip.map_or(e, |c| e.intersect(&c))
     }
+    /// How far a pane of glass throws its shadow around itself, in pixels: the thicker the glass (the further its
+    /// edge bends), the further. None in Minimal, for glass that bends nothing, or for a page with square corners.
+    pub fn halo(&self, mode: Mode) -> f32 {
+        match (&self.paint, mode) {
+            (Paint::Glass { bend, radius, .. }, Mode::Beautiful) if *radius > 0.0 => {
+                (bend.max(0.0) * 0.7 * self.scale).min(64.0).floor()
+            }
+            _ => 0.0,
+        }
+    }
+    /// All the layer changes on the screen: [`Layer::shown`] and the shadow glass throws around itself.
+    pub fn drawn(&self, mode: Mode) -> Rect {
+        let far = self.halo(mode);
+        if far <= 0.0 {
+            return self.shown(mode);
+        }
+        let e = self.bounds().outset(far + 1.0);
+        self.clip.map_or(e, |c| e.intersect(&c))
+    }
 }
 
 /// A hasher for layer ids (small sequential integers): one multiply, no SipHash rounds per lookup.
@@ -400,8 +419,10 @@ pub type IdMap<V> = std::collections::HashMap<LayerId, V, std::hash::BuildHasher
 pub struct Scene {
     pub mode: Mode,
     /// Where the one light of the scene comes from (D121), as a direction on the screen (x right, y down; length
-    /// 1 or 0 for none): glass rims facing it are lit. The caller moves it with the phone's tilt.
+    /// 1 when it is low, shorter the more it comes from straight above, 0 from there): the edges toward it are lit. The caller moves it with the phone's tilt.
     pub light: [f32; 2],
+    /// Pixels a unit, for what is as thick on every screen (a card's lit edge); 0: not said, thin.
+    pub unit: f32,
     layers: Vec<(LayerId, Layer)>,
     next: u32,
     /// Id → position in `layers`.
@@ -414,6 +435,11 @@ pub struct Scene {
 impl Scene {
     pub fn new(mode: Mode) -> Scene {
         Scene { mode, light: LIGHT, ..Scene::default() }
+    }
+
+    /// How thick edges are drawn: 1 at 2 pixels a unit or fewer.
+    pub fn fine(&self) -> f32 {
+        (self.unit * 0.5).clamp(1.0, 3.0)
     }
 
     fn changed(&mut self) {
@@ -512,7 +538,7 @@ impl Scene {
     pub fn drawn_members(&self, id: LayerId, g: &Layer) -> impl Iterator<Item = (LayerId, &Layer)> {
         let (boxed, mode) = (Rect::new(g.at[0], g.at[1], g.size[0], g.size[1]), self.mode);
         self.members(id)
-            .filter(move |(_, m)| m.opacity > 0.0 && m.paint.shown(mode) && m.shown(mode).intersects(&boxed))
+            .filter(move |(_, m)| m.opacity > 0.0 && m.paint.shown(mode) && m.drawn(mode).intersects(&boxed))
     }
 
     /// What a layer's cache must hold: its paint's version, or for a group everything about the members it draws
@@ -571,7 +597,7 @@ impl Scene {
     pub fn record(&self) -> Vec<Drawn> {
         let drawn = |id: LayerId, l: &Layer| Drawn {
             id,
-            extent: l.shown(self.mode),
+            extent: l.drawn(self.mode),
             placed: l.extent(self.mode),
             version: self.version_of(id, l),
             opacity: l.opacity,

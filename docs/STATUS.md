@@ -9,7 +9,7 @@
 ## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md)
 - Glass and one light for every app, one-space navigation with morphs, home cards + library, living type,
   haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
-- Built, on the phone: living glass (2.5 ms GPU per sky step), light from the tilt (D130), new home (Today card,
+- Built, on the phone: living glass (lit lip, own shadow), smooth light from the tilt (D130), new home (Today card,
   search, library), quick settings (D131), living type (step 2), one space begun (step 3: windows and Settings
   grow out of their tiles), feel (step 6: motor; LED class), sky and accent by the sun, city picked in Settings (D138).
 ## Next, in order

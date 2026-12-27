@@ -12,9 +12,10 @@ use sensors::light;
 
 /// The shell connects here.
 const SOCKET: &str = "/dev/lumen/sensors/light";
-const RATE: u32 = 30;
-/// Smoothing per reading at `RATE` (about 0.15 s): the light glides, a hand's tremor does not show.
-const SMOOTH: f32 = 0.2;
+/// Readings a second: near the screen's own pace, so that the light moves with the hand and not after it.
+const RATE: u32 = 60;
+/// Smoothing per reading at `RATE` (about 0.12 s): the light glides, a hand's tremor does not show.
+const SMOOTH: f32 = 0.13;
 /// The design's light, as the renderer's `LIGHT` (render is not linked here).
 const REST: [f32; 2] = [-0.45, -0.893];
 
@@ -90,7 +91,8 @@ fn feed(m: &mut dyn sensors::Motion, mut client: UnixStream) -> Result<(), Strin
         let [x, y, z] = m.next()?;
         g = [g[0] + (x - g[0]) * SMOOTH, g[1] + (y - g[1]) * SMOOTH, g[2] + (z - g[2]) * SMOOTH];
         let l = light::from_gravity(g, REST);
-        if rest.is_empty() && sent.is_none_or(|s| light::turn(s, l) > light::step(g)) {
+        let to = sent.map_or(Some(l), |s| light::follow(s, l, light::step(g)));
+        if let Some(l) = to.filter(|_| rest.is_empty()) {
             rest = light::encode(l).to_vec();
             sent = Some(l);
         }
