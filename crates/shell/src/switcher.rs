@@ -172,14 +172,19 @@ impl Home {
     }
 
     /// What the cards need besides the window in sight, waiting beside the screen, so that the frame that opens
-    /// them paints nothing (as the quick panel waits, D133): the next cards and the button. While an app is in
-    /// sight always; on the home once a finger pushes (there an app's window grows out of its icon).
+    /// them paints nothing (as the quick panel waits, D133): the next cards, the button, and the names, unseen where
+    /// they will stand. While an app is in sight always; on the home once a finger pushes (there an app's window
+    /// grows out of its icon).
     pub(crate) fn switcher_parked(&self) -> Vec<View<Msg>> {
         let away = if self.open.is_some() { 1 } else { 0 };
         let next: Vec<usize> = self.others.iter().rev().map(|o| o.0).filter(|t| *t < self.tiles.len()).collect();
-        if next.is_empty() || (away == 0 && self.push.is_none()) {
+        if away == 0 && (next.is_empty() || self.push.is_none()) {
             return vec![];
         }
+        let names = self.cards().into_iter().rev().take(3).enumerate().filter_map(|(n, tile)| {
+            let who = self.who(tile)?.offset(-(n as f32) * self.step(), RAISE);
+            Some(who.opacity(0.0).disabled(true).key(NAME + tile as u64))
+        });
         let cards = next.into_iter().take(2 - away).enumerate().map(|(n, tile)| {
             // Just outside the left edge; the home's newest, which comes to the middle, outside the right one.
             let x = if n + away == 0 { PARK } else { -PARK };
@@ -188,7 +193,7 @@ impl Home {
             card.morph = None;
             card.spring(Spring::NONE)
         });
-        cards.chain([self.end_all_button(true)]).collect()
+        cards.chain(names).chain([self.end_all_button(true)]).collect()
     }
 
     /// The switcher's layers, back to front: the windows as cards, then what takes the fingers.
@@ -341,6 +346,40 @@ mod tests {
         go(&mut ui);
         assert!(ui.rect(1000 + b as u64).is_some_and(|r| r.x > 360.0));
         assert!(ui.rect(1000 + a as u64).is_some_and(|r| r.x + r.w < 0.0));
+    }
+
+    /// The frame that opens the cards finds the names over them painted: made in that frame they made it late.
+    #[test]
+    fn the_names_wait_unseen_where_they_will_stand() {
+        for (from_home, apps) in [(false, 3), (false, 1), (true, 3)] {
+            let mut h = three();
+            h.width = 360.0;
+            h.others.drain(..3 - apps);
+            let cards = h.cards();
+            if from_home {
+                let c = h.open.take().unwrap();
+                h.others.push((c, h.others[0].1.clone()));
+                h.push = Some((0.0, -60.0));
+            }
+            let mut ui = ui::Ui::new(h, [360.0, 780.0], 1.0, render::Mode::Beautiful);
+            let mut at = 0;
+            let mut go = |ui: &mut ui::Ui<Home>| {
+                for _ in 0..90 {
+                    at += 16_666_667;
+                    ui.frame(at);
+                }
+            };
+            go(&mut ui);
+            let places = |ui: &ui::Ui<Home>| -> Vec<_> {
+                cards.iter().map(|t| ui.rect(NAME + *t as u64).map(|r| (r.x, r.y))).collect()
+            };
+            let waiting = places(&ui);
+            assert!(waiting.iter().all(Option::is_some), "{from_home} {apps}: {waiting:?}");
+            assert!(ui.rect(END_ALL).is_some_and(|r| r.y >= 780.0));
+            ui.with(Home::switch);
+            go(&mut ui);
+            assert_eq!(places(&ui), waiting, "{from_home} {apps}");
+        }
     }
 
     /// An app can write any title on its page; over its card stands who it is.

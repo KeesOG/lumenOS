@@ -66,7 +66,8 @@ The load of 19 the kernel shows is 19 of the maker's kernel threads, asleep in a
 | B55 | `init` set-up mode | If the bridge ends in set-up mode the screen waits for ever. | Built: the bridge is started again while an image is waited for |
 | B56 | `init` | Each device event wakes the loop; boot parameters read again for each partition. | Part: the boot parameters are read once. The wake for each event stays: init 7 ms/s in all |
 | B57 | `screen` | A failed "vsync off" leaves the panel on; the whole screen is always reported as changed; a screenshot may read an unfinished frame. | Part: no vsync to turn off any more; a screenshot waits for its frame. The whole screen is still reported as changed: only panels with a memory of their own gain by less |
-| B58 | shell switcher, `render` | 1 to 3 late frames of some 1150, all as the switcher opens: the home fades out under the cards, and its three glass panes were blurred again in each of those frames because their own shadows fade with them. | Part: a page that fades keeps its backdrops (3 → 1 a frame, test). Still 1 and 2 late in two runs: the home and the cards together take 18 to 19 ms of GPU time. Open: how the home steps back (sooner, or without its glass) |
+| B58 | shell switcher, `render` | 1 to 3 late frames of some 1150, all as the switcher opens. (1) The home fades out under the cards and its three glass panes were blurred again in each of those frames. (2) Nothing of the cards was painted ahead from the home: the first hidden layer in the queue, the quick panel's shade as big as the screen, never fitted a frame, and all behind it waited with it (89 layers, 26 nearly empty frames). (3) A frame's room was counted with the processor time of all layers in sight, those outside the damage too. (4) The names over the cards did not wait painted. | Fixed: a page that fades keeps its backdrops; smaller layers use the room the first leaves, which keeps the first call and its patience; only layers in the damage count; the names wait unseen. Reference phone: 0 late of 4,219 frames (before: 4 of 3,134, same gestures); tests in `render` and `shell` |
+| B59 | `render` | A wash (one flat colour) as big as the screen is painted and kept as a full texture: 4.3 MiB and some 8 ms of GPU time for one colour. Found with B58. | Open: draw it as a colour, with no texture |
 
 **Not read:** the tools for developers (xtask, lum, corpus, probe, sim), the set-up from a PC (installer, bootimg,
 fastboot, usbhost) and the signature code (crypto, imgsig, modlist).
@@ -690,8 +691,7 @@ Numbers keep their first names; S4, S6, S9, N3, S5, S10, S8 and P2 were fixed (F
   `gles`, `render::gl`, `ui`: our own data only, so a question of speed (per-frame allocations, P1-type scans),
   which D43's benchmark answers.
 - An app's own page title ✅ D142: the switcher says which app each card is. Left: on the page itself nothing does.
-- **Opening the switcher drops one frame now and then** (reference phone, 2026-12-27: 1 of 71, 33 ms, seen before and
-  after this day's work; the frame paints several layers and new backdrops). Find what is not painted ahead.
+- Opening the switcher dropped one frame now and then ✅ B58.
 
 ## Better ways to build the core
 Answers (2026-12-13): 1+2 → D39, 3+4 → D40 (built at M3), 5 → D41 (before M3), 6 → the rule in CLAUDE.md,

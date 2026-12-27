@@ -2385,23 +2385,26 @@ impl Renderer for Gles {
         let mut glyphs = self.prepare_text(&must, scene.mode);
         // The processor time comes off the room for them: what the frame has used so far (read again before
         // each layer, since text new to the atlas costs time nobody knows beforehand) and what the renderer's
-        // calls for this frame's layers will still take.
-        let showing_now = shown.iter().filter(|(_, l, _)| showing(l) && !scene.grouped(l)).count();
+        // calls for this frame's layers will still take (those it composes: what lies outside the damage costs none).
+        let composes = |l: &crate::Layer| damage.iter().any(|d| d.intersects(&l.shown(scene.mode)));
+        let showing_now = shown.iter().filter(|(_, l, _)| showing(l) && !scene.grouped(l) && composes(l)).count();
         let used = |began: std::time::Instant, painting: usize| {
             let calls = PAINT_CPU_MS * painting as f32 + COMPOSE_CPU_MS * showing_now as f32;
             ((before + began.elapsed().as_secs_f32() * 1000.0 + calls - FREE_MS).max(0.0)) / SCREEN_MS
         };
         // Hidden layers this frame has no room for: they wait, and so does what shows them (a colour change).
-        // One that has waited out its patience is painted all the same, alone.
+        // The first of them has the first call on every frame's room, and once it has waited out its patience it is
+        // painted all the same, alone. Until then the smaller ones behind it use the room it leaves (a hidden shade
+        // as big as the screen kept 89 layers waiting for half a second of nearly empty frames, and the cards of the
+        // switcher were painted as they came into sight).
         let mut left = vec![];
-        let mut got = 0;
         for (n, &(id, l, e)) in ahead.iter().enumerate() {
             let c = cost(l, &e);
             if !fits(spent + used(began, stale.len().saturating_add(1)), c)
-                && !(got == 0 && self.starved >= self.patience)
+                && !(n == 0 && self.starved >= self.patience)
             {
-                left.extend(ahead.iter().skip(n).map(|a| a.0));
-                break;
+                left.push(id);
+                continue;
             }
             if matches!(l.paint(), Paint::Text { .. }) {
                 let mut quads = self.glyph_quads(l.paint(), l.size);
@@ -2424,11 +2427,11 @@ impl Renderer for Gles {
                     }
                 }
             }
-            (spent, got) = (spent + c, got + 1);
+            spent += c;
             stale.push((id, l, e));
         }
         self.upload_atlas();
-        let mut hungry = !ahead.is_empty() && got == 0;
+        let mut hungry = ahead.first().is_some_and(|a| left.first() == Some(&a.0));
         let painting = std::time::Instant::now();
         // Stale layers get their place first, then are painted grouped by texture: one render pass per page.
         for &(id, l, _) in &stale {

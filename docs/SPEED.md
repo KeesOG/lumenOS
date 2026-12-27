@@ -181,7 +181,15 @@ Reference phone, no PIN, kernel clock; processor time in ms a second with the ho
 | sensors | 29 | 21 |
 | init | 11 | 7 |
 | shell | 125 | 135 (the sky's steps; not less, two runs) |
-| late frames, all in the switcher | 1 to 3 of 1140 | 1 of 1154, 2 of 1131 (B58) |
+| late frames, all in the switcher | 1 to 3 of 1140 | 0 of 4219 (B58) |
 
 What gave the start-up: a pattern's fixed ends compared before the state machine (B1), one piece of work a turn (B2),
 the maker's set-up beside the PIN screen instead of after it (B48).
+
+**The switcher's late frame (B58).** Traced frame by frame: during the push from the home the GPU drew almost nothing (1 ms
+a frame), yet 89 layers waited; 53 were then painted in the frames that moved the cards (21 ms of GPU time in one).
+Painting ahead stopped at the first layer that did not fit. Now what fits behind it is painted: 97 layers ahead during
+the push. The gain is for every page that waits, not only the cards.
+Audit (D141). Speed: above, nothing for assembly. Flow: one counter less. Security: a page with one huge hidden layer
+can no longer hold up what the system paints ahead; a big layer still gets its turn after 30 frames, however many small
+ones come (test). Better ways: a flat colour needs no texture (B59).

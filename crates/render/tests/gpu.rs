@@ -844,6 +844,42 @@ fn glass_shows_what_lies_behind_blurred_lit_from_the_light_and_kept_while_still(
 }
 
 #[test]
+fn a_hidden_layer_too_big_for_a_frame_does_not_hold_up_the_small_ones_behind_it() {
+    let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let mut s = Scene::new(Mode::Beautiful);
+    let (w, h) = (W as f32, H as f32);
+    let card = |c: [f32; 4]| Paint::Card { color: c, radius: 0.0, elevation: 0.0, lit: false };
+    // Two screens of layers show, so a frame has no room for a third; sixty small ones lie at the top.
+    s.add([0.0, 0.0], [w, h], Paint::Backdrop { top: [0.0; 3], bottom: [0.0; 3], glows: vec![] });
+    s.add([0.0, 0.0], [w, h], card([0.0, 0.0, 1.0, 0.5]));
+    for i in 0..60 {
+        s.add([6.0 * i as f32, 0.0], [5.0, 5.0], card([0.0, 1.0, 0.0, 0.5]));
+    }
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    // A hidden shade as big as the screen, and behind it in the queue a card waiting beside the screen.
+    let shade = s.add([0.0, 0.0], [w, h], card([0.0, 0.0, 0.0, 0.5]));
+    s.place(shade).unwrap().opacity = 0.0;
+    s.add([w + 10.0, 100.0], [40.0, 40.0], card([1.0, 0.0, 0.0, 1.0]));
+    let (st, _) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!((st.painted, r.waiting()), (1, &[shade][..]), "the small one, in the first frame");
+    // The next frame redraws a corner only: the layers outside it cost nothing, and the shade has its room.
+    let (st, _) = draw(&ctx, &mut screen, &mut r, &s, Some(&[Rect::new(0.0, 600.0, 8.0, 8.0)]));
+    assert_eq!((st.painted, r.waiting().len()), (1, 0), "the shade");
+    // Under frames that never have room it is painted all the same, once it has waited out its patience, however
+    // many small ones come meanwhile.
+    let other = s.add([0.0, 0.0], [w, h], card([0.1, 0.0, 0.0, 0.5]));
+    s.place(other).unwrap().opacity = 0.0;
+    let waited = (0..60).take_while(|i| {
+        s.add([w + 10.0, 5.0 * *i as f32], [4.0, 4.0], card([1.0, 0.0, 0.0, 1.0]));
+        draw(&ctx, &mut screen, &mut r, &s, None);
+        r.waiting().contains(&other)
+    });
+    assert_eq!(waited.count(), 30);
+}
+
+#[test]
 fn a_page_that_fades_keeps_the_backdrops_of_its_glass() {
     let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
     let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();

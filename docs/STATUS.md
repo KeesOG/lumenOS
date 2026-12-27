@@ -4,7 +4,7 @@
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
-- 1 and 2 late frames of some 1150 in the last two runs, as the switcher opens (docs/SPEED.md part 6).
+- 0 late frames of 4,219 in the last run: apps, home, switcher (docs/SPEED.md part 6).
 - Corpus: 393 phones (378 Lineage) read by Lumen's readers; 396 gaps, 378 of them no full policy in the files.
   No second phone has run it.
 ## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md)
@@ -24,8 +24,8 @@
    ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
-5. Whole-system audit (12-27, AUDIT.md B1–B58): home 4.42 → 2.90 s after the kernel. Open: late frames in the
-   switcher (B58), B21, B27, B29, B30, B46, B47, B49, B54. The rest built or fixed (D144, D145).
+5. Whole-system audit (12-27, AUDIT.md B1–B59): home 4.42 → 2.90 s after the kernel. Open: B59 (a flat
+   colour kept as a full texture), B21, B27, B29, B30, B46, B47, B49, B54. The rest built or fixed (D144, D145).
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
