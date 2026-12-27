@@ -144,11 +144,13 @@ impl Home {
                 .height(Size::Fixed(48.0))
                 .glass(n.color(Role::GlassStrong), n.radius(Radius::Full), style::GLASS[0], style::GLASS[1])
                 .key(END_ALL)
-                .on_tap(Msg::SwitchEndAll);
+                .on_tap(Msg::SwitchEndAll)
+                // (The button only: what it lies in is as big as the screen, and would keep every tap from the app.)
+                .disabled(parked);
         let v =
             column(vec![spacer().grow(1.0), button]).cross(Cross::Center).padding_each(0.0, 0.0, 0.0, 26.0).grow(1.0);
         let v = v.key(END_ALL + 1);
-        if parked { v.offset(0.0, 90.0).disabled(true) } else { v }
+        if parked { v.offset(0.0, 90.0) } else { v }
     }
 
     /// What the cards need besides the window in sight, waiting beside the screen, so that the frame that opens
@@ -312,6 +314,43 @@ mod tests {
         go(&mut ui);
         assert!(ui.rect(1000 + b as u64).is_some_and(|r| r.x > 360.0));
         assert!(ui.rect(1000 + a as u64).is_some_and(|r| r.x + r.w < 0.0));
+    }
+
+    /// What waits beside the screen is not in the way of the app in sight.
+    #[test]
+    fn taps_reach_the_app_in_sight_and_its_home_bar_while_others_are_open() {
+        let mut h = three();
+        h.width = 360.0;
+        // The app shows one view that fills it and takes taps.
+        let c = h.open.unwrap();
+        let mut t = crate::remote::Tree::new(1.0, c);
+        let layout = appproto::Layout { id: 1, height_kind: 1, height: 500.0, cross: 3, ..Default::default() };
+        for m in [
+            appproto::Msg::Node(appproto::Node { id: 1, parent: 0, index: 0 }),
+            appproto::Msg::Layout(layout),
+            appproto::Msg::Tap(appproto::Tap { id: 1, tag: 7 }),
+            appproto::Msg::Commit(appproto::Commit { frame: 1 }),
+        ] {
+            t.apply(m).unwrap();
+        }
+        h.remote = Some(t.shown());
+        let mut ui = ui::Ui::new(h, [360.0, 780.0], 1.0, render::Mode::Beautiful);
+        for f in 0..120 {
+            ui.frame(f * 16_666_667);
+        }
+        let mut at = 3_000_000_000;
+        let mut tap = |ui: &mut ui::Ui<Home>, r: render::Rect| {
+            let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+            ui.touch(at, &[input::Point { id: 1, x, y, pressure: 1.0 }]);
+            ui.touch(at + 50_000_000, &[]);
+            at += 1_000_000_000;
+        };
+        let r = ui.rect(crate::remote::key(c, 1)).unwrap();
+        tap(&mut ui, r);
+        assert_eq!(ui.app.outbox, [7]);
+        let r = ui.rect(crate::home::HOME_BAR).unwrap();
+        tap(&mut ui, r);
+        assert_eq!(ui.app.open, None);
     }
 
     #[test]
