@@ -164,4 +164,8 @@ In use on the phone the slowest toolkit frame of the notes example went from 3.7
 more than the build); 0 late of 1,401 frames.
 **Tried, not taken:** an allocator of our own in place of musl's: 2.4 and 1.95 ms, 15 to 19 % less. It would take the
 heap's hardening from the process that holds the maker's GL driver and every app's bytes (D90).
-**Next:** build only the part of a page that changed: one word still costs almost a whole page.
+**Looked at, put off:** build only the part of a page that changed. One word still costs almost a whole page (2.4 ms on
+the phone, of a 16.7 ms frame, once per change). A profile of that case (callgrind, PC) has no hot spot: flattening
+16 %, layout 15 %, views 14 %, weights 7 %, lists 7 %, the rest comparing and memory. Only keeping whole subtrees from
+one build to the next would help, a redesign of the toolkit's core. Worth it when a page misses a frame by it; none
+in the measured runs did. Small and safe meanwhile: `rebuild` copies each layer's old paint only to compare it.
