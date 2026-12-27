@@ -239,6 +239,7 @@ impl Home {
         self.quick = None;
         self.lock = Some(Lock::default());
         self.search = None;
+        (self.switcher, self.push) = (None, None);
         // init holds the lock (it answers with the state, now locked): the shell only shows it.
         self.pin_ask = Some((PinFor::State, pinproto::Request::Lock));
     }

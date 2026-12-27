@@ -15,6 +15,7 @@ pub mod sky;
 pub mod sleep;
 pub mod sun;
 pub mod surface;
+pub mod switcher;
 pub mod system;
 
 use home::Home;
@@ -58,6 +59,9 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         brightness: 1.0,
         brightness_ask: None,
         width: w / unit.max(0.1),
+        others: vec![],
+        switcher: None,
+        end_ask: vec![],
         power_menu: false,
         power_choice: None,
         battery: None,

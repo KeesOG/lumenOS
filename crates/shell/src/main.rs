@@ -1268,6 +1268,7 @@ fn run(a: Args) -> Result<(), String> {
     let mut app: Option<Running> = None;
     // Open apps out of sight (D139), the one left longest ago first.
     let mut kept: Vec<Running> = vec![];
+    let mut pause = shell::switcher::Pause::default();
     let mut gpu = Surfacer { ctx: &ctx, alloc: None, graveyard: Default::default() };
     // Centres of the running app's first nodes (pixels), for the app script.
     let nodes: NodeCentres = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
@@ -1598,7 +1599,7 @@ fn run(a: Args) -> Result<(), String> {
                 // Surface frames shown in this one are on screen: the app may draw its next (D65). A buffer the GPU read
                 // as it is goes back with a fence that signals once this frame no longer reads it (D66).
                 if let Some(r) = app.as_mut() {
-                    let released = r.surfaces.drawn(|id| ui.at_rest(shell::remote::KEY_BASE | u64::from(id)));
+                    let released = r.surfaces.drawn(|id| ui.at_rest(shell::remote::key(r.tile, id)));
                     let fence = released.iter().any(|x| x.gpu).then(|| gpu.done_fence());
                     for x in released {
                         let fence = fence.as_ref().filter(|_| x.gpu).and_then(|f| f.as_ref()?.try_clone().ok());
@@ -1687,6 +1688,10 @@ fn run(a: Args) -> Result<(), String> {
             }
             if let Some(s) = a.seconds {
                 wait = wait.min(s - secs);
+            }
+            // A finger resting on the home bar sends nothing: asked again when it counts as a pause.
+            if let Some(n) = pause.tick(ui.app.push, now) {
+                wait = wait.min(n as f64 / 1e9);
             }
             // An app out of sight is frozen when its time to save is over.
             if let Some(n) = app.iter().chain(&kept).filter_map(|r| r.life.next_in(now)).min() {
@@ -1824,7 +1829,7 @@ fn run(a: Args) -> Result<(), String> {
         {
             m.clear();
             for id in 1..=SCRIPT_NODES {
-                if let Some(r) = ui.rect(shell::remote::KEY_BASE | u64::from(id)) {
+                if let Some(r) = app.as_ref().and_then(|a| ui.rect(shell::remote::key(a.tile, id))) {
                     m.insert(id, (r.x + r.w * 0.5, r.y + r.h * 0.5));
                 }
             }
@@ -1852,6 +1857,19 @@ fn run(a: Args) -> Result<(), String> {
                 Err(e) => println!("appd     no list of installed apps: {e}"),
             }
         }
+        // A window pushed up and held still: the open apps (D139).
+        if pause.tick(ui.app.push, lsys::monotonic_ns()) == Some(0) {
+            ui.send(home::Msg::PushPaused);
+        }
+        // Apps the owner ended in the switcher are let go like ones that ended by themselves.
+        if !ui.app.end_ask.is_empty() {
+            let mut tiles = vec![];
+            ui.with(|h| tiles = std::mem::take(&mut h.end_ask));
+            for r in app.iter_mut().chain(&mut kept).filter(|r| tiles.contains(&r.tile)) {
+                println!("app      {}: ended by the owner (pid {})", r.name, r.proc.pid());
+                r.ended = true;
+            }
+        }
         let in_sight = !sleep.as_ref().is_some_and(Power::off) && ui.app.lock.is_none();
         tend_kept(&mut app, &mut kept, &sources, appd.as_ref(), in_sight);
         tend_app(
@@ -1863,6 +1881,14 @@ fn run(a: Args) -> Result<(), String> {
             ([w / unit, h / unit], unit),
             appd.as_ref(),
         );
+        // The switcher's cards: every app kept out of sight, with what it showed last.
+        let others = &ui.app.others;
+        let as_is = others.len() == kept.len()
+            && others.iter().zip(&kept).all(|(o, r)| o.0 == r.tile && r.kept.as_ref().is_none_or(|k| k.same(&o.1)));
+        if !as_is {
+            let new = kept.iter().map(|r| (r.tile, r.kept.clone().unwrap_or_default())).collect();
+            ui.with(|h| h.others = new);
+        }
     }
     for r in app.take().into_iter().chain(kept) {
         r.proc.stop(appd.as_ref());
@@ -2139,7 +2165,7 @@ fn feed(
 fn show_frames(ui: &mut Ui<Home>, r: &Running) {
     for (id, p) in &r.frames {
         let new = ui.app.remote.as_ref().is_some_and(|s| s.frames.get(id) != Some(p));
-        if new && ui.at_rest(shell::remote::KEY_BASE | u64::from(*id)) {
+        if new && ui.at_rest(shell::remote::key(r.tile, *id)) {
             ui.with(|h| {
                 if let Some(s) = &mut h.remote {
                     s.frames.insert(*id, p.clone());
@@ -2342,7 +2368,7 @@ fn tend_app(
     // its tile, showing the app's last picture), at once when another window takes its place. It is kept (D139);
     // one that ended or broke a rule is let go.
     let gone = open.is_some() || !ui.leaving();
-    if let Some(mut r) = app.take_if(|r| open != Some(r.tile) && gone) {
+    if let Some(mut r) = app.take_if(|r| (open != Some(r.tile) || r.ended) && gone) {
         let pid = r.proc.pid();
         if r.presents > 0 {
             println!("app      {}: {} surface frames presented", r.name, r.presents);
@@ -2457,7 +2483,7 @@ fn adopt(
         proc.pid(),
         (lsys::monotonic_ns() - t0) as f64 / 1e6
     );
-    let tree = shell::remote::Tree::new(unit);
+    let tree = shell::remote::Tree::new(unit, tile);
     *app = Some(Running {
         proc,
         tree,

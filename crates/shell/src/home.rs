@@ -193,6 +193,12 @@ pub struct Home {
     pub open: Option<usize>,
     /// The open window under a finger on its home bar: how far it has been pushed (units; up is negative).
     pub push: Option<(f32, f32)>,
+    /// The other open apps (D139), the one left longest ago first: tile, and what it showed last.
+    pub others: Vec<(usize, crate::remote::Shown)>,
+    /// The open apps as cards, while it is up.
+    pub switcher: Option<crate::switcher::Switcher>,
+    /// Apps the owner ended, for the main loop: their tiles.
+    pub end_ask: Vec<usize>,
     /// What the last message made land (D124), until the toolkit asks.
     pub feel: Option<style::Motion>,
     /// Taps handled (for logs).
@@ -375,6 +381,8 @@ pub const SEARCH_KEYS: u64 = 4320;
 pub const LIBRARY: u64 = 4330;
 /// The bar at the foot of a window (D122): pushed up it takes the window back home, a tap does the same.
 pub const HOME_BAR: u64 = 4340;
+/// The bar at the foot of the home, while apps are open.
+pub const HOME_FOOT: u64 = 4341;
 /// A tile and the window it opens are one thing (D122): this plus the tile's place is the id of both.
 pub const THING: u64 = 5000;
 /// The home bar's height, in units (the touch target; the bar drawn in it is thin).
@@ -427,7 +435,7 @@ impl Home {
     /// Whether the sky shows: no app window over it and no Settings page (opaque, the style's background) unless
     /// the lock screen has taken its place. Unseen, the sky rests: its steps would cost GPU time for nothing.
     pub fn sky_seen(&self) -> bool {
-        self.open.is_none() || self.push.is_some() || self.settings.is_some()
+        self.open.is_none() || self.push.is_some() || self.settings.is_some() || self.switcher.is_some()
     }
 
     /// The bar over everything: the time, Wi-Fi and the battery.
@@ -436,7 +444,7 @@ impl Home {
         // lock screen on it): that style's ink. The bar's height is fixed, so its text is too.
         let app_open = self.open.and_then(|i| self.tiles.get(i)).is_some_and(|t| t.is_app());
         // Settings lies on the sky (D132): the wallpaper's ink there too.
-        let page = app_open && self.lock.is_none() && self.first.is_none();
+        let page = app_open && self.switcher.is_none() && self.lock.is_none() && self.first.is_none();
         let (n, ink) = if page { (&self.style, Role::OnSurface) } else { (&self.night, Role::OnGlass) };
         let (white, track) = (n.color(ink), n.color_at(ink, 0.34));
         let time = text(self.clock.clone(), &self.semibold, 14.0).color(white).key(STATUS + 1);
@@ -796,6 +804,12 @@ pub enum Msg {
     QuickPull(Drag),
     /// The home bar under a finger.
     HomePush(Drag),
+    /// The finger on the home bar rests: the open apps as cards.
+    PushPaused,
+    /// The switcher: the card of this tile dragged, a tap beside the cards, every app ended.
+    SwitchDrag(usize, Drag),
+    SwitchClose,
+    SwitchEndAll,
     QuickPush(Drag),
     QuickClose,
     QuickTile(crate::quick::Tile),
@@ -905,11 +919,30 @@ impl App for Home {
                 self.open = Some(i);
                 // The window takes the screen: the search and its keyboard step away.
                 self.search = None;
+                self.switcher = None;
             }
             Msg::Close => {
                 self.taps += 1;
-                (self.open, self.push) = (None, None);
+                (self.open, self.push, self.switcher) = (None, None, None);
             }
+            // The finger that opened the cards is still down: a flick up from there is home, all else is over.
+            Msg::HomePush(d) if self.switcher.is_some() => {
+                if d.phase == Phase::End && d.vy < -HOME_FLICK {
+                    self.feel = Some(style::Motion::SpatialSlow);
+                    self.update(Msg::Close)
+                }
+            }
+            // On the home there is no window to put away: a push up shows the open apps.
+            Msg::HomePush(d) if self.open.is_none() && d.phase == Phase::End => {
+                self.push = None;
+                if -d.dy > HOME_PUSH || d.vy < -HOME_FLICK {
+                    self.switch();
+                }
+            }
+            Msg::PushPaused => self.switch(),
+            Msg::SwitchDrag(tile, d) => self.switch_drag(tile, d),
+            Msg::SwitchClose => self.update(Msg::Close),
+            Msg::SwitchEndAll => self.end_all(),
             Msg::HomePush(d) => match d.phase {
                 Phase::Start | Phase::Move => self.push = Some((d.dx, d.dy)),
                 // Far enough or flicked up: home. Else the window springs back to where it was.
@@ -1184,74 +1217,33 @@ impl App for Home {
         }
         let home = column(home).cross(Cross::Stretch).key(11);
         let mut layers = vec![home];
-        if let Some(t) = self.open.and_then(|i| self.tiles.get(i).map(|t| (i, t))) {
-            let (i, name, c) = (t.0, t.1.name.clone(), t.1.colour);
-            let (regular, semibold) = (self.regular.clone(), self.semibold.clone());
-            let message = move |m: usize| {
-                let from = SENDERS[m * 5 % SENDERS.len()];
-                let about = SUBJECTS[m * 7 % SUBJECTS.len()];
-                column(vec![
-                    text(format!("{from}  ·  #{}", m + 1), &semibold, 15.0),
-                    text(about, &regular, 13.0).color([1.0, 1.0, 1.0, 0.7]),
-                ])
-                .padding_each(16.0, 12.0, 16.0, 12.0)
-                .spacing(4.0)
-                .fill([1.0, 1.0, 1.0, 0.08], 16.0, 0.0)
-            };
-            let body = if t.1.is_app() {
-                // An app's window: its own UI (empty until its first commit).
-                // Tokens the app named are resolved in the user's style here, at every rebuild: a change of
-                // style restyles the app with no message to it (D110 (2)).
-                let fonts = ui::Fonts { regular: self.regular.clone(), semibold: self.semibold.clone() };
-                let ui = self.remote.as_ref().map(|s| s.view(&self.style, &fonts, &Msg::Remote));
-                ui.unwrap_or_else(|| column(vec![])).grow(1.0).key(LIST + 1)
-            } else {
-                list(MESSAGES, 72.0, message).spacing(8.0).padding_each(0.0, 8.0, 0.0, 0.0).grow(1.0).key(LIST)
-            };
-            // An app's window is a page of the user's style (what the roles an app names are read on); a
-            // stand-in tile's window keeps the tile's own colour.
-            let st = &self.style;
-            let (ground, ink, dim) = if t.1.is_app() {
-                (st.color(Role::Background), st.color(Role::OnSurface), st.color(Role::OnSurfaceDim))
-            } else {
-                ([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 1.0], [1.0; 4], [1.0, 1.0, 1.0, 0.75])
-            };
-            // The home bar: the whole strip takes the finger; pushed up the window follows it, getting smaller.
-            let bar = column(vec![row(vec![]).size(120.0, 5.0).fill(dim, 2.5, 0.0)])
-                .cross(Cross::Center)
-                .main(Main::Center)
-                .height(Size::Fixed(HOME_BAR_HEIGHT))
-                .key(HOME_BAR)
-                .on_tap(Msg::Close)
-                .on_drag(Msg::HomePush);
+        if let Some(sw) = &self.switcher {
+            // The home steps back; the cards lie on the sky.
+            layers = layers.into_iter().map(|v| v.opacity(0.0).disabled(true)).collect();
+            layers.extend(self.switcher_layers(sw));
+        } else if let Some(i) = self.open.filter(|i| *i < self.tiles.len()) {
             // The window is the whole screen (D122): it grew out of its tile and goes back into it. Under the
             // finger it is a card again, as far from full size as it has been pushed.
-            let pushed = self.push.map(|(dx, dy)| {
-                let far = (-dy / HOME_REACH).clamp(0.0, 1.0);
-                (1.0 - 0.6 * far, dx * 0.5, dy.min(0.0) * 0.5)
-            });
-            let window = column(vec![
-                text(name, &self.semibold, st.text(TextRole::Display).size)
-                    .color(ink)
-                    .padding_each(24.0, 0.0, 24.0, 0.0),
-                body.padding_each(24.0, 0.0, 24.0, 0.0),
-                bar,
-            ])
-            .spacing(st.space(Space::S))
-            .main(Main::Start)
-            .cross(Cross::Stretch)
-            .padding_each(0.0, 58.0, 0.0, 0.0)
-            .fill(ground, if pushed.is_some() { st.radius(Radius::Xl) } else { 0.0 }, 0.0)
-            .morph(THING + i as u64)
-            .key(1000 + i as u64)
-            // A tap on the page is the page's: it stops here (never the home under it).
-            .on_tap(Msg::Ignore);
-            layers.push(match pushed {
-                Some((k, dx, dy)) => window.scale(k).offset(dx, dy).spring(Spring::NONE),
+            let window = self.window(i, self.push.is_some());
+            layers.push(match self.push {
+                Some((dx, dy)) => {
+                    let far = (-dy / HOME_REACH).clamp(0.0, 1.0);
+                    window.scale(1.0 - 0.6 * far).offset(dx * 0.5, dy.min(0.0) * 0.5).spring(Spring::NONE)
+                }
                 None => window,
             });
+            layers.extend(self.switcher_parked());
+        } else if !self.others.is_empty() {
+            layers.extend(self.switcher_parked());
+            // Apps are open: the bar at the foot of the home brings them up.
+            layers.push(
+                column(vec![spacer().grow(1.0), self.home_bar(self.night.color(Role::OnGlassDim))])
+                    .cross(Cross::Stretch)
+                    .grow(1.0)
+                    .key(HOME_FOOT),
+            );
         }
-        if let Some(p) = &self.picker {
+        if let Some(p) = self.picker.as_ref().filter(|_| self.switcher.is_none()) {
             // The system's sheet over the app (D64): only what the user taps here is handed over.
             let st = &self.style;
             let (ink, dim) = (st.color(Role::OnSurface), st.color(Role::OnSurfaceDim));
@@ -1350,6 +1342,73 @@ impl App for Home {
 }
 
 impl Home {
+    /// The strip at the foot of the screen with the bar in it: the whole strip takes the finger.
+    fn home_bar(&self, ink: [f32; 4]) -> View<Msg> {
+        column(vec![row(vec![]).size(120.0, 5.0).fill(ink, 2.5, 0.0)])
+            .cross(Cross::Center)
+            .main(Main::Center)
+            .height(Size::Fixed(HOME_BAR_HEIGHT))
+            .key(HOME_BAR)
+            .on_drag(Msg::HomePush)
+    }
+
+    /// The window of the open app `i`, the size of the screen. `card`: with round corners (it is made smaller).
+    pub(crate) fn window(&self, i: usize, card: bool) -> View<Msg> {
+        let Some(t) = self.tiles.get(i) else { return spacer() };
+        let (name, c) = (t.name.clone(), t.colour);
+        // The app in sight has its newest picture, another its last.
+        let shown = match self.open {
+            Some(o) if o == i => self.remote.as_ref(),
+            _ => self.others.iter().find(|o| o.0 == i).map(|o| &o.1),
+        };
+        let (regular, semibold) = (self.regular.clone(), self.semibold.clone());
+        let message = move |m: usize| {
+            let from = SENDERS[m * 5 % SENDERS.len()];
+            let about = SUBJECTS[m * 7 % SUBJECTS.len()];
+            column(vec![
+                text(format!("{from}  ·  #{}", m + 1), &semibold, 15.0),
+                text(about, &regular, 13.0).color([1.0, 1.0, 1.0, 0.7]),
+            ])
+            .padding_each(16.0, 12.0, 16.0, 12.0)
+            .spacing(4.0)
+            .fill([1.0, 1.0, 1.0, 0.08], 16.0, 0.0)
+        };
+        let body = if t.is_app() {
+            // An app's window: its own UI (empty until its first commit).
+            // Tokens the app named are resolved in the user's style here, at every rebuild: a change of
+            // style restyles the app with no message to it (D110 (2)).
+            let fonts = ui::Fonts { regular: self.regular.clone(), semibold: self.semibold.clone() };
+            let ui = shown.map(|s| s.view(&self.style, &fonts, &Msg::Remote));
+            ui.unwrap_or_else(|| column(vec![])).grow(1.0).key(LIST + 1)
+        } else {
+            list(MESSAGES, 72.0, message).spacing(8.0).padding_each(0.0, 8.0, 0.0, 0.0).grow(1.0).key(LIST)
+        };
+        // An app's window is a page of the user's style (what the roles an app names are read on); a
+        // stand-in tile's window keeps the tile's own colour.
+        let st = &self.style;
+        let (ground, ink, dim) = if t.is_app() {
+            (st.color(Role::Background), st.color(Role::OnSurface), st.color(Role::OnSurfaceDim))
+        } else {
+            ([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 1.0], [1.0; 4], [1.0, 1.0, 1.0, 0.75])
+        };
+        // Pushed up, the window follows the finger, getting smaller.
+        let bar = self.home_bar(dim).on_tap(Msg::Close);
+        column(vec![
+            text(name, &self.semibold, st.text(TextRole::Display).size).color(ink).padding_each(24.0, 0.0, 24.0, 0.0),
+            body.padding_each(24.0, 0.0, 24.0, 0.0),
+            bar,
+        ])
+        .spacing(st.space(Space::S))
+        .main(Main::Start)
+        .cross(Cross::Stretch)
+        .padding_each(0.0, 58.0, 0.0, 0.0)
+        .fill(ground, if card { st.radius(Radius::Xl) } else { 0.0 }, 0.0)
+        .morph(THING + i as u64)
+        .key(1000 + i as u64)
+        // A tap on the page is the page's: it stops here (never the home under it).
+        .on_tap(Msg::Ignore)
+    }
+
     /// A message handled as the toolkit would hand it over (from the shell's own modules).
     pub(crate) fn update_msg(&mut self, m: Msg) {
         App::update(self, m);
@@ -1390,6 +1449,9 @@ pub(crate) mod tests {
             brightness: 1.0,
             brightness_ask: None,
             width: 360.0,
+            others: vec![],
+            switcher: None,
+            end_ask: vec![],
             power_menu: false,
             power_choice: None,
             battery: None,

@@ -124,7 +124,8 @@ impl VirtualTouch {
     }
 
     /// A straight swipe over `dur`, one sample every `step` (the panel report rate it imitates). `fits`: reported
-    /// as a cheap panel reports a slow finger ([`in_fits`]), to test what evens that out.
+    /// as a cheap panel reports a slow finger ([`in_fits`]), to test what evens that out. At its end the finger
+    /// rests for `rest` before it lifts.
     pub fn swipe(
         &mut self,
         from: (f32, f32),
@@ -132,6 +133,7 @@ impl VirtualTouch {
         dur: Duration,
         step: Duration,
         fits: bool,
+        rest: Duration,
     ) -> io::Result<()> {
         let n = (dur.as_nanos() / step.as_nanos().max(1)).max(1) as u32;
         self.down(0, from.0, from.1)?;
@@ -146,6 +148,7 @@ impl VirtualTouch {
             }
             self.move_to(0, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)?;
         }
+        thread::sleep(rest);
         self.up(0, true)
     }
 }

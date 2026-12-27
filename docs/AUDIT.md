@@ -463,7 +463,7 @@ page by page. What is missing or fragile:
   chosen. Build the pipeline once: vsync from the display (composer callback, KMS event) → predicted show time →
   touches resampled to it → toolkit → render → present, with every frame's times kept (today a slow frame is a
   printed line). This is what 90/120 Hz phones and "a dropped frame is a bug" need.
-- **FL5 → D96, D139 · Apps have no life cycle.** (States built 2026-12-27, tasks/V1.md; jobs, switcher and
+- **FL5 → D96, D139 · Apps have no life cycle.** (States and switcher built 2026-12-27, tasks/V1.md; jobs and
   notices open.) Was: one app at a time; closing its window kills it; nothing runs or is
   remembered in the background; there is no switcher, no "you are hidden, save now", no notification, no way
   for one app to hand something to another, no rule for who is ended first when memory runs out. D89 widens the

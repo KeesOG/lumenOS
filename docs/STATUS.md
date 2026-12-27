@@ -15,8 +15,8 @@
 ## Next, in order
 1. **X1 done** (docs/tasks/X1.md): touch to glass 36.5 → 28–32 ms, 0 late frames in 37 gesture runs. Next: V1.
 2. V1 step 1 built (glass, rim, shadows by one light, tier by fence-measured GPU time, tilt host shot); glass in
-   apps comes with the SDK (step 5). Life cycle (D139) part 1 on the phone: apps stay open, told when hidden,
-   frozen after 5 s, back at once. Next: the switcher (its part 3), cards, SDK; step 8.
+   apps comes with the SDK (step 5). Life cycle (D139) on the phone: apps stay open, frozen 5 s after hiding;
+   the switcher (push up and hold: cards; tap, end one, end all). Next: home cards, SDK, jobs, notices; step 8.
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.

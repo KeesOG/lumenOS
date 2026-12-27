@@ -11,8 +11,14 @@ use ui::{Align, Cross, Fonts, Main, Size, View, column, row, stack, text};
 pub const MAX_NODES: usize = 4096;
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_TEXT: usize = 4096;
-/// Keys of an app's views: this bit and the node's id, apart from the shell's own keys.
-pub const KEY_BASE: u64 = 1 << 40;
+/// Keys of an app's views: this bit, the app's tile and the node's id, apart from the shell's own keys and from
+/// another open app's (the switcher shows several at once).
+const KEY_BASE: u64 = 1 << 40;
+
+/// The key of node `id` of the app of `tile`.
+pub fn key(tile: usize, id: u32) -> u64 {
+    KEY_BASE | (tile as u64) << 41 | u64::from(id)
+}
 
 #[derive(Clone, Debug, Default)]
 struct Node {
@@ -84,14 +90,17 @@ pub struct Tree {
     pub commits: u32,
     /// Pixels per unit: a surface's box in units.
     pub unit: f32,
+    /// The app's tile (for its views' keys).
+    tile: usize,
 }
 
 /// Shown nodes, ready to become views, with the newest frame of each surface.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Shown {
     nodes: Rc<HashMap<u32, Node>>,
     pub frames: HashMap<u32, render::Pixels>,
     unit: f32,
+    tile: usize,
 }
 
 /// Units, kept to what a screen can hold (NaN and infinities are 0).
@@ -112,7 +121,7 @@ impl Default for Tree {
     fn default() -> Self {
         let mut nodes = HashMap::new();
         nodes.insert(0, Node { cross: 3, ..Default::default() });
-        Tree { shown: Rc::new(nodes.clone()), nodes, commits: 0, unit: 1.0 }
+        Tree { shown: Rc::new(nodes.clone()), nodes, commits: 0, unit: 1.0, tile: 0 }
     }
 }
 
@@ -222,12 +231,12 @@ impl Tree {
     }
 
     /// An empty tree for a screen of `unit` pixels per unit.
-    pub fn new(unit: f32) -> Tree {
-        Tree { unit, ..Tree::default() }
+    pub fn new(unit: f32, tile: usize) -> Tree {
+        Tree { unit, tile, ..Tree::default() }
     }
 
     pub fn shown(&self) -> Shown {
-        Shown { nodes: self.shown.clone(), frames: HashMap::new(), unit: self.unit }
+        Shown { nodes: self.shown.clone(), frames: HashMap::new(), unit: self.unit, tile: self.tile }
     }
 
     /// Whether node `id` exists (as edited so far).
@@ -237,6 +246,11 @@ impl Tree {
 }
 
 impl Shown {
+    /// Whether `other` shows the same commit and the same frames.
+    pub fn same(&self, other: &Shown) -> bool {
+        Rc::ptr_eq(&self.nodes, &other.nodes) && self.frames == other.frames
+    }
+
     /// The committed tree as views in the style `st`: tokens the app named become that style's values. A tap on
     /// a node with a tag sends `tap(tag)`.
     pub fn view<M: Clone>(&self, st: &style::Style, fonts: &Fonts, tap: &impl Fn(u32) -> M) -> View<M> {
@@ -293,7 +307,7 @@ impl Shown {
             .height(size(n.height))
             .padding_each(n.padding[0], n.padding[1], n.padding[2], n.padding[3])
             .spacing(n.spacing)
-            .key(KEY_BASE | u64::from(id));
+            .key(key(self.tile, id));
         if n.scroll {
             v = v.scroll();
         }
@@ -464,7 +478,7 @@ mod tests {
     #[test]
     fn a_surface_fixes_its_node_box_and_bad_sizes_are_refused() {
         use appproto::Surface;
-        let mut t = Tree::new(2.0);
+        let mut t = Tree::new(2.0, 0);
         t.apply(node(1, 0)).unwrap();
         assert!(t.apply(Msg::Surface(Surface { id: 9, width: 10, height: 10 })).is_err(), "no node 9");
         assert!(t.apply(Msg::Surface(Surface { id: 1, width: 5000, height: 10 })).is_err());
@@ -489,7 +503,7 @@ mod tests {
         let v = shown.view(&style::Style::default(), &fonts(), &|tag| tag);
         assert_eq!(v.children.len(), 1);
         assert_eq!(v.children[0].on_tap, Some(5));
-        assert_eq!(v.children[0].key, Some(KEY_BASE | 1));
+        assert_eq!(v.children[0].key, Some(key(0, 1)));
     }
 
     #[test]
