@@ -1,6 +1,6 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D149
+**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D150
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
@@ -25,7 +25,7 @@
 4. Whole-system audit (12-27, AUDIT.md B1–B61): home 4.42 → 2.90 s after the kernel. Driver
    system audited (AUDIT.md V). Open: B21, B27, B29, B30, B46, B47, B60. B54 (D146): built, unrun.
 5. S2 (D149): the secure world keeps the PIN's key, a chip counts the guesses (Weaver); memory tagging (S20):
-   all proven on the virtual phone only. Next: stand-ins for Trusty's and OP-TEE's daemons, Gatekeeper.
+   proven on the virtual phone only. FIRST: a start-over screen when the data cannot be opened (D150, HIGH).
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart (pstore's record is stale). No service paths under `/system/vendor/`.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

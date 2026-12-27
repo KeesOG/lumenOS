@@ -1090,3 +1090,7 @@ protocol is published (Trusty's storage proxy, OP-TEE's supplicant) Lumen does i
 data only after it was made, used and used again on that phone; else the PIN alone keeps it, and the phone says so.
 Attacker stopped (D90): one with a copy of the storage, guessing PINs on other machines. Not chosen: waiting for a phone
 of each kind; writing `qseecomd` anew by guessing at a closed protocol (a wrong write to the secure storage stays).
+
+**D150 · 2026-12-27 · Data may be lost with the hardware that keeps it; the system may not.** Maintainer: data that the
+secure world or the guess counter no longer gives (bootloader locked or unlocked, older software put back) may become
+unreadable, as long as Lumen flashes properly and boots.
