@@ -394,8 +394,8 @@ shared code for a week because no second kind of phone ever ran it.
   phones in init's PIN screen (not run); most splash frames were late in emulation (not measured on hardware);
   the shell's GPU path on KMS (GBM/EGL through the vendor's driver, or the composer HAL where the vendor ships
   one); `composer` and `kms` behind the one `Display` trait in `screen`.
-- **U5 · Hardware key holders.** Backends: MediaTek's HACC, and (2026-12-27, S2) KeyMint/Keymaster in a secure world,
-  the latter seen working on the virtual phone only. Open: Weaver and Gatekeeper, which limit guesses (D51 (3), D57). See S12 for what happens without one.
+- **U5 · Hardware key holders.** Backends: MediaTek's HACC, and (2026-12-27, S2) KeyMint/Keymaster in a secure world
+  and Weaver, which counts the guesses; these two seen working on the virtual phone only. Open: Gatekeeper (D51 (3), D57). See S12 for what happens without one.
 - **U6 · Docs said more than the code.** Done 2026-12-19: DESIGN.md §2 says which blocks are traits (display, input,
   key guard) and that no mainline backend exists; ROADMAP.md rewritten to say what is.
 - **U7 · Not checked here, worth a look with the corpus:** vendors with 32-bit HALs on a 64-bit kernel, 16 KiB

@@ -87,3 +87,9 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+
+# The PIN's stretch is slow on purpose; unoptimised it is most of the tests' time.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

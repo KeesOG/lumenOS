@@ -21,6 +21,7 @@ use binder::driver::{Remote, Reply};
 use binder::parcel::{BadParcel, Object, Parcel, Reader};
 use binder::{aidl, hidl};
 
+pub mod counter;
 mod wire;
 use wire::{Param, Value};
 

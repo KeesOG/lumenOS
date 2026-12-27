@@ -88,6 +88,15 @@ fn broken(why: impl Into<String>) -> Error {
     Error::Broken(why.into())
 }
 
+/// The PIN stretched by Argon2id alone: what a chip that counts guesses is given as its key (`info` says for what), so
+/// that whoever reads it on its way there does not have the PIN.
+pub fn stretched(pin: &[u8], salt: &[u8; SALT], info: &[u8], out: &mut [u8]) -> Result<(), Error> {
+    let mut s = derive(pin, salt, Cost { rounds: 0, ..soft_cost(0) }, &NoChip, VERSION)?;
+    let r = crypto::hkdf_expand(&s, info, out).ok_or_else(|| broken("hkdf"));
+    wipe(&mut s);
+    r
+}
+
 /// The state after the stretch and the chip chain, as blob version `version` chains it.
 fn derive(pin: &[u8], salt: &[u8; SALT], cost: Cost, chip: &dyn Chip, version: u8) -> Result<[u8; 32], Error> {
     let params = argon2::Params::new(cost.m_kib, cost.t, 1, Some(32)).map_err(|e| broken(format!("argon2: {e}")))?;

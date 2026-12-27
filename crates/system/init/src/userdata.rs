@@ -37,6 +37,9 @@ pub const KEY: usize = 64;
 const MAX_BLOB: usize = 384;
 const CIPHER_AES_XTS: u16 = 1;
 const FLAG_FORMATTED: u16 = 1;
+/// In the guard's field, not among the flags: a Lumen from before it refuses the header instead of counting right PINs as
+/// wrong.
+const COUNTED: u16 = 0x100;
 pub const PART: &str = "/dev/block/by-name/userdata";
 const MAP: &str = "userdata";
 /// The node the maps are built on (D53).
@@ -68,12 +71,25 @@ pub enum Layer {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Header {
     pub guard: Guard,
+    /// The PIN goes through the phone's guess counter first ([`crate::tee::count`]); the blob then starts with its slot.
+    pub counted: bool,
     pub layer: Layer,
     pub formatted: bool,
     pub payload_len: u64,
     pub blob: Vec<u8>,
     /// Wrong PINs since the last right one (D61), counted before each check so a power cut does not skip one.
     pub wrong: u16,
+}
+
+impl Header {
+    /// The guard's own wrap: behind the counter's slot, where there is one.
+    fn inner(&self) -> Option<&[u8]> {
+        if self.counted { tee::slot_blob(&self.blob).map(|(_, _, inner)| inner) } else { Some(&self.blob) }
+    }
+
+    fn slot(&self) -> Option<u32> {
+        tee::slot_blob(&self.blob).filter(|_| self.counted).map(|(slot, ..)| slot)
+    }
 }
 
 /// What the start of the partition holds.
@@ -108,7 +124,9 @@ pub fn parse(b: &[u8], device_len: u64) -> Result<Header, String> {
     if field(10)? != CIPHER_AES_XTS {
         return Err(format!("cipher {}", field(10)?));
     }
-    let guard = match field(12)? {
+    let counted = field(12)? & COUNTED != 0;
+    let guard = match field(12)? & !COUNTED {
+        0 if counted => return Err("a guess counter and no guard".into()),
         0 => Guard::None,
         1 => Guard::SecureWorld,
         2 => Guard::Chip,
@@ -136,7 +154,7 @@ pub fn parse(b: &[u8], device_len: u64) -> Result<Header, String> {
     }
     let blob = b.get(64..64 + blob_len).ok_or("short")?.to_vec();
     let wrong = field(20)?;
-    Ok(Header { guard, layer, formatted: flags & FLAG_FORMATTED != 0, payload_len, blob, wrong })
+    Ok(Header { guard, counted, layer, formatted: flags & FLAG_FORMATTED != 0, payload_len, blob, wrong })
 }
 
 pub fn encode(h: &Header) -> [u8; HEADER] {
@@ -147,7 +165,7 @@ pub fn encode(h: &Header) -> [u8; HEADER] {
     for (at, v) in [
         (8, VERSION),
         (10, CIPHER_AES_XTS),
-        (12, h.guard as u16),
+        (12, h.guard as u16 | if h.counted { COUNTED } else { 0 }),
         (14, flags),
         (16, blob_len as u16),
         (18, h.layer as u16),
@@ -337,7 +355,12 @@ fn wrap_proven(guard: &dyn KeyGuard, key: &[u8; KEY]) -> io::Result<Vec<u8>> {
 /// guard, now that the PIN has opened it. True when the header was written.
 fn renew(part: &File, h: &mut Header, key: &[u8; KEY], guard: &dyn KeyGuard) -> io::Result<bool> {
     // (The secure world's wraps began with the format of now.)
-    if !matches!(h.guard, Guard::Chip | Guard::Pin) || h.guard != guard.kind() || !pinkey::outdated(&h.blob) {
+    // (So did those behind the guess counter.)
+    if h.counted
+        || !matches!(h.guard, Guard::Chip | Guard::Pin)
+        || h.guard != guard.kind()
+        || !pinkey::outdated(&h.blob)
+    {
         return Ok(false);
     }
     let old = std::mem::replace(&mut h.blob, wrap_proven(guard, key)?);
@@ -488,23 +511,86 @@ struct Hardware {
     /// The key in the secure world the header names, or a new one.
     world: Option<tee::Key>,
     chip: Option<pinkey::Hacc>,
+    /// The chip that counts guesses.
+    counter: Option<Box<dyn tee::Slots>>,
+}
+
+/// The PIN through the guess counter, then the guard of `kind` under the PIN and the counter's secret.
+struct CountedGuard<'a> {
+    hw: &'a Hardware,
+    chip: &'a dyn tee::Slots,
+    kind: Guard,
+    pin: &'a [u8],
+    /// The slot the header names now.
+    now: Option<u32>,
+}
+
+impl KeyGuard for CountedGuard<'_> {
+    fn kind(&self) -> Guard {
+        self.kind
+    }
+    fn wrap(&self, key: &[u8; KEY]) -> io::Result<Vec<u8>> {
+        let (mut blob, mut under) = tee::new_count(self.chip, self.now, self.pin)?;
+        let inner = self.hw.plain(self.kind, &under).and_then(|g| g.wrap(key));
+        lsys::wipe(&mut under);
+        blob.extend(inner?);
+        Ok(blob)
+    }
+    fn unwrap(&self, blob: &[u8]) -> io::Result<[u8; KEY]> {
+        let (slot, salt, inner) = tee::slot_blob(blob).ok_or_else(|| other("a counter's slot too short".into()))?;
+        let mut under = tee::count(self.chip, slot, salt, self.pin)?;
+        let key = self.hw.plain(self.kind, &under).and_then(|g| g.unwrap(inner));
+        lsys::wipe(&mut under);
+        key
+    }
+    fn forget(&self) {
+        if let Some(slot) = self.now {
+            tee::clear_slot(self.chip, slot);
+        }
+        if let Some(key) = &self.hw.world {
+            key.forget();
+        }
+    }
 }
 
 impl Hardware {
     /// What `h` needs to be opened, or the reason it cannot be.
     fn for_header(part: &File, h: &Header) -> io::Result<Hardware> {
-        let mut hw = Hardware { world: None, chip: pinkey::Hacc::open().ok() };
+        let mut hw = Hardware { world: None, chip: pinkey::Hacc::open().ok(), counter: None };
         if h.guard == Guard::SecureWorld {
-            let (id, _) = world_blob(&h.blob).ok_or_else(|| other("a key's name too short".into()))?;
+            let (id, _) = h.inner().and_then(world_blob).ok_or_else(|| other("a key's name too short".into()))?;
             let key = tee::needed().and_then(|keys| tee::Key::open(keys, part, id));
             hw.world =
                 Some(key.map_err(|e| other(format!("key kept by the secure world, which does not give it: {e}")))?);
         }
+        if h.counted {
+            let chip = tee::counter_needed();
+            hw.counter = Some(chip.map_err(|e| other(format!("key behind the guess counter, not here now: {e}")))?);
+        }
         Ok(hw)
     }
 
+    /// The guard `h` names, under `pin`.
+    fn guard_of<'a>(&'a self, h: &Header, pin: &'a [u8]) -> io::Result<Box<dyn KeyGuard + 'a>> {
+        self.guard((h.guard, h.counted), pin, h.slot())
+    }
+
+    /// The guard of `kind` under `pin`, behind the counter or not; `now`: the slot in use.
+    fn guard<'a>(
+        &'a self,
+        (kind, counted): (Guard, bool),
+        pin: &'a [u8],
+        now: Option<u32>,
+    ) -> io::Result<Box<dyn KeyGuard + 'a>> {
+        if !counted {
+            return self.plain(kind, pin);
+        }
+        let chip = self.counter.as_deref().ok_or_else(|| other("no guess counter at hand".into()))?;
+        Ok(Box::new(CountedGuard { hw: self, chip, kind, pin, now }))
+    }
+
     /// The guard of `kind` under `pin`; an error when this phone does not have it.
-    fn guard<'a>(&'a self, kind: Guard, pin: &'a [u8]) -> io::Result<Box<dyn KeyGuard + 'a>> {
+    fn plain<'a>(&'a self, kind: Guard, pin: &'a [u8]) -> io::Result<Box<dyn KeyGuard + 'a>> {
         let (ram_kib, chain_ms) = (ram_kib(), CHAIN_MS);
         Ok(match (kind, &self.world, &self.chip) {
             (Guard::SecureWorld, Some(key), _) => Box::new(WorldGuard { pin, key, ram_kib, chain_ms }),
@@ -516,33 +602,51 @@ impl Hardware {
     }
 }
 
-/// Finds the phone's key store.
-type FindKeys = fn() -> io::Result<Box<dyn tee::Keys>>;
+/// Finds the phone's key store and its guess counter.
+struct Find {
+    keys: fn() -> io::Result<Box<dyn tee::Keys>>,
+    counter: fn() -> io::Result<Box<dyn tee::Slots>>,
+}
+
+const FIND: Find = Find { keys: tee::to_move, counter: tee::counter_to_move };
 
 /// The guards under a PIN, the strongest first.
 const STRONGEST: [Guard; 3] = [Guard::SecureWorld, Guard::Chip, Guard::Pin];
 
-/// Keeps the open `key` under `pin` by the strongest guard this phone has now, but none weaker than `least`: wrapped,
-/// proven to open again, then written in the header. One that does not work is left for the next, and `notes` says so.
-/// `keys` finds the key store when no key of the secure world is at hand. The header is as it was on an error.
+/// Whether `a` is better than `b`, in what holds the key and in who counts the guesses, and worse in neither.
+fn better(a: (Guard, bool), b: (Guard, bool)) -> bool {
+    let rank = |g: Guard| STRONGEST.iter().position(|s| *s == g).unwrap_or(STRONGEST.len());
+    a != b && rank(a.0) <= rank(b.0) && a.1 >= b.1
+}
+
+/// Keeps the open `key` under `pin` by the strongest guard this phone has now, of those that `fits` takes:
+/// wrapped, proven to open again, then written in the header. One that does not work is left for the next, and `notes`
+/// says so. `find` finds what is not at hand. The header is as it was on an error.
 fn keep(
     part: &File,
     h: &mut Header,
     key: &[u8; KEY],
     pin: &[u8],
-    (hw, keys): (&mut Hardware, FindKeys),
-    least: Guard,
+    (hw, find): (&mut Hardware, &Find),
+    fits: &dyn Fn((Guard, bool)) -> bool,
     notes: &mut Vec<String>,
-) -> io::Result<Guard> {
-    let old = (h.blob.clone(), h.guard);
+) -> io::Result<()> {
+    let old = (h.blob.clone(), h.guard, h.counted);
+    let now = h.slot();
     let mut last = other("no guard to keep the key with".into());
-    let enough = STRONGEST.iter().position(|g| *g == least).map_or(0, |i| i + 1);
-    for kind in STRONGEST.into_iter().take(enough) {
+    let all = [true, false].into_iter().flat_map(|counted| STRONGEST.map(|g| (g, counted)));
+    for (kind, counted) in all.filter(|k| fits(*k)) {
+        if counted && hw.counter.is_none() {
+            match (find.counter)() {
+                Ok(c) => hw.counter = Some(c),
+                // (Most often: this phone has none; init's log says which it is once a start.)
+                Err(_) => continue,
+            }
+        }
         let new_key = kind == Guard::SecureWorld && hw.world.is_none();
         if new_key {
-            match keys().and_then(|k| tee::Key::new(k, part)) {
+            match (find.keys)().and_then(|k| tee::Key::new(k, part)) {
                 Ok(k) => hw.world = Some(k),
-                // (Most often: this phone has none; init's log says which it is once a start.)
                 Err(_) if !tee::ready() => continue,
                 Err(e) => {
                     notes.push(format!("no key in the secure world: {e}"));
@@ -553,14 +657,20 @@ fn keep(
         if kind == Guard::Chip && hw.chip.is_none() {
             continue;
         }
-        let kept = hw.guard(kind, pin).and_then(|g| wrap_proven(&*g, key)).and_then(|blob| {
-            (h.blob, h.guard) = (blob, kind);
+        let kept = hw.guard((kind, counted), pin, now).and_then(|g| wrap_proven(&*g, key)).and_then(|blob| {
+            (h.blob, h.guard, h.counted) = (blob, kind, counted);
             write_header(part, h)
         });
         match kept {
-            Ok(()) => return Ok(kind),
+            Ok(()) => {
+                // The old PIN's slot: no header names it any more.
+                if let (Some(slot), Some(chip)) = (now.filter(|s| h.slot() != Some(*s)), &hw.counter) {
+                    tee::clear_slot(&**chip, slot);
+                }
+                return Ok(());
+            }
             Err(e) => {
-                (h.blob, h.guard) = old.clone();
+                (h.blob, h.guard, h.counted) = old.clone();
                 // A header half written may name the new guard: the storage says again what is so.
                 if h.formatted || !h.blob.is_empty() {
                     write_header(part, h)?;
@@ -568,18 +678,12 @@ fn keep(
                 if new_key && let Some(k) = hw.world.take() {
                     k.forget();
                 }
-                notes.push(format!("not kept by {kind:?}: {e}"));
+                notes.push(format!("not kept by {kind:?}{}: {e}", if counted { " and the guess counter" } else { "" }));
                 last = e;
             }
         }
     }
     Err(last)
-}
-
-/// The weakest guard that is stronger than `g`; None: it is the strongest.
-fn stronger_than(g: Guard) -> Option<Guard> {
-    let at = STRONGEST.iter().position(|s| *s == g)?;
-    STRONGEST.get(at.checked_sub(1)?).copied()
 }
 
 /// What a PIN check after boot found (D84, D87).
@@ -588,6 +692,8 @@ pub enum Checked {
     Right,
     /// Wrong: wrong PINs since the last right one.
     Wrong(u16),
+    /// Not looked at: the chip that counts guesses takes none for so many seconds.
+    Wait(u64),
 }
 
 /// Checks `pin` against the key on the partition with the boot guard and D61's count (the last allowed wrong PIN
@@ -605,17 +711,24 @@ pub fn check_pin(pin: &[u8], new: Option<&[u8]>) -> io::Result<Checked> {
     };
     let mut hw = Hardware::for_header(&part, &h)?;
     let opened = {
-        let guard = hw.guard(h.guard, pin)?;
+        let guard = hw.guard_of(&h, pin)?;
         counted_unwrap(&part, &mut h, &*guard, size)
     };
     let mut key = match opened {
         Ok(k) => k,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(Checked::Wrong(h.wrong)),
-        Err(e) => return Err(e),
+        Err(e) => match tee::must_wait(&e) {
+            Some(secs) => return Ok(Checked::Wait(secs)),
+            None => return Err(e),
+        },
     };
     let mut notes = vec![];
     let r = match new {
-        Some(new) => keep(&part, &mut h, &key, new, (&mut hw, tee::to_move), Guard::Pin, &mut notes).map(|_| ()),
+        Some(new) => {
+            // (The guard of now just worked: a changed PIN is not kept by less.)
+            let than = (h.guard, h.counted);
+            keep(&part, &mut h, &key, new, (&mut hw, &FIND), &|g| g == than || better(g, than), &mut notes)
+        }
         None => Ok(()),
     };
     lsys::wipe(&mut key);
@@ -699,6 +812,7 @@ pub fn ask() -> io::Result<Ask> {
         Found::Lumen(h) if h.guard == Guard::Chip && pinkey::Hacc::open().is_err() => Ask::Nothing,
         // (While the secure world starts the PIN is asked for already; the check waits for it.)
         Found::Lumen(h) if h.guard == Guard::SecureWorld && tee::out() => Ask::Nothing,
+        Found::Lumen(h) if h.counted && tee::counter_out() => Ask::Nothing,
         Found::Lumen(h) if STRONGEST.contains(&h.guard) => Ask::Pin { wrong: h.wrong },
         // A debug phone set to run without a PIN: none is asked for and none is chosen.
         Found::Lumen(h) if h.guard == Guard::None && no_pin() => Ask::Nothing,
@@ -719,6 +833,11 @@ pub fn guess_seconds() -> (f64, bool) {
         _ => tee::ready() || pinkey::Hacc::open().is_ok(),
     };
     if here { (f64::from(CHAIN_MS) / 1000.0, true) } else { (1.0 / pinkey::SOFT_ATTACK_PER_S, false) }
+}
+
+/// Whether a chip of the phone counts the guesses for the data as it is kept now.
+pub fn chip_counts() -> bool {
+    matches!(look(), Ok((Found::Lumen(h), _)) if h.counted)
 }
 
 /// Maps, formats when needed and mounts userdata at /data. Returns the line to log. `pin`: the PIN the owner
@@ -752,7 +871,7 @@ pub fn mount_data(pin: Option<&[u8]>) -> io::Result<String> {
             // Anyone who copied the old header still holds the key; a fresh key needs a reset.
             if let Some(pin) = pin {
                 hw.chip = pinkey::Hacc::open().ok();
-                keep(&part, &mut h, &key, pin, (&mut hw, tee::to_move), Guard::Pin, &mut notes)?;
+                keep(&part, &mut h, &key, pin, (&mut hw, &FIND), &|_| true, &mut notes)?;
                 notes.push("key moved under the PIN (D60)".into());
             }
             (h, key)
@@ -762,7 +881,7 @@ pub fn mount_data(pin: Option<&[u8]>) -> io::Result<String> {
                 pin.ok_or_else(|| other(format!("key kept by {:?}, no PIN entered yet: not mounted", h.guard)))?;
             hw = Hardware::for_header(&part, &h)?;
             let key = {
-                let guard = hw.guard(h.guard, pin)?;
+                let guard = hw.guard_of(&h, pin)?;
                 let key = if guard.limits_guesses() {
                     guard.unwrap(&h.blob)?
                 } else {
@@ -776,10 +895,9 @@ pub fn mount_data(pin: Option<&[u8]>) -> io::Result<String> {
                 key
             };
             // A stronger key than the one that keeps it is there (D58, D149): moved under it. If that fails, it stays.
-            if let Some(least) = stronger_than(h.guard).filter(|_| !no_pin())
-                && let Ok(g) = keep(&part, &mut h, &key, pin, (&mut hw, tee::to_move), least, &mut notes)
-            {
-                notes.push(format!("key moved up, kept by {g:?} now"));
+            let than = (h.guard, h.counted);
+            if !no_pin() && keep(&part, &mut h, &key, pin, (&mut hw, &FIND), &|g| better(g, than), &mut notes).is_ok() {
+                notes.push(format!("key moved up from {:?}", than.0));
             }
             (h, key)
         }
@@ -800,10 +918,18 @@ pub fn mount_data(pin: Option<&[u8]>) -> io::Result<String> {
                     Layer::Fscrypt
                 }
             };
-            let mut h = Header { guard: Guard::None, layer, formatted: false, payload_len, blob: vec![], wrong: 0 };
+            let mut h = Header {
+                guard: Guard::None,
+                counted: false,
+                layer,
+                formatted: false,
+                payload_len,
+                blob: vec![],
+                wrong: 0,
+            };
             if let Some(pin) = pin {
                 hw.chip = pinkey::Hacc::open().ok();
-                keep(&part, &mut h, &key, pin, (&mut hw, tee::to_move), Guard::Pin, &mut notes)?;
+                keep(&part, &mut h, &key, pin, (&mut hw, &FIND), &|_| true, &mut notes)?;
             } else {
                 h.blob = NoGuard.wrap(&key)?;
                 write_header(&part, &h)?;
@@ -820,12 +946,13 @@ pub fn mount_data(pin: Option<&[u8]>) -> io::Result<String> {
     // A debug phone set to run without a PIN ([`no_pin`]): the key, just opened with the right PIN, is kept as
     // it is from now on, so the phone starts by itself.
     if no_pin() && header.guard != Guard::None {
-        let old = (std::mem::replace(&mut header.blob, key.to_vec()), header.guard, header.wrong);
-        (header.guard, header.wrong) = (Guard::None, 0);
+        let blob = std::mem::replace(&mut header.blob, key.to_vec());
+        let old = (blob, header.guard, header.counted, header.wrong);
+        (header.guard, header.counted, header.wrong) = (Guard::None, false, 0);
         match write_header(&part, &header) {
             Ok(()) => notes.push("DEBUG PHONE: the data key is now kept WITHOUT a PIN (pin=off)".into()),
             Err(e) => {
-                (header.blob, header.guard, header.wrong) = old;
+                (header.blob, header.guard, header.counted, header.wrong) = old;
                 notes.push(format!("pin=off: the key stays under the PIN: {e}"));
             }
         }
@@ -839,12 +966,13 @@ pub fn mount_data(pin: Option<&[u8]>) -> io::Result<String> {
         Guard::Chip => "key under the PIN and the chip key",
         Guard::Pin => "key under the PIN alone: no hardware key used",
     };
+    let counts = if header.counted { ", guesses counted by a chip" } else { "" };
     let layer = match header.layer {
         Layer::DmCrypt => "dm-crypt aes-xts-plain64".to_string(),
         Layer::Fscrypt => format!("fscrypt aes-256-xts on {SYSTEM_DIR}"),
     };
     Ok(format!(
-        "userdata {} MiB {layer} ({bound}) ext4 -> {MOUNT}{}{} ({:.0} ms)",
+        "userdata {} MiB {layer} ({bound}{counts}) ext4 -> {MOUNT}{}{} ({:.0} ms)",
         header.payload_len >> 20,
         if notes.is_empty() { "" } else { ", " },
         notes.join(", "),
@@ -937,6 +1065,7 @@ mod tests {
     fn sample() -> Header {
         Header {
             guard: Guard::None,
+            counted: false,
             layer: Layer::Fscrypt,
             formatted: true,
             payload_len: 64 << 20,
@@ -1107,21 +1236,67 @@ mod tests {
         let _ = (fs::remove_file(path), fs::remove_file(elsewhere.0));
     }
 
+    /// A phone whose chip counts the guesses: the key moves behind it, a changed PIN takes the other slot, a PIN the chip
+    /// does not look at is no wrong one, and the last wrong PIN empties the slot.
+    #[test]
+    fn a_chip_counts_the_guesses() {
+        let (path, part) = tee::tests::part("counted");
+        let chip = tee::tests::FakeSlots::default();
+        let key: [u8; KEY] = std::array::from_fn(|i| i as u8);
+        let none = Find { keys: || Err(other("none here".into())), counter: || Err(other("none here".into())) };
+        let mut hw = Hardware { counter: Some(Box::new(chip.clone())), ..Hardware::default() };
+        let mut h = Header { blob: key.to_vec(), wrong: 0, payload_len: 1 << 20, ..sample() };
+        let mut notes = vec![];
+        keep(&part, &mut h, &key, b"2580", (&mut hw, &none), &|_| true, &mut notes).unwrap();
+        assert_eq!((h.guard, h.counted, h.slot(), notes.len()), (Guard::Pin, true, Some(3), 0));
+        assert!(h.blob.len() + tee::ID <= MAX_BLOB);
+        assert_eq!(parse(&encode(&h), 1 << 30), Ok(h.clone()));
+        // One from before the counter reads the guard's field whole: a guard it does not know, never a wrong PIN.
+        assert_eq!(u16_at(&encode(&h), 12), Some(0x103));
+        assert_eq!(hw.guard_of(&h, b"2580").unwrap().unwrap(&h.blob).unwrap(), key);
+        // The PIN is right, the chip's secret is not (another phone's chip): not opened.
+        let taken = std::mem::take(&mut chip.0.lock().unwrap().slots[3].1);
+        chip.0.lock().unwrap().slots[3].1 = vec![1; 16];
+        assert!(hw.guard_of(&h, b"2580").unwrap().unwrap(&h.blob).is_err());
+        chip.0.lock().unwrap().slots[3].1 = taken;
+        let old = h.clone();
+        keep(&part, &mut h, &key, b"1379", (&mut hw, &none), &|_| true, &mut notes).unwrap();
+        assert_eq!(h.slot(), Some(2), "the other slot: a power cut in between leaves the old PIN");
+        assert!(hw.guard_of(&old, b"2580").unwrap().unwrap(&old.blob).is_err(), "the old PIN's slot is overwritten");
+        // Waiting: neither right nor wrong.
+        chip.0.lock().unwrap().wait = 1500;
+        let g = hw.guard_of(&h, b"1379").unwrap();
+        let e = counted_unwrap(&part, &mut h, &*g, 4 << 20).unwrap_err();
+        assert_eq!((tee::must_wait(&e), h.wrong), (Some(2), 0));
+        chip.0.lock().unwrap().wait = 0;
+        // Wrong ones count here too, and the last empties the slot.
+        let g = hw.guard_of(&h, b"0000").unwrap();
+        let e = counted_unwrap(&part, &mut h, &*g, 4 << 20).unwrap_err();
+        assert_eq!((e.kind(), h.wrong), (io::ErrorKind::PermissionDenied, 1));
+        h.wrong = WIPE_AT - 1;
+        let before = chip.0.lock().unwrap().slots[2].clone();
+        assert!(is_erased(&counted_unwrap(&part, &mut h, &*g, 4 << 20).unwrap_err()));
+        assert_ne!(chip.0.lock().unwrap().slots[2], before);
+        let _ = fs::remove_file(path);
+    }
+
     #[test]
     fn a_key_goes_to_the_strongest_guard_that_works() {
-        assert_eq!(stronger_than(Guard::Pin), Some(Guard::Chip));
-        assert_eq!(stronger_than(Guard::Chip), Some(Guard::SecureWorld));
-        assert_eq!((stronger_than(Guard::SecureWorld), stronger_than(Guard::None)), (None, None));
+        use Guard::{Chip, Pin, SecureWorld};
+        assert!(better((Chip, false), (Pin, false)) && better((Pin, true), (Pin, false)));
+        assert!(!better((Pin, true), (SecureWorld, false)), "the key's hardware is not given up for the count");
+        assert!(!better((SecureWorld, false), (Pin, true)) && !better((Chip, true), (Chip, true)));
         let (path, part) = tee::tests::part("keep");
         let key = [9u8; KEY];
-        let none = || Err(other("none here".into()));
+        let none = Find { keys: || Err(other("none here".into())), counter: || Err(other("none here".into())) };
         let mut h = Header { blob: key.to_vec(), wrong: 0, payload_len: 1 << 20, ..sample() };
         // No hardware at all: under the PIN; and no stronger one than that: the header stays as it is.
         let (mut hw, mut notes) = (Hardware::default(), vec![]);
-        let kept = keep(&part, &mut h, &key, b"2580", (&mut hw, none), Guard::Pin, &mut notes).unwrap();
-        assert_eq!((kept, h.guard), (Guard::Pin, Guard::Pin));
+        keep(&part, &mut h, &key, b"2580", (&mut hw, &none), &|_| true, &mut notes).unwrap();
+        assert_eq!((h.guard, h.counted), (Pin, false));
         let before = h.clone();
-        assert!(keep(&part, &mut h, &key, b"2580", (&mut hw, none), Guard::Chip, &mut notes).is_err());
+        let up = |g| better(g, (Pin, false));
+        assert!(keep(&part, &mut h, &key, b"2580", (&mut hw, &none), &up, &mut notes).is_err());
         assert_eq!(h, before);
         let _ = fs::remove_file(path);
     }

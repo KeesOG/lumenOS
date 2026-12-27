@@ -199,7 +199,7 @@ fn see() -> Seen {
         data,
         pin: matches!(crate::userdata::ask(), Ok(crate::userdata::Ask::Pin { .. })),
         guess: Some(crate::userdata::guess_seconds()),
-        chip_counts: false,
+        chip_counts: crate::userdata::chip_counts(),
         switches: crate::harden::applied(),
         dev_build: cfg!(feature = "dev"),
         developer: std::path::Path::new(lumproto::auth::DEV_DIR).exists(),

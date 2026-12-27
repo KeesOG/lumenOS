@@ -74,13 +74,16 @@ fn keys_vendor(program: Vec<u8>) -> Vec<(String, Vec<u8>)> {
             "etc/init/keys.rc",
             "service test.world /vendor/bin/testworld carry\n    class core\n    user root\n\
              service test.keys /vendor/bin/testkeys\n    class early_hal\n    user root\n    \
-             interface aidl android.hardware.security.keymint.IKeyMintDevice/default\n",
+             interface aidl android.hardware.security.keymint.IKeyMintDevice/default\n    \
+             interface aidl android.hardware.weaver.IWeaver/default\n",
         ),
         text(
             "etc/vintf/manifest.xml",
             "<manifest version=\"2.0\" type=\"device\"><hal format=\"aidl\">\
              <name>android.hardware.security.keymint</name><version>3</version>\
-             <fqname>IKeyMintDevice/default</fqname></hal></manifest>\n",
+             <fqname>IKeyMintDevice/default</fqname></hal><hal format=\"aidl\">\
+             <name>android.hardware.weaver</name><version>2</version>\
+             <fqname>IWeaver/default</fqname></hal></manifest>\n",
         ),
         text("etc/selinux/plat_sepolicy_vers.txt", "34.0\n"),
         text("etc/selinux/vendor_sepolicy.cil", "(typetransition init tee_exec process tee)\n"),
@@ -428,7 +431,7 @@ pub fn run(device: &str) -> R<()> {
         ("no partition for Lumen's programs: they lie at the end of the data partition", Disk::InData),
         ("that phone before set-up: nothing at the end of the data partition yet", Disk::InDataEmpty),
         ("a key store in the secure world: a new PIN, its data kept there", Disk::Keys),
-        ("that phone again, its software newer: a wrong PIN, the right one", Disk::KeysAgain),
+        ("that phone again, its software newer: wrong PINs, the chip's wait, the right one", Disk::KeysAgain),
         ("that phone's storage in another phone", Disk::KeysElsewhere),
     ];
     // `LUMEN_VIRT=keys`: only that phone, while working on it.
@@ -579,6 +582,13 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         .arg(format!("if=none,file={},format=raw,id=d0", disk.display()));
     if kind.keys() {
         cmd.args(["-device", "virtio-keyboard-pci"]);
+        // The chip that counts guesses: its memory is a disk of its own, new in another phone and with the first PIN.
+        let chip = dir.join("chip.img");
+        if kind != Disk::KeysAgain {
+            fs::write(&chip, vec![0u8; 1 << 20]).map_err(|e| format!("{}: {e}", chip.display()))?;
+        }
+        cmd.arg("-drive").arg(format!("if=none,file={},format=raw,id=chip", chip.display()));
+        cmd.args(["-device", "virtio-blk-pci,drive=chip,serial=lumen-test-chip"]);
     }
     let monitor = dir.join(format!("monitor-{}.sock", kind as u8));
     let _ = fs::remove_file(&monitor);
@@ -652,16 +662,23 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
                     }
                 }
                 // The PIN screen is up: the owner types.
+                let mut pause = 2;
                 let pins: &[&str] = match kind {
                     Disk::Keys if line.contains("lumen-init: pin: choosing") => &[PIN, PIN],
-                    Disk::KeysAgain if line.contains("lumen-init: pin: asking") => &["1111"],
                     // (What is typed while a PIN is checked is dropped, so the next comes after the answer.)
-                    Disk::KeysAgain if line.contains("lumen-init: pin: wrong PIN") => &[PIN],
+                    Disk::KeysAgain if line.contains("lumen-init: pin: asking") => &["1111"],
+                    Disk::KeysAgain if line.contains("lumen-init: pin: wrong PIN (1 ") => &["1112"],
+                    // Right, but the chip waits now: not looked at, and typed again once it may be.
+                    Disk::KeysAgain if line.contains("lumen-init: pin: wrong PIN (2 ") => &[PIN],
+                    Disk::KeysAgain if line.contains("lumen-init: pin: the chip that counts") => {
+                        pause = 7;
+                        &[PIN]
+                    }
                     Disk::KeysElsewhere if line.contains("lumen-init: pin: asking") => &[PIN],
                     _ => &[],
                 };
                 if !pins.is_empty() {
-                    typed = Some(type_pins(&monitor, pins));
+                    typed = Some(type_pins(&monitor, pins, Duration::from_secs(pause)));
                 }
                 log.push(line);
                 if end {
@@ -702,7 +719,8 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     };
     fs::write(logs.join(file), log.join("\n") + "\n").map_err(|e| e.to_string())?;
 
-    let ours: Vec<&String> = log.iter().filter(|l| l.contains("lumen-init:")).collect();
+    let ours: Vec<&String> =
+        log.iter().filter(|l| l.contains("lumen-init:") || l.contains("testkeys: counter:")).collect();
     let line = |what: &str, needles: &[&str]| -> R<String> {
         let found = ours.iter().find(|l| needles.iter().all(|n| l.contains(n)));
         let text = found.map(|l| l.split("lumen-init: ").nth(1).unwrap_or(l).to_string());
@@ -803,7 +821,8 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     if kind.keys() {
         proof.push(line("the daemon found by the policy", &["secure world: carried by test.world"])?);
         proof.push(line("the key store in the secure world", &["secure world: Lumen's test key store answers"])?);
-        let kept = "key under the PIN and a key in the secure world";
+        let kept = "key under the PIN and a key in the secure world, guesses counted by a chip";
+        proof.push(line("the guess counter", &["guess counter: answers, 8 slots"])?);
         match kind {
             Disk::Keys => proof.push(line("the new data kept by it", &["data: userdata", kept, "new key"])?),
             Disk::KeysAgain => {
@@ -815,7 +834,12 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
                     "the program whose fault it finds started without it",
                     &["test.world: ended 5 times on a bad access"],
                 )?);
+                proof.push(line(
+                    "the wrong PIN counted by the chip",
+                    &["testkeys: counter: slot 7: status 2, 1 wrong"],
+                )?);
                 proof.push(line("the wrong PIN refused", &["pin: wrong"])?);
+                proof.push(line("the chip's wait kept", &["pin: the chip that counts wrong PINs takes none"])?);
                 proof.push(line("the key brought up to date", &["secure world: the PIN's key brought up to date"])?);
                 proof.push(line("the data opened", &["data: userdata", kept])?);
             }
@@ -838,12 +862,12 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
 
 /// Types PINs on the virtual phone's keyboard, each with Enter, at a person's pace: one key at a time, as QEMU holds
 /// each for a moment. The screen takes keys once it is drawn.
-fn type_pins(monitor: &Path, pins: &[&str]) -> std::thread::JoinHandle<()> {
+fn type_pins(monitor: &Path, pins: &[&str], pause: Duration) -> std::thread::JoinHandle<()> {
     let monitor = monitor.to_path_buf();
     let keys: Vec<String> = pins.iter().flat_map(|p| p.chars().map(String::from).chain(["ret".to_string()])).collect();
     std::thread::spawn(move || {
         let Ok(mut m) = std::os::unix::net::UnixStream::connect(&monitor) else { return };
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(pause);
         for k in keys {
             if m.write_all(format!("sendkey {k}\n").as_bytes()).is_err() {
                 return;

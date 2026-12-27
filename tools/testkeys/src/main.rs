@@ -15,6 +15,7 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 
+const COUNTER: &str = "android.hardware.weaver.IWeaver/default";
 const NAME: &str = "android.hardware.security.keymint.IKeyMintDevice/default";
 const DAEMON: &[u8] = b"lumen-test-secure-world";
 const OK: i32 = 0;
@@ -66,6 +67,89 @@ fn bytes(d: &mut Reader) -> Vec<u8> {
 fn put(p: &mut Parcel, b: &[u8]) {
     p.i32(b.len() as i32);
     p.bytes(b);
+}
+
+/// The guess counter (AOSP `hardware/interfaces/weaver/aidl`, version 2): its slots lie on a disk of their own, the
+/// "chip", which the storage in another phone does not come with. Two wrong keys in a row: a key within 6 s is not looked at.
+struct Counter {
+    sm: Arc<ServiceManager>,
+    chip: std::fs::File,
+    wrong: Mutex<(u32, Option<std::time::Instant>)>,
+}
+
+const SLOTS: u64 = 8;
+const WAIT_MS: i64 = 6000;
+
+/// The disk by the serial number the virtual phone gives it. (Init holds every disk it does not know read-only; this
+/// one is the test chip's own memory.)
+fn chip() -> std::io::Result<std::fs::File> {
+    let named = |d: &std::fs::DirEntry| {
+        std::fs::read_to_string(d.path().join("serial")).is_ok_and(|s| s.trim() == "lumen-test-chip")
+    };
+    let disk = std::fs::read_dir("/sys/block")?.flatten().find(named);
+    let disk = disk.ok_or_else(|| std::io::Error::other("no disk with its serial number"))?;
+    let node = std::path::Path::new("/dev").join(disk.file_name());
+    const BLKROSET: u64 = 0x125d;
+    let mut off = 0i32;
+    let f = std::fs::File::open(&node)?;
+    // SAFETY: BLKROSET reads one int from the pointer.
+    unsafe { lsys::ioctl_ptr(std::os::fd::AsRawFd::as_raw_fd(&f), BLKROSET, &raw mut off) }?;
+    std::fs::File::options().read(true).write(true).open(node)
+}
+
+impl Object for Counter {
+    fn call(&self, code: u32, d: &mut Reader, reply: Option<&mut Parcel>, _: Caller) -> Result<(), i32> {
+        use std::os::unix::fs::FileExt;
+        d.aidl_token(self.sm.wire).map_err(|_| binder::driver::UNKNOWN_TRANSACTION)?;
+        let mut p = Parcel::aidl_ok();
+        let mut slot = || d.i32().ok().and_then(|n| u64::try_from(n).ok()).filter(|n| *n < SLOTS).ok_or(1);
+        let r = match code {
+            // getConfig
+            1 => {
+                p.i32(1);
+                p.aidl_parcelable(|p| [SLOTS as i32, 16, 16].iter().for_each(|n| p.i32(*n)));
+                Ok(p)
+            }
+            // read
+            2 => slot().map(|slot| {
+                let key = bytes(d);
+                let mut b = [0u8; 32];
+                let there = self.chip.read_exact_at(&mut b, slot * 512).is_ok();
+                let mut w = self.wrong.lock().unwrap_or_else(|p| p.into_inner());
+                let left = w.1.map_or(0, |t| WAIT_MS.saturating_sub(t.elapsed().as_millis() as i64)).max(0);
+                let waits = left > 0;
+                let status = match (waits, there && b[..16] == key[..]) {
+                    (true, _) => 3,
+                    (_, true) => 0,
+                    _ => 2,
+                };
+                match status {
+                    0 => *w = (0, None),
+                    2 => *w = (w.0 + 1, (w.0 >= 1).then(std::time::Instant::now)),
+                    _ => {}
+                }
+                // (In one write: one line of the kernel's log.)
+                let line = format!("testkeys: counter: slot {slot}: status {status}, {} wrong\n", w.0);
+                let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+                p.i32(1);
+                p.aidl_parcelable(|p| {
+                    p.i64(left);
+                    put(p, if status == 0 { &b[16..] } else { &[] });
+                    p.i32(status);
+                });
+                p
+            }),
+            // write
+            3 => slot().and_then(|slot| {
+                let b = [bytes(d), bytes(d)].concat();
+                let done =
+                    b.len() == 32 && self.chip.write_all_at(&b, slot * 512).is_ok() && self.chip.sync_all().is_ok();
+                if done { Ok(p) } else { Err(1) }
+            }),
+            _ => return Err(binder::driver::UNKNOWN_TRANSACTION),
+        };
+        answer(reply, r)
+    }
 }
 
 /// The answer's status: fine, or KeyMint's own code as a service's error.
@@ -225,6 +309,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     sm.add(NAME, ptr, Level::Vintf)?;
     eprintln!("testkeys: {NAME} registered");
+    match chip() {
+        Ok(chip) => {
+            let c = Counter { sm: sm.clone(), chip, wrong: Mutex::new((0, None)) };
+            let ptr = sm.binder.add(Arc::new(c));
+            sm.add(COUNTER, ptr, Level::Vintf)?;
+            eprintln!("testkeys: {COUNTER} registered");
+        }
+        Err(e) => eprintln!("testkeys: no counter: the test chip's disk: {e}"),
+    }
     loop {
         std::thread::park();
     }

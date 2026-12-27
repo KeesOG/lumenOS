@@ -4,9 +4,12 @@
 //! needs an answer only this phone's secure world can give.
 //!
 //! - The key store must run before `/data` opens, so the supervisor starts it early ([`wanted`]) and tells
-//!   [`managers_ready`]; a thread then finds it, and whoever needs it waits on [`usable`].
+//!   [`managers_ready`]; a thread then finds it, and whoever needs it waits on [`Part::usable`].
 //! - The key's blob (sealed by the secure world: of no use elsewhere) lies in the first MiB of the data partition, twice,
 //!   each with a name ([`Record::id`]) that the header repeats.
+//! - Where the phone has a chip that counts guesses ([`Slots`], D57), the PIN is first asked there: a slot gives its
+//!   secret only for the right PIN, and makes the next try wait after wrong ones, also for someone who runs their own
+//!   system on the phone. The data is then kept under that secret and the PIN.
 //! - A key is used for data only after it was made, asked twice and gave the same answer, in a start in which the key
 //!   store ran before the data opened (D149 (4)): what the next start needs has then been seen to work.
 use std::fs::File;
@@ -16,6 +19,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use pinkey::BLOCK;
+use teekey::counter::{Counter, Said, Shape};
 
 /// Where the two copies of the record start: past the header's own copies, inside the first MiB.
 const COPIES: [u64; 2] = [64 << 10, 128 << 10];
@@ -206,100 +210,283 @@ impl pinkey::Chip for Key {
     }
 }
 
-/// What is known of the phone's key store in this start.
+/// The phone's guess counter as this module needs one ([`teekey::counter::Counter`]), or a test's.
+pub trait Slots {
+    fn shape(&self) -> Shape;
+    fn keep(&self, slot: u32, key: &[u8], secret: &[u8]) -> Result<(), teekey::Error>;
+    fn ask(&self, slot: u32, key: &[u8]) -> Result<Said, teekey::Error>;
+}
+
+impl Slots for Counter {
+    fn shape(&self) -> Shape {
+        self.shape
+    }
+    fn keep(&self, slot: u32, key: &[u8], secret: &[u8]) -> Result<(), teekey::Error> {
+        Counter::keep(self, slot, key, secret)
+    }
+    fn ask(&self, slot: u32, key: &[u8]) -> Result<Said, teekey::Error> {
+        Counter::ask(self, slot, key)
+    }
+}
+
+/// The chip takes no PIN for so many seconds: the PIN was not looked at.
+#[derive(Debug)]
+pub struct MustWait(pub u64);
+
+impl std::fmt::Display for MustWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the chip that counts wrong PINs takes none for {} s", self.0)
+    }
+}
+
+impl std::error::Error for MustWait {}
+
+/// The seconds of a [`MustWait`].
+pub fn must_wait(e: &io::Error) -> Option<u64> {
+    e.get_ref()?.downcast_ref::<MustWait>().map(|w| w.0)
+}
+
+/// Where a PIN's slot is and how its key is made from the PIN: the head of the header's blob.
+const SLOT_HEAD: usize = 4 + pinkey::SALT;
+
+/// The slot, the salt and what is kept under the PIN and the slot's secret.
+pub fn slot_blob(blob: &[u8]) -> Option<(u32, &[u8; pinkey::SALT], &[u8])> {
+    let (slot, rest) = blob.split_first_chunk::<4>()?;
+    let (salt, inner) = rest.split_first_chunk()?;
+    Some((u32::from_le_bytes(*slot), salt, inner))
+}
+
+fn slot_key(shape: Shape, pin: &[u8], salt: &[u8; pinkey::SALT]) -> io::Result<Vec<u8>> {
+    let mut key = vec![0u8; shape.key];
+    pinkey::stretched(pin, salt, b"lumen pin counter key", &mut key).map_err(|e| other(e.to_string()))?;
+    Ok(key)
+}
+
+/// What stands in for the PIN once the chip gave the slot's secret: both of them.
+fn joined(mut secret: Vec<u8>, pin: &[u8]) -> Vec<u8> {
+    let mut m = b"lumen pin counter secret".to_vec();
+    m.extend_from_slice(&secret);
+    let mut out = crypto::sha256(&m).to_vec();
+    lsys::wipe(&mut m);
+    lsys::wipe(&mut secret);
+    // (Room for all of it at once: no copy stays in freed memory.)
+    let mut both = Vec::with_capacity(out.len().saturating_add(pin.len()));
+    both.extend_from_slice(&out);
+    both.extend_from_slice(pin);
+    lsys::wipe(&mut out);
+    both
+}
+
+/// Asks the chip with `pin`: what its data is kept under. A wrong PIN is `PermissionDenied`, one not looked at
+/// [`MustWait`].
+pub fn count(chip: &dyn Slots, slot: u32, salt: &[u8; pinkey::SALT], pin: &[u8]) -> io::Result<Vec<u8>> {
+    let mut key = slot_key(chip.shape(), pin, salt)?;
+    let said = chip.ask(slot, &key);
+    lsys::wipe(&mut key);
+    match said.map_err(|e| other(e.to_string()))? {
+        Said::Right(secret) => Ok(joined(secret, pin)),
+        Said::Wrong => Err(io::Error::new(io::ErrorKind::PermissionDenied, "wrong PIN")),
+        // (Rounded up, and never none: version 1 of the interface does not say how long.)
+        Said::Wait(ms) => Err(other_wait(u64::from(ms).div_ceil(1000).max(1))),
+    }
+}
+
+fn other_wait(secs: u64) -> io::Error {
+    io::Error::other(MustWait(secs))
+}
+
+/// Puts a new secret in a slot under `pin`: the head for the header's blob, and what the data is to be kept under. The
+/// slot is not the one in use (`now`), so the old PIN opens the data until the header names the new one. The last two
+/// slots are used: Android takes them from the first one up.
+pub fn new_count(chip: &dyn Slots, now: Option<u32>, pin: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let shape = chip.shape();
+    let last = shape.slots.saturating_sub(1);
+    let slot = if now == Some(last) { last.saturating_sub(1) } else { last };
+    let mut salt = [0u8; pinkey::SALT];
+    lsys::random(&mut salt)?;
+    let mut secret = vec![0u8; shape.secret];
+    lsys::random(&mut secret)?;
+    let mut key = slot_key(shape, pin, &salt)?;
+    let kept = chip.keep(slot, &key, &secret);
+    lsys::wipe(&mut key);
+    kept.map_err(|e| other(format!("the chip that counts guesses: {e}")))?;
+    let mut head = Vec::with_capacity(SLOT_HEAD);
+    head.extend_from_slice(&slot.to_le_bytes());
+    head.extend_from_slice(&salt);
+    Ok((head, joined(secret, pin)))
+}
+
+/// Overwrites a slot with a key and a secret nobody has.
+pub fn clear_slot(chip: &dyn Slots, slot: u32) {
+    let shape = chip.shape();
+    let (mut key, mut secret) = (vec![0u8; shape.key], vec![0u8; shape.secret]);
+    let random = lsys::random(&mut key).and_then(|()| lsys::random(&mut secret));
+    let done = random.map_err(|e| e.to_string());
+    if let Err(e) = done.and_then(|()| chip.keep(slot, &key, &secret).map_err(|e| e.to_string())) {
+        crate::log(&format!("guess counter: slot {slot} not overwritten: {e}"));
+    }
+}
+
+/// What is known of a part of the secure world in this start.
 #[derive(Clone, Debug, PartialEq)]
 enum State {
     /// Not started for the data (none declared, or no PIN keeps the data).
     Unused,
     /// Being started.
     Starting,
-    /// Runs in the secure world, since before the data opened.
+    /// Runs, since before the data opened.
     Usable,
     /// Not to be used, and why.
     No(String),
 }
 
-static STATE: Mutex<State> = Mutex::new(State::Unused);
-static CHANGED: Condvar = Condvar::new();
-
-fn set(s: State) {
-    *STATE.lock().unwrap_or_else(|p| p.into_inner()) = s;
-    CHANGED.notify_all();
+struct Part {
+    what: &'static str,
+    state: Mutex<State>,
+    changed: Condvar,
 }
 
-/// The key store answers. Not used in this start if the data was opened without it meanwhile ([`to_move`]).
-fn came() {
-    let mut s = STATE.lock().unwrap_or_else(|p| p.into_inner());
-    if *s == State::Starting {
-        *s = State::Usable;
-        CHANGED.notify_all();
+static STORE: Part = Part::new("secure world");
+static COUNTER: Part = Part::new("guess counter");
+
+impl Part {
+    const fn new(what: &'static str) -> Part {
+        Part { what, state: Mutex::new(State::Unused), changed: Condvar::new() }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// From `Starting` only: what is known is not changed by what comes late (D149 (4)). Whether it was.
+    fn becomes(&self, s: State) -> bool {
+        let mut now = self.state();
+        let first = *now == State::Starting;
+        if first {
+            *now = s;
+            self.changed.notify_all();
+        }
+        first
+    }
+
+    fn failed(&self, why: &str) {
+        if self.becomes(State::No(why.into())) {
+            crate::log(&format!("{}: not used: {why}", self.what));
+            let idle = |p: &Part| !matches!(*p.state(), State::Starting | State::Usable);
+            if idle(&STORE) && idle(&COUNTER) {
+                crate::post(crate::Work::NoSecureWorld);
+            }
+        }
+    }
+
+    fn came(&self, name: &str) {
+        crate::log(&format!("{}: {name}", self.what));
+        self.becomes(State::Usable);
+    }
+
+    /// Waits at most `most` while it starts; an error says why it cannot be used.
+    fn usable(&self, most: Duration) -> io::Result<()> {
+        let s = self.state();
+        let (s, _) =
+            self.changed.wait_timeout_while(s, most, |s| *s == State::Starting).unwrap_or_else(|p| p.into_inner());
+        match &*s {
+            State::Usable => Ok(()),
+            State::No(why) => Err(other(why.clone())),
+            State::Starting => Err(other(format!("the {} has not answered yet", self.what))),
+            State::Unused => Err(other(format!("the {} was not started", self.what))),
+        }
+    }
+
+    /// As [`Part::usable`], for a key that something else keeps so far. One that did not come in time is not used in this
+    /// start at all: the data opens without it, and what comes after may have needed the data (D149 (4)).
+    fn in_time(&self) -> io::Result<()> {
+        let r = self.usable(WAIT_MOVE);
+        if r.is_err() {
+            self.failed("it did not answer before the data opened");
+        }
+        r
+    }
+
+    fn ready(&self) -> bool {
+        *self.state() == State::Usable
+    }
+
+    /// Whether it is known that it cannot be used in this start.
+    fn out(&self) -> bool {
+        matches!(*self.state(), State::No(_))
     }
 }
 
-/// Whether this phone declares a key store (read from its own lists once).
-fn declared() -> bool {
-    static DECLARED: OnceLock<bool> = OnceLock::new();
+/// Whether this phone declares a key store, and a guess counter (read from its own lists once).
+fn declared() -> (bool, bool) {
+    static DECLARED: OnceLock<(bool, bool)> = OnceLock::new();
     *DECLARED.get_or_init(|| {
-        let model = vintf::Model::of(&vendorrc::prop);
-        teekey::declared(&vintf::Manifest::load(std::path::Path::new("/"), &model)).is_some()
+        let phone = vintf::Manifest::load(std::path::Path::new("/"), &vintf::Model::of(&vendorrc::prop));
+        (teekey::declared(&phone).is_some(), teekey::counter::declared(&phone))
     })
 }
 
-/// Asked once the partitions are there: whether the key store is to run before the data opens. From then on the ones
-/// who need it wait for it.
+/// Asked once the partitions are there: whether the key store or the counter is to run before the data opens. From then
+/// on the ones who need them wait for them.
 pub fn wanted() -> bool {
     use crate::userdata::Ask;
-    let pin = matches!(crate::userdata::ask(), Ok(Ask::Pin { .. } | Ask::NewPin));
-    let wanted = pin && declared();
-    if wanted {
-        set(State::Starting);
+    if !matches!(crate::userdata::ask(), Ok(Ask::Pin { .. } | Ask::NewPin)) {
+        return false;
     }
-    wanted
+    let (store, counter) = declared();
+    for (part, there) in [(&STORE, store), (&COUNTER, counter)] {
+        if there {
+            *part.state() = State::Starting;
+        }
+    }
+    store || counter
 }
 
-/// The key store will not come, and why.
+/// Neither will come, and why.
 pub fn failed(why: &str) {
-    crate::log(&format!("secure world: not used: {why}"));
-    set(State::No(why.into()));
-    crate::post(crate::Work::NoSecureWorld);
+    STORE.failed(why);
+    COUNTER.failed(why);
 }
 
-/// The service managers answer, the secure world's daemon was started: finds the key store, on a thread (it waits for
-/// the maker's programs).
+/// The service managers answer, the secure world's daemon was started: finds the key store and the counter, each on a
+/// thread (they wait for the maker's programs).
 pub fn managers_ready() {
-    let find = || {
+    let store = || {
         let t = Instant::now();
         let found = teekey::Store::open();
         let ms = t.elapsed().as_millis();
         match found {
             Ok(Some(s)) if s.level == teekey::Level::Software => {
-                failed(&format!("{} is a program of Android's side, no secure world ({ms} ms)", s.name))
+                STORE.failed(&format!("{} is a program of Android's side, no secure world ({ms} ms)", s.name))
             }
-            Ok(Some(s)) => {
-                crate::log(&format!("secure world: {} answers ({:?}, {ms} ms)", s.name, s.level));
-                came();
-            }
-            Ok(None) => failed(&format!("the key store the phone declares did not start ({ms} ms)")),
-            Err(e) => failed(&e.to_string()),
+            Ok(Some(s)) => STORE.came(&format!("{} answers ({:?}, {ms} ms)", s.name, s.level)),
+            Ok(None) => STORE.failed(&format!("the key store the phone declares did not start ({ms} ms)")),
+            Err(e) => STORE.failed(&e.to_string()),
         }
     };
-    if let Err(e) = std::thread::Builder::new().name("keystore".into()).spawn(find) {
-        failed(&format!("no thread to find it: {e}"));
+    let counter = || {
+        let t = Instant::now();
+        let found = Counter::open();
+        let ms = t.elapsed().as_millis();
+        match found {
+            Ok(Some(c)) => COUNTER.came(&format!("answers, {} slots ({ms} ms)", c.shape.slots)),
+            Ok(None) => COUNTER.failed(&format!("the one the phone declares did not start ({ms} ms)")),
+            Err(e) => COUNTER.failed(&e.to_string()),
+        }
+    };
+    let finds: [(&Part, &str, fn()); 2] = [(&STORE, "keystore", store), (&COUNTER, "counter", counter)];
+    for (part, name, find) in finds {
+        if *part.state() == State::Starting
+            && let Err(e) = std::thread::Builder::new().name(name.into()).spawn(find)
+        {
+            part.failed(&format!("no thread to find it: {e}"));
+        }
     }
 }
 
-/// The key store, once it is known to be usable; an error says why it is not. Waits at most `most` while it starts.
-fn usable(most: Duration) -> io::Result<Box<dyn Keys>> {
-    let s = STATE.lock().unwrap_or_else(|p| p.into_inner());
-    let (s, _) = CHANGED.wait_timeout_while(s, most, |s| *s == State::Starting).unwrap_or_else(|p| p.into_inner());
-    match &*s {
-        State::Usable => {}
-        State::No(why) => return Err(other(why.clone())),
-        State::Starting => return Err(other("the secure world has not answered yet")),
-        State::Unused => return Err(other("the secure world was not started")),
-    }
-    drop(s);
-    // Opened for each use: the maker's program may have ended and started again since.
+/// The key store itself, once it is known to be usable. Opened for each use: the maker's program may have ended and
+/// started again since.
+fn store() -> io::Result<Box<dyn Keys>> {
     match teekey::Store::open() {
         Ok(Some(s)) if s.level != teekey::Level::Software => Ok(Box::new(s)),
         Ok(_) => Err(other("the key store is gone")),
@@ -307,35 +494,47 @@ fn usable(most: Duration) -> io::Result<Box<dyn Keys>> {
     }
 }
 
-/// The key store for data it keeps already: waited for as long as a start takes.
-pub fn needed() -> io::Result<Box<dyn Keys>> {
-    usable(WAIT_NEEDED)
+fn counter() -> io::Result<Box<dyn Slots>> {
+    match Counter::open() {
+        Ok(Some(c)) => Ok(Box::new(c)),
+        Ok(None) => Err(other("the guess counter is gone")),
+        Err(e) => Err(other(e.to_string())),
+    }
 }
 
-/// The key store for a key that something else keeps so far, during a start. One that did not come in time is not used
-/// in this start at all: the data opens without it, and what comes after may have needed the data (D149 (4)).
+/// The key store for data it keeps already: waited for as long as a start takes.
+pub fn needed() -> io::Result<Box<dyn Keys>> {
+    STORE.usable(WAIT_NEEDED).and_then(|()| store())
+}
+
+/// The counter for data it guards already.
+pub fn counter_needed() -> io::Result<Box<dyn Slots>> {
+    COUNTER.usable(WAIT_NEEDED).and_then(|()| counter())
+}
+
+/// The key store for a key that something else keeps so far, during a start.
 pub fn to_move() -> io::Result<Box<dyn Keys>> {
-    let r = usable(WAIT_MOVE);
-    let mut s = STATE.lock().unwrap_or_else(|p| p.into_inner());
-    let late = r.is_err() && *s == State::Starting;
-    if late {
-        *s = State::No("it did not answer before the data opened".into());
-    }
-    drop(s);
-    if late {
-        failed("it did not answer before the data opened");
-    }
-    r
+    STORE.in_time().and_then(|()| store())
+}
+
+/// As [`to_move`], the counter.
+pub fn counter_to_move() -> io::Result<Box<dyn Slots>> {
+    COUNTER.in_time().and_then(|()| counter())
 }
 
 /// Whether the key store can be used now, without waiting.
 pub fn ready() -> bool {
-    *STATE.lock().unwrap_or_else(|p| p.into_inner()) == State::Usable
+    STORE.ready()
 }
 
-/// Whether it is known that it cannot be used in this start.
+/// Whether it is known that the key store cannot be used in this start.
 pub fn out() -> bool {
-    matches!(*STATE.lock().unwrap_or_else(|p| p.into_inner()), State::No(_))
+    STORE.out()
+}
+
+/// As [`out`], the counter.
+pub fn counter_out() -> bool {
+    COUNTER.out()
 }
 
 #[cfg(test)]
@@ -387,6 +586,39 @@ pub mod tests {
         fn forget(&self, blob: &[u8]) -> Result<(), teekey::Error> {
             self.0.lock().expect("lock").gone.push(blob.to_vec());
             Ok(())
+        }
+    }
+
+    /// A guess counter in memory: 4 slots; `wait` as the chip's own wait.
+    #[derive(Default)]
+    pub struct Chip4 {
+        pub slots: [(Vec<u8>, Vec<u8>); 4],
+        pub wait: u32,
+        pub wrong: u32,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct FakeSlots(pub Arc<Mutex<Chip4>>);
+
+    impl Slots for FakeSlots {
+        fn shape(&self) -> Shape {
+            Shape { slots: 4, key: 16, secret: 16 }
+        }
+        fn keep(&self, slot: u32, key: &[u8], secret: &[u8]) -> Result<(), teekey::Error> {
+            self.0.lock().expect("lock").slots[slot as usize] = (key.to_vec(), secret.to_vec());
+            Ok(())
+        }
+        fn ask(&self, slot: u32, key: &[u8]) -> Result<Said, teekey::Error> {
+            let mut c = self.0.lock().expect("lock");
+            if c.wait > 0 {
+                return Ok(Said::Wait(c.wait));
+            }
+            let (k, secret) = c.slots[slot as usize].clone();
+            if k == key {
+                return Ok(Said::Right(secret));
+            }
+            c.wrong += 1;
+            Ok(Said::Wrong)
         }
     }
 

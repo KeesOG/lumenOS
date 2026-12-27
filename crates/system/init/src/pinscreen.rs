@@ -591,7 +591,13 @@ pub fn run(
                     let w = (limit.wait)(limit.wrong);
                     until = (w > 0).then(|| Instant::now() + Duration::from_secs(w));
                 }
-                Err(e) => return Err(e),
+                Err(e) => match crate::tee::must_wait(&e) {
+                    Some(secs) => {
+                        crate::log(&format!("pin: {e}"));
+                        until = Some(Instant::now() + Duration::from_secs(secs));
+                    }
+                    None => return Err(e),
+                },
             }
             // What was typed while the key was checked is not kept: the screen showed it was busy.
             let _ = input.wait(0);

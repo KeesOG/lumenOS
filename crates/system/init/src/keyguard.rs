@@ -146,6 +146,10 @@ fn answer(r: &Request, gate: &mut Gate, tell: &impl Fn(Tell)) -> Reply {
             gate.until = (wait > 0).then(|| Instant::now() + Duration::from_secs(wait));
             Reply::Wrong { wrong, erase_at: crate::userdata::WIPE_AT, wait }
         }
+        Ok(crate::userdata::Checked::Wait(secs)) => {
+            gate.until = Some(Instant::now() + Duration::from_secs(secs));
+            Reply::Wait(secs)
+        }
         Err(e) if crate::userdata::is_erased(&e) => {
             crate::log(&format!("pin: {e}: restarting"));
             tell(Tell::Erased);
