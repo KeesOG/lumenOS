@@ -21,6 +21,7 @@ pub mod script;
 pub mod secure;
 pub mod sensors;
 pub mod sepolicy;
+pub mod tagging;
 pub mod ueventd;
 pub mod wifi;
 

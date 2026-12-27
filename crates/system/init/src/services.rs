@@ -557,6 +557,20 @@ fn wait_before(waits: u32) -> Duration {
     Duration::from_secs(secs).min(WAIT_MOST)
 }
 
+/// Whether as many ends as make a crash loop were all on a bad access to memory (what the processor's tags end a program
+/// with, and nothing else does so steadily): their wait statuses.
+fn bad_access(ends: impl Iterator<Item = i32>) -> bool {
+    const SIGSEGV: i32 = 11;
+    let mut n = 0usize;
+    for st in ends {
+        if st & 0x7f != SIGSEGV {
+            return false;
+        }
+        n = n.saturating_add(1);
+    }
+    n >= CRASH_LOOP.0
+}
+
 /// Longest line a manager may print; a longer one is dropped.
 const MAX_LINE: usize = 4096;
 
@@ -591,6 +605,8 @@ struct Svc {
     ends: VecDeque<(Instant, i32)>,
     /// In a crash loop: not started before this time (D119).
     due: Option<Instant>,
+    /// A maker's program that ran with memory tagging and kept ending on a bad access: runs without it in this start.
+    untagged: bool,
     /// Delayed starts in a row (zero again once a run lasted a whole crash-loop window).
     waits: u32,
     out: Option<(ChildStdout, Vec<u8>)>,
@@ -634,6 +650,8 @@ pub struct Supervisor {
     key_store_due: bool,
     /// The maker's daemons that carry the secure world, started for that.
     carriers: Vec<String>,
+    /// The processor tags memory: the maker's programs start with it (AUDIT S20).
+    tagging: bool,
     /// The system is starting ([`Supervisor::full`]; not a charging boot).
     up: bool,
     /// The wait for a driver's helper is logged (once).
@@ -763,6 +781,7 @@ impl Supervisor {
                 ends: VecDeque::new(),
                 due: None,
                 waits: 0,
+                untagged: false,
                 out: None,
                 inp: None,
                 exe: None,
@@ -784,6 +803,7 @@ impl Supervisor {
             set_up: false,
             key_store_due: false,
             carriers: vec![],
+            tagging: vendorrc::tagging::here(),
             up: false,
             helper_waited: false,
             held_by: vec![],
@@ -1255,6 +1275,7 @@ impl Supervisor {
             ends: VecDeque::new(),
             due: None,
             waits: 0,
+            untagged: false,
             out: None,
             inp: None,
             exe: None,
@@ -1306,6 +1327,9 @@ impl Supervisor {
                 }
                 let policy = self.rules.as_ref().and_then(|r| r.capabilities_of(sv));
                 let mut c = sv.command_within(names, policy)?;
+                if self.tagging && !svc.untagged {
+                    c.env(vendorrc::tagging::ON.0, vendorrc::tagging::ON.1);
+                }
                 c.stdout(crate::kmsg_stdio()).stdin(Stdio::null());
                 c
             }
@@ -1596,6 +1620,7 @@ impl Supervisor {
                     ends: VecDeque::new(),
                     due: None,
                     waits: 0,
+                    untagged: false,
                     out: None,
                     inp: None,
                     exe: None,
@@ -1667,6 +1692,14 @@ impl Supervisor {
         let Some(svc) = self.svcs.get_mut(i) else { return };
         if svc.started.elapsed() >= CRASH_LOOP.1 {
             svc.waits = 0; // it stayed up a whole window: whatever made it end before is over
+        }
+        // Its own fault may be harmless without tagging: rather the program without it than not at all. Not at its first
+        // end: then an attacker's one failed try would open the way for the second.
+        let driver = matches!(svc.origin, Origin::Vendor { .. } | Origin::Driver);
+        if self.tagging && driver && !svc.untagged && bad_access(svc.ends.iter().map(|(_, s)| *s)) {
+            svc.untagged = true;
+            svc.ends.clear();
+            log(&format!("{name}: ended {} times on a bad access: without memory tagging from now on", CRASH_LOOP.0));
         }
         if svc.ends.len() >= CRASH_LOOP.0 || svc.waits > 0 {
             // A crash loop (D119): not at once again (a busy loop), and not never (a phone without its shell or
@@ -1788,6 +1821,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_steady_bad_accesses_end_the_tagging() {
+        assert!(bad_access([11, 11, 11 | 0x80, 11, 11].into_iter()));
+        assert!(!bad_access([11; 4].into_iter()), "too few: maybe someone's tries");
+        assert!(!bad_access([11, 11, 6, 11, 11].into_iter()));
+        assert!(!bad_access([11 << 8; 5].into_iter()), "exit code 11 is no signal");
+    }
+
+    #[test]
     fn statuses_in_words() {
         assert_eq!(status_text(3 << 8), "exit 3");
         assert_eq!(status_text(0), "exit 0");
@@ -1854,6 +1895,7 @@ mod tests {
             ends: VecDeque::new(),
             due: None,
             waits: 0,
+            untagged: false,
             out: None,
             inp: None,
             exe: None,
@@ -1906,6 +1948,7 @@ mod tests {
             ends: VecDeque::new(),
             due: None,
             waits: 0,
+            untagged: false,
             out: None,
             inp: None,
             exe: exe_of(me),
@@ -1976,6 +2019,7 @@ mod tests {
             ends: VecDeque::new(),
             due: None,
             waits: 0,
+            untagged: false,
             out: None,
             inp: None,
             exe: None,
@@ -2036,6 +2080,7 @@ mod tests {
                 ends: VecDeque::new(),
                 due: None,
                 waits: 0,
+                untagged: false,
                 out: None,
                 inp: None,
                 exe: None,
@@ -2141,6 +2186,7 @@ mod tests {
                 ends: VecDeque::new(),
                 due: None,
                 waits: 0,
+                untagged: false,
                 out: None,
                 inp: None,
                 exe: None,
@@ -2213,6 +2259,7 @@ mod tests {
             ends: VecDeque::new(),
             due: None,
             waits: 0,
+            untagged: false,
             out: None,
             inp: None,
             exe: None,

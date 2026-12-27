@@ -469,8 +469,14 @@ shared code for a week because no second kind of phone ever ran it.
   a fix on every phone. A signed, rollback-safe system update (the image is one ramdisk: small and atomic) should
   move ahead of M5, and the dashboard should show the vendor patch level Lumen cannot fix.
 - **S20 · Build-time defences not used:** pointer authentication and BTI (no-ops on older CPUs, so still one
-  image), stack protector or shadow call stack for the `unsafe`-heavy crates, memory tagging (MTE) by HWCAP for
-  the processes that host vendor libraries. Each needs a measurement against the 60 fps floor first.
+  image), stack protector or shadow call stack for the `unsafe`-heavy crates. Each needs a measurement against the
+  60 fps floor first. Seen 2026-12-27: the pinned stable compiler (D19) has no switch for pointer authentication or BTI.
+  **Memory tagging (MTE): built 2026-12-27** (`vendorrc::tagging`) for the maker's programs, where the kernel reports it:
+  their own C library (Android 12 and newer) is told to tag its heap. One that ends five times in a minute on a bad access
+  runs without it until the next start, so an attacker who can end a program that often gets an untagged one (the log
+  says so). Proven on the virtual phone: a real wrong tag ends the program, then it runs untagged. Not run on a phone that
+  tags memory; its cost there is not measured. Many bootloaders keep it off: nothing changes there. Open: the shell
+  and `sensors`, which load the maker's libraries into Lumen's own process.
 - **S21 · Testing against a machine attacker.** The seeded mutator is good; add coverage-guided fuzzers for every
   foreign reader and Miri over `lsys`/`binder`/`appproto` (351 `unsafe` sites, 109 in `lsys`) as dev-only tools,
   and run them continuously, not only in `check`.

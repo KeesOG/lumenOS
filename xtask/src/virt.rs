@@ -556,7 +556,9 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         cmd.env("LD_LIBRARY_PATH", local.join("lib"));
         cmd.arg("-L").arg(local.join("share/qemu"));
     }
-    cmd.args(["-machine", "virt", "-cpu", "max", "-smp", "2", "-m", "2048", "-display", "none", "-no-reboot"])
+    // The phone with a key store has a processor that tags memory (Arm MTE, AUDIT S20).
+    let machine = if kind.keys() { "virt,mte=on" } else { "virt" };
+    cmd.args(["-machine", machine, "-cpu", "max", "-smp", "2", "-m", "2048", "-display", "none", "-no-reboot"])
         // The phone's screen: a mode-setting card whose driver is one of the vendor's modules (AUDIT U4).
         .args(["-device", "virtio-gpu-pci,xres=720,yres=1560"])
         .args(["-serial", "stdio"])
@@ -568,7 +570,7 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         .arg(format!(
             "console=ttyAMA0 earlycon ignore_loglevel bootconfig panic=-1{}",
             match kind {
-                Disk::KeysAgain => " lumen.test.patch=2",
+                Disk::KeysAgain => " lumen.test.patch=2 lumen.test.fragile=1",
                 Disk::KeysElsewhere => " lumen.test.patch=2 lumen.test.phone=2",
                 _ => "",
             }
@@ -805,6 +807,14 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         match kind {
             Disk::Keys => proof.push(line("the new data kept by it", &["data: userdata", kept, "new key"])?),
             Disk::KeysAgain => {
+                proof.push(line(
+                    "the makers' programs started with memory tagging",
+                    &["known, started with memory tagging"],
+                )?);
+                proof.push(line(
+                    "the program whose fault it finds started without it",
+                    &["test.world: ended 5 times on a bad access"],
+                )?);
                 proof.push(line("the wrong PIN refused", &["pin: wrong"])?);
                 proof.push(line("the key brought up to date", &["secure world: the PIN's key brought up to date"])?);
                 proof.push(line("the data opened", &["data: userdata", kept])?);

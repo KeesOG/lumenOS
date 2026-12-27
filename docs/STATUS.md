@@ -23,9 +23,9 @@
 3. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
 4. Whole-system audit (12-27, AUDIT.md B1–B61): home 4.42 → 2.90 s after the kernel. Driver
-   system audited (AUDIT.md V): 32 items, start-up blockers, V5, V7, V10, V33 fixed.
-   Open: B21, B27, B29, B30, B46, B47, B60. B54 (D146): built, unrun.
-5. S2 (D149): the secure world keeps the PIN's key: proven on the virtual phone only. Next: Weaver, stand-ins.
+   system audited (AUDIT.md V). Open: B21, B27, B29, B30, B46, B47, B60. B54 (D146): built, unrun.
+5. S2 (D149), the secure world keeps the PIN's key, and memory tagging (S20): both proven on the virtual
+   phone only. Next: Weaver (a chip counts the guesses), stand-ins for Trusty's and OP-TEE's daemons.
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart (pstore's record is stale). No service paths under `/system/vendor/`.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.

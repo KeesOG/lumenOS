@@ -771,7 +771,8 @@ fn vendor_and_services() -> Option<Vendor> {
     log(&format!("permissions: {} ({:.1} ms)", hal::permissions(), lsys::ms(lsys::now_ns() - t)));
     let t = lsys::now_ns();
     let v = hal::vendor_services();
-    log(&format!("vendor services: {} known ({:.1} ms)", v.0.services.len(), lsys::ms(lsys::now_ns() - t)));
+    let tagging = if vendorrc::tagging::here() { ", started with memory tagging" } else { "" };
+    log(&format!("vendor services: {} known{tagging} ({:.1} ms)", v.0.services.len(), lsys::ms(lsys::now_ns() - t)));
     Some(v)
 }
 

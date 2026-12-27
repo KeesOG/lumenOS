@@ -6,6 +6,8 @@
 //!   is the same storage in another phone (`lumen.test.phone=`); so is its patch level (`lumen.test.patch=`): blobs of
 //!   an older one want an upgrade.
 //!
+//! With `lumen.test.fragile=1` the daemon has a fault that only memory tagging finds (AUDIT S20).
+//!
 //! Source of the interface: AOSP `hardware/interfaces/security/keymint/aidl`.
 use binder::aidl::{self, Level, ServiceManager};
 use binder::{Caller, Object, Parcel, Reader};
@@ -161,6 +163,32 @@ impl Object for Operation {
     }
 }
 
+/// Ends as the processor ends a program whose pointer does not have its memory's tag: a real tagged page, a wrong tag.
+#[cfg(target_arch = "aarch64")]
+fn bad_access() {
+    use std::arch::asm;
+    unsafe extern "C" {
+        fn prctl(op: i32, a: usize, b: usize, c: usize, d: usize) -> i32;
+        fn mmap(at: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    }
+    // PR_SET_TAGGED_ADDR_CTRL: tagged pointers, checked at once, any tag. A private page, PROT_MTE.
+    const SYNC: usize = 1 | 1 << 1 | 0xfffe << 3;
+    // SAFETY: a fresh page of our own; the write past its tag is what this is for.
+    unsafe {
+        let set = prctl(55, SYNC, 0, 0, 0);
+        let page = mmap(std::ptr::null_mut(), 4096, 3 | 0x20, 0x22, -1, 0);
+        eprintln!("testkeys: a write with a wrong tag (prctl {set}, page {})", page as usize != usize::MAX);
+        let right = page.map_addr(|a| a | 3 << 56);
+        asm!(".arch_extension memtag", "stg {p}, [{p}]", p = in(reg) right);
+        right.write_volatile(1);
+        page.map_addr(|a| a | 4 << 56).write_volatile(1);
+    }
+    eprintln!("testkeys: the wrong tag was not seen");
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn bad_access() {}
+
 /// A word `name=value` of the kernel's command line.
 fn word(name: &str) -> Option<String> {
     let line = std::fs::read_to_string("/proc/cmdline").ok()?;
@@ -169,6 +197,10 @@ fn word(name: &str) -> Option<String> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("carry") {
+        // A maker's program with a fault of its own that memory tagging finds.
+        if word("lumen.test.fragile").is_some() && std::env::var_os("MEMTAG_OPTIONS").is_some() {
+            bad_access();
+        }
         let l = UnixListener::bind_addr(&SocketAddr::from_abstract_name(DAEMON)?)?;
         eprintln!("testkeys: the secure world's daemon runs");
         for s in l.incoming() {
@@ -182,7 +214,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sm = Arc::new(ServiceManager::for_device("/dev/binder", &vendorrc::prop)?);
     let ptr = sm.binder.add(Arc::new(Device { phone: Arc::new(phone), sm: sm.clone() }));
     sm.serve();
-    // As a maker's program does: the service manager may not be there yet.
+    // As a maker's key store does: nothing is served before the secure world answers (nor before the manager is there).
+    let daemon = SocketAddr::from_abstract_name(DAEMON)?;
+    let since = std::time::Instant::now();
+    while UnixStream::connect_addr(&daemon).is_err() && since.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     while vendorrc::prop("servicemanager.ready").as_deref() != Some("true") {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
