@@ -59,6 +59,9 @@ pub struct Libraries {
     /// The vendor counts on a VNDK the phone keeps nowhere: it takes any library from the system, as Android lets
     /// the vendors of phones that came before the VNDK (`ro.vndk.lite`).
     pub open: bool,
+    /// The phone's linker is Android 8's: it cannot be told to let every library through a link, and refuses the
+    /// whole configuration for it. Its programs get one namespace with every folder in it.
+    pub flat: bool,
 }
 
 /// The LLNDK of a phone that has no list of it: what every version of Android has given vendors.
@@ -108,7 +111,10 @@ impl Libraries {
             .map(|t| t.lines().map(str::trim).filter(|l| name(l)).map(String::from).collect::<Vec<_>>())
             .find(|l| !l.is_empty())
             .unwrap_or_else(|| LLNDK.map(String::from).to_vec());
-        Libraries { open: vndk.is_some() && dirs.is_empty(), vndk: dirs, llndk }
+        // (Android 9, the first whose linker reads `allow_all_shared_libs`, is SDK 28.)
+        let build = root.join("system/build.prop");
+        let sdk = prop(&[&build.to_string_lossy()], "ro.build.version.sdk").and_then(|v| v.parse::<u32>().ok());
+        Libraries { open: vndk.is_some() && dirs.is_empty(), vndk: dirs, llndk, flat: sdk.is_some_and(|s| s < 28) }
     }
 }
 
@@ -127,6 +133,12 @@ pub fn ld_config(libs: &Libraries, apexes: &[String]) -> String {
     out
 }
 
+/// Where Android's linker looks for a vendor's libraries (its linkerconfig, `vendordefault.cc`).
+const VENDOR_LIBS: [&str; 4] = ["/odm/${LIB}", "/vendor/${LIB}", "/vendor/${LIB}/hw", "/vendor/${LIB}/egl"];
+/// What a maker adds to the VNDK, before the VNDK itself (`vndk.cc`).
+const VENDOR_VNDK: [&str; 4] =
+    ["/odm/${LIB}/vndk-sp", "/odm/${LIB}/vndk", "/vendor/${LIB}/vndk-sp", "/vendor/${LIB}/vndk"];
+
 /// One section: `default` (the program) and `sphal` (where libvndksupport loads HAL modules such as gralloc) see
 /// the vendor world (an APEX's own libraries first): vendor paths, VNDK through `vndk` where there is one, LLNDK
 /// from `system`.
@@ -135,6 +147,18 @@ fn section(name: &str, apex: Option<&str>, libs: &Libraries) -> String {
         true => format!("namespace.{ns}.link.system.allow_all_shared_libs = true\n"),
         false => format!("namespace.{ns}.link.system.shared_libs = {}\n", libs.llndk.join(":")),
     };
+    if libs.flat {
+        let mut dirs = VENDOR_LIBS.map(String::from).to_vec();
+        dirs.extend(libs.vndk.iter().cloned().chain(["/system/${LIB}".to_string()]));
+        let ns = |n: &str| {
+            format!(
+                "namespace.{n}.isolated = false\nnamespace.{n}.visible = true\nnamespace.{n}.search.paths = {own}{}\n",
+                dirs.join(":"),
+                own = apex.map(|a| format!("/apex/{a}/${{LIB}}:")).unwrap_or_default(),
+            )
+        };
+        return format!("\n[{name}]\nadditional.namespaces = sphal\n{}{}", ns("default"), ns("sphal"));
+    }
     let none = libs.vndk.is_empty();
     let links = if none { "system" } else { "vndk,system" };
     let (own, own_dir) = match apex {
@@ -146,10 +170,11 @@ fn section(name: &str, apex: Option<&str>, libs: &Libraries) -> String {
             if none { String::new() } else { format!("namespace.{ns}.link.vndk.allow_all_shared_libs = true\n") };
         format!(
             "namespace.{ns}.isolated = true\n\
-             namespace.{ns}.search.paths = {own}/odm/${{LIB}}:/vendor/${{LIB}}\n\
-             namespace.{ns}.permitted.paths = /odm:/vendor:{LUMEN_PATHS}{own_dir}\n\
+             namespace.{ns}.search.paths = {own}{vendor}\n\
+             namespace.{ns}.permitted.paths = /odm:/vendor:/system/vendor:{LUMEN_PATHS}{own_dir}\n\
              namespace.{ns}.links = {links}\n\
              {vndk}{system}",
+            vendor = VENDOR_LIBS.join(":"),
             system = system(ns),
         )
     };
@@ -164,7 +189,7 @@ fn section(name: &str, apex: Option<&str>, libs: &Libraries) -> String {
              namespace.vndk.links = sphal,system\n\
              namespace.vndk.link.sphal.allow_all_shared_libs = true\n\
              {}",
-            libs.vndk.join(":"),
+            VENDOR_VNDK.map(String::from).iter().chain(&libs.vndk).cloned().collect::<Vec<_>>().join(":"),
             system("vndk"),
         )
     };
@@ -474,7 +499,7 @@ mod tests {
 
     fn libs(vndk: &[&str], llndk: &[&str]) -> Libraries {
         let own = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
-        Libraries { vndk: own(vndk), llndk: own(llndk), open: false }
+        Libraries { vndk: own(vndk), llndk: own(llndk), open: false, flat: false }
     }
 
     /// Every way phones have kept these libraries since Android 8.
@@ -521,6 +546,13 @@ mod tests {
         let l = Libraries::find(&phone("lite", &[], &[]), Some("28"));
         assert!(l.open && l.vndk.is_empty() && l.llndk.contains(&"libc.so".to_string()));
         assert!(ld_config(&l, &[]).contains("namespace.default.link.system.allow_all_shared_libs = true\n"));
+        // Android 8: folders without a version, and nothing in the configuration its linker does not know.
+        let p = phone("eight", &["system/lib64/vndk-sp"], &[("system/build.prop", "ro.build.version.sdk=27\n")]);
+        let l = Libraries::find(&p, Some("27"));
+        assert_eq!((l.flat, &l.vndk[..]), (true, &["/system/${LIB}/vndk-sp".to_string()][..]));
+        let c = ld_config(&l, &[]);
+        assert!(!c.contains("allow_all_shared_libs") && !c.contains(".links") && !c.contains("shared_libs"), "{c}");
+        assert!(c.contains("/vendor/${LIB}/egl:/system/${LIB}/vndk-sp:/system/${LIB}\n"), "{c}");
         fs::remove_dir_all(top).unwrap();
     }
 
@@ -531,7 +563,7 @@ mod tests {
         assert_eq!(c.contains("/tmp/lumen"), cfg!(feature = "dev"));
         assert!(!c.contains("dir.apex"));
         assert!(c.contains("dir.lumen = /vendor/bin/\n") && c.contains("dir.lumen = /odm/bin/\n"));
-        assert!(c.contains("namespace.vndk.search.paths = /apex/com.android.vndk.v29/${LIB}\n"));
+        assert!(c.contains("/vendor/${LIB}/vndk:/apex/com.android.vndk.v29/${LIB}\n"));
         assert!(c.contains("namespace.default.link.system.shared_libs = libc.so:liblog.so\n"));
     }
 
@@ -542,14 +574,12 @@ mod tests {
         let (lumen, apex) = c.split_once("[apex0]\n").unwrap();
         assert!(lumen.contains("[lumen]\n") && !lumen.contains("/apex/com.vendor.gfx/${LIB}"));
         assert!(
-            apex.contains("namespace.default.search.paths = /apex/com.vendor.gfx/${LIB}:/odm/${LIB}:/vendor/${LIB}\n")
+            apex.contains("namespace.default.search.paths = /apex/com.vendor.gfx/${LIB}:/odm/${LIB}:/vendor/${LIB}:")
         );
-        assert!(
-            apex.contains(&format!(
-                "namespace.sphal.permitted.paths = /odm:/vendor:{LUMEN_PATHS}:/apex/com.vendor.gfx\n"
-            ))
-        );
-        assert!(apex.contains("namespace.vndk.search.paths = /apex/com.android.vndk.v33/${LIB}\n"));
+        assert!(apex.contains(&format!(
+            "namespace.sphal.permitted.paths = /odm:/vendor:/system/vendor:{LUMEN_PATHS}:/apex/com.vendor.gfx\n"
+        )));
+        assert!(apex.contains("/vendor/${LIB}/vndk:/apex/com.android.vndk.v33/${LIB}\n"));
     }
 
     #[test]

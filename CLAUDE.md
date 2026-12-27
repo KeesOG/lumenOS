@@ -31,6 +31,11 @@ Read DESIGN.md, ROADMAP.md or `devices/<id>/HARDWARE.md` only when the task need
 - **Always the best way (D68, whole project).** Pick what gives the best result on every phone of every maker: no
   rough fallback because it is simpler, no way that only fits the reference phone. Vendor driver halves (e.g. a
   fuel-gauge daemon the kernel waits for) are used, started the generic way, picked from what the kernel reports.
+- **Look up what is proven (whole project).** Facts about a maker, a chip or Android's vendor interfaces are looked up
+  on the internet, not guessed: Android's published source, mainline and maker kernel trees, LineageOS device trees,
+  chip documents. Prefer the source itself over a post about it, compare more than one maker or version, and name the
+  source in the task file or the audit. It gives facts and proven behaviour, never code to copy in (D14) and never a
+  per-maker list to keep up (D146). Nothing about the maintainer or the project goes into a request.
 - **Crypto (D16)** is never self-written: hybrid ML-DSA-87 + Ed25519 signatures, X25519 + ML-KEM-768 key exchange,
   formally verified libcrux/HACL*, pinned. The only shipped-code exception to D14.
 - **No symptom fixing (D18).** Find the cause, fix it in the lowest shared layer. No delays, retries, magic
