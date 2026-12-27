@@ -91,15 +91,20 @@ fn buffers() {
     }
 }
 
-/// `probe apex <dir> <root>`: activates the APEXes in `dir` under `root` (a scratch tmpfs), lists each active
+/// `probe apex <dir> <root> [names]`: activates the APEXes in `dir` (those named only) under `root` (a scratch tmpfs), lists each active
 /// one's files, then unmounts everything again.
-fn apex_check(dir: &str, root: &str) {
+fn apex_check(dir: &str, root: &str, names: &[String]) {
     let _ = fs::create_dir_all(root);
     if let Err(e) = lsys::mount_fs("tmpfs", root, "tmpfs", 0, "mode=0755") {
         return println!("tmpfs on {root}: {e}");
     }
     let t = lsys::now_ns();
-    let r = apex::activate(&[dir], std::path::Path::new(root));
+    let root_dir = std::path::Path::new(root);
+    let r = match names {
+        [] => apex::activate(&[dir], root_dir),
+        // As init takes the phone's own: by the name in the manifest, whatever the files are called.
+        names => apex::activate_only(&[dir], root_dir, &["com.android.".to_string()], names),
+    };
     println!("activated in {:.1} ms", lsys::ms(lsys::now_ns() - t));
     for s in &r.skipped {
         println!("skipped: {s}");
@@ -378,7 +383,7 @@ fn main() {
         Some("clocks") if args.len() > 1 => return clocks(&args[1..]),
         Some("crypt") if args.len() > 3 => return crypt(&args[1], &args[2], &args[3]),
         Some("fsfile") if args.len() > 2 => return fsfile(&args[1], &args[2], args.get(3)),
-        Some("apex") if args.len() > 2 => return apex_check(&args[1], &args[2]),
+        Some("apex") if args.len() > 2 => return apex_check(&args[1], &args[2], &args[3..]),
         // `probe write <path> <value>...`: a sysfs/procfs experiment (dev only; no shell on the phone).
         Some("write") if args.len() > 2 => {
             for pair in args[1..].chunks(2) {

@@ -8,6 +8,8 @@
 //! at its offset in the file, mounted read-only at `/apex/<name>@<version>`, and the newest version of each name is
 //! bound at `/apex/<name>`. Flattened APEXes (a directory with `apex_manifest.pb`) are bound as they are.
 //!
+//! The phone's own system APEXes that drivers need are activated the same way, by name ([`activate_only`]).
+//!
 //! Not done: compressed APEXes (`.capex`, system-side), and the payload's own dm-verity / signature (the APEX is
 //! trusted as far as the partition it lies on: D29).
 // AUDIT S22: this crate reads foreign bytes, so the compiler holds the rule (tests are exempt).
@@ -309,10 +311,9 @@ pub fn mount_file(path: &Path, root: &Path) -> io::Result<Active> {
     let unstage = || {
         let _ = lsys::unmount(&stage_s);
     };
-    let read = std::fs::read(stage.join("apex_manifest.pb")).map_err(what);
-    let Some((name, version)) = read.as_deref().ok().and_then(manifest) else {
+    let Some((name, version)) = identity(&stage) else {
         unstage();
-        return Err(what(read.err().unwrap_or_else(|| io::Error::other("bad apex_manifest.pb"))));
+        return Err(what(io::Error::other("no readable APEX manifest")));
     };
     let dst = root.join(format!("{name}@{version}"));
     if let Err(e) =
@@ -324,9 +325,43 @@ pub fn mount_file(path: &Path, root: &Path) -> io::Result<Active> {
     Ok(Active { name, version, source: path.into() })
 }
 
+/// The name and version an unpacked or mounted APEX gives itself (Android 10 wrote its manifest as JSON only).
+fn identity(dir: &Path) -> Option<(String, i64)> {
+    let small = |f: &str| {
+        let p = dir.join(f);
+        std::fs::metadata(&p).ok().filter(|m| m.is_file() && m.len() <= 1 << 20)?;
+        std::fs::read(p).ok()
+    };
+    match small("apex_manifest.pb") {
+        Some(pb) => manifest(&pb),
+        None => manifest_json(std::str::from_utf8(&small("apex_manifest.json")?).ok()?),
+    }
+}
+
+/// Name and version of a JSON manifest: a flat object, so the first `"name"` and `"version"` are its own.
+fn manifest_json(text: &str) -> Option<(String, i64)> {
+    let value =
+        |key: &str| text.split_once(&format!("\"{key}\""))?.1.trim_start().strip_prefix(':').map(str::trim_start);
+    let name = value("name")?.strip_prefix('"')?.split_once('"')?.0;
+    let digits = value("version").map_or("", |v| v.trim_start_matches('"'));
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    valid_name(name).then(|| (name.to_string(), digits.get(..end).and_then(|d| d.parse().ok()).unwrap_or(0)))
+}
+
 /// Activates every APEX in `dirs` under `root` (`/apex`, already a writable mount): the newest version of each
 /// name is bound at `<root>/<name>`. A name already there (a system APEX) is left alone.
 pub fn activate(dirs: &[&str], root: &Path) -> Report {
+    activate_where(dirs, root, &|_| true, &|_| true)
+}
+
+/// As [`activate`], for the APEXes named in `names` only. `files`: how the files or folders that may hold them begin
+/// (only those are opened); which APEX one is, its own manifest says: makers and versions of Android name the files
+/// differently (`com.android.runtime.release`, `com.android.vndk.current.apex`).
+pub fn activate_only(dirs: &[&str], root: &Path, files: &[String], names: &[String]) -> Report {
+    activate_where(dirs, root, &|f| files.iter().any(|p| f.starts_with(p.as_str())), &|n| names.iter().any(|x| x == n))
+}
+
+fn activate_where(dirs: &[&str], root: &Path, file: &dyn Fn(&str) -> bool, wanted: &dyn Fn(&str) -> bool) -> Report {
     let mut r = Report::default();
     let mut found: Vec<(Active, PathBuf)> = vec![];
     for d in dirs {
@@ -335,10 +370,13 @@ pub fn activate(dirs: &[&str], root: &Path) -> Report {
         entries.sort();
         for p in entries {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if !file(&name) {
+                continue;
+            }
             if p.is_dir() {
-                match std::fs::read(p.join("apex_manifest.pb")).ok().as_deref().and_then(manifest) {
+                match identity(&p) {
                     Some((name, version)) => found.push((Active { name, version, source: p.clone() }, p)),
-                    None => r.skipped.push(format!("{}: no readable apex_manifest.pb", p.display())),
+                    None => r.skipped.push(format!("{}: no readable APEX manifest", p.display())),
                 }
             } else if name.ends_with(".apex") {
                 match mount_file(&p, root) {
@@ -358,7 +396,9 @@ pub fn activate(dirs: &[&str], root: &Path) -> Report {
     for (a, at) in found {
         let mounted = at.starts_with(root);
         let dst = root.join(&a.name);
-        let why = if chosen.as_deref() == Some(&a.name) {
+        let why = if !wanted(&a.name) {
+            Some("not needed".to_string())
+        } else if chosen.as_deref() == Some(&a.name) {
             Some("a newer version is active".to_string())
         } else if dst.exists() {
             Some("the name is taken (a system APEX)".to_string())
@@ -388,6 +428,31 @@ pub fn activate(dirs: &[&str], root: &Path) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_json_manifest_gives_name_and_version() {
+        let m = manifest_json;
+        let named = |n: &str, v| Some((n.to_string(), v));
+        assert_eq!(
+            m("{\n  \"name\": \"com.android.runtime\",\n  \"version\": 290\n}"),
+            named("com.android.runtime", 290)
+        );
+        assert_eq!(m("{\"version\":\"7\",\"name\":\"a.b\"}"), named("a.b", 7));
+        assert_eq!(m("{\"name\":\"a.b\"}"), named("a.b", 0));
+        assert_eq!(m("{\"name\":\"a.b\",\"version\":99999999999999999999999}"), named("a.b", 0));
+        for bad in [
+            "",
+            "{",
+            "{\"name\"",
+            "{\"name\":",
+            "{\"name\":\"",
+            "{\"name\":\"a",
+            "{\"name\":\"../x\"}",
+            "{\"name\":\"\"}",
+        ] {
+            assert_eq!(m(bad), None, "{bad}");
+        }
+    }
 
     /// A zip with `entries` (name, data, method), written as zip tools do.
     fn zip(entries: &[(&str, &[u8], u16)]) -> Vec<u8> {

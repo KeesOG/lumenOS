@@ -3,10 +3,11 @@
 //! What the phone's essential vendor drivers (the GPU's EGL/GLES blobs) need before they load, written by Lumen
 //! itself (D14; no Android tools or services):
 //!
-//! - `/apex`: the bionic runtime (linker, libc) and the VNDK version the vendor was built against, bound from the
-//!   system image's flattened APEX directories.
+//! - `/apex`: the bionic runtime (linker, libc) and the VNDK version the vendor was built against, from the phone's
+//!   own system partition, packed or not, found by the name in their manifests ([`Libraries`], D146).
 //! - `/linkerconfig/ld.config.txt`: linker namespaces in which Lumen programs are *vendor-class*: their search path
-//!   is the vendor's, VNDK libraries come from the VNDK APEX, and only the phone's LLNDK list comes from /system.
+//!   is the vendor's, VNDK libraries come from where the phone keeps them (a vendor built for Android 15 or later has
+//!   none and brings all it needs), and only the phone's LLNDK list comes from /system.
 //! - Firmware: the kernel's user-helper requests (`SUBSYSTEM=firmware`) answered from the vendor's own
 //!   `firmware_directories`, after storage is mounted.
 
@@ -48,59 +49,133 @@ pub fn prop(files: &[&str], key: &str) -> Option<String> {
     })
 }
 
-fn find_apex(name: &str) -> Option<String> {
-    APEX_DIRS.iter().map(|d| format!("{d}/{name}")).find(|p| Path::new(&format!("{p}/apex_manifest.pb")).exists())
+/// Where a phone keeps the Android libraries its drivers load beside their own.
+#[derive(Debug, Default, PartialEq)]
+pub struct Libraries {
+    /// The VNDK's folders, `${LIB}` for lib or lib64. None: the vendor has no VNDK, it brings all it needs.
+    pub vndk: Vec<String>,
+    /// The libraries the system gives vendor code (the phone's list).
+    pub llndk: Vec<String>,
+    /// The vendor counts on a VNDK the phone keeps nowhere: it takes any library from the system, as Android lets
+    /// the vendors of phones that came before the VNDK (`ro.vndk.lite`).
+    pub open: bool,
 }
 
-/// The linker configuration. `llndk` = the libraries the system provides to vendor code (the phone's list);
-/// `apexes` = the active vendor APEXes: each gets its own section, in which its programs (`/apex/<name>/bin/`)
+/// The LLNDK of a phone that has no list of it: what every version of Android has given vendors.
+const LLNDK: [&str; 11] = [
+    "libEGL.so",
+    "libGLESv1_CM.so",
+    "libGLESv2.so",
+    "libGLESv3.so",
+    "libc.so",
+    "libdl.so",
+    "liblog.so",
+    "libm.so",
+    "libnativewindow.so",
+    "libsync.so",
+    "libvndksupport.so",
+];
+
+impl Libraries {
+    /// Read from the phone's files under `root` (`/`), the APEXes active. `vndk`: the version the vendor declares.
+    pub fn find(root: &Path, vndk: Option<&str>) -> Libraries {
+        let has = |p: &str| root.join(p.trim_start_matches('/')).is_dir();
+        // Its APEX (Android 11+); before that, folders in /system, on the oldest without a version.
+        let apex = vndk.map(|v| format!("/apex/com.android.vndk.v{v}")).filter(|p| has(p));
+        let dirs = match (&apex, vndk) {
+            (Some(a), _) => vec![format!("{a}/${{LIB}}")],
+            (None, Some(v)) => ["vndk-sp", "vndk"]
+                .iter()
+                .filter_map(|d| {
+                    [format!("{d}-{v}"), d.to_string()].into_iter().find(|d| has(&format!("/system/lib64/{d}")))
+                })
+                .map(|d| format!("/system/${{LIB}}/{d}"))
+                .collect(),
+            (None, None) => vec![],
+        };
+        let lists = [
+            apex.zip(vndk).map(|(a, v)| format!("{a}/etc/llndk.libraries.{v}.txt")),
+            vndk.map(|v| format!("/system/etc/llndk.libraries.{v}.txt")),
+            Some("/system/etc/llndk.libraries.txt".to_string()),
+        ];
+        // (Names only: what is no plain library name does not get into the configuration.)
+        let name =
+            |l: &str| l.ends_with(".so") && l.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+@".contains(&b));
+        let llndk = lists
+            .into_iter()
+            .flatten()
+            .filter_map(|f| fs::read_to_string(root.join(f.trim_start_matches('/'))).ok())
+            .map(|t| t.lines().map(str::trim).filter(|l| name(l)).map(String::from).collect::<Vec<_>>())
+            .find(|l| !l.is_empty())
+            .unwrap_or_else(|| LLNDK.map(String::from).to_vec());
+        Libraries { open: vndk.is_some() && dirs.is_empty(), vndk: dirs, llndk }
+    }
+}
+
+/// The linker configuration for the libraries `libs`; `apexes` = the active vendor APEXes: each gets its own section, in which its programs (`/apex/<name>/bin/`)
 /// find its own libraries first and then the same vendor world (as Android gives each APEX its own namespace).
-pub fn ld_config(vndk: &str, llndk: &[String], apexes: &[String]) -> String {
+pub fn ld_config(libs: &Libraries, apexes: &[String]) -> String {
     let mut dirs: String = PROGRAM_DIRS.iter().chain(&VENDOR_BIN_DIRS).map(|d| format!("dir.lumen = {d}\n")).collect();
     for (i, n) in apexes.iter().enumerate() {
         dirs += &format!("dir.apex{i} = /apex/{n}/bin/\n");
     }
-    let mut out =
-        format!("# Lumen linker namespaces, written by lumen-init (vendor-class programs; VNDK v{vndk}).\n{dirs}");
-    out += &section("lumen", None, vndk, llndk);
+    let mut out = format!("# Lumen linker namespaces, written by lumen-init (vendor-class programs).\n{dirs}");
+    out += &section("lumen", None, libs);
     for (i, n) in apexes.iter().enumerate() {
-        out += &section(&format!("apex{i}"), Some(n), vndk, llndk);
+        out += &section(&format!("apex{i}"), Some(n), libs);
     }
     out
 }
 
 /// One section: `default` (the program) and `sphal` (where libvndksupport loads HAL modules such as gralloc) see
-/// the vendor world (an APEX's own libraries first): vendor paths, VNDK through `vndk`, LLNDK from `system`.
-fn section(name: &str, apex: Option<&str>, vndk: &str, llndk: &[String]) -> String {
-    let ll = llndk.join(":");
+/// the vendor world (an APEX's own libraries first): vendor paths, VNDK through `vndk` where there is one, LLNDK
+/// from `system`.
+fn section(name: &str, apex: Option<&str>, libs: &Libraries) -> String {
+    let system = |ns: &str| match libs.open {
+        true => format!("namespace.{ns}.link.system.allow_all_shared_libs = true\n"),
+        false => format!("namespace.{ns}.link.system.shared_libs = {}\n", libs.llndk.join(":")),
+    };
+    let none = libs.vndk.is_empty();
+    let links = if none { "system" } else { "vndk,system" };
     let (own, own_dir) = match apex {
         Some(a) => (format!("/apex/{a}/${{LIB}}:"), format!(":/apex/{a}")),
         None => (String::new(), String::new()),
     };
     let vendor_ns = |ns: &str| {
+        let vndk =
+            if none { String::new() } else { format!("namespace.{ns}.link.vndk.allow_all_shared_libs = true\n") };
         format!(
             "namespace.{ns}.isolated = true\n\
              namespace.{ns}.search.paths = {own}/odm/${{LIB}}:/vendor/${{LIB}}\n\
              namespace.{ns}.permitted.paths = /odm:/vendor:{LUMEN_PATHS}{own_dir}\n\
-             namespace.{ns}.links = vndk,system\n\
-             namespace.{ns}.link.vndk.allow_all_shared_libs = true\n\
-             namespace.{ns}.link.system.shared_libs = {ll}\n"
+             namespace.{ns}.links = {links}\n\
+             {vndk}{system}",
+            system = system(ns),
+        )
+    };
+    let vndk = if none {
+        String::new()
+    } else {
+        format!(
+            "namespace.vndk.isolated = true\n\
+             namespace.vndk.visible = true\n\
+             namespace.vndk.search.paths = {}\n\
+             namespace.vndk.permitted.paths = /odm/${{LIB}}/hw:/odm/${{LIB}}/egl:/vendor/${{LIB}}/hw:/vendor/${{LIB}}/egl\n\
+             namespace.vndk.links = sphal,system\n\
+             namespace.vndk.link.sphal.allow_all_shared_libs = true\n\
+             {}",
+            libs.vndk.join(":"),
+            system("vndk"),
         )
     };
     format!(
         "\n\
          [{name}]\n\
-         additional.namespaces = sphal,vndk,system\n\
+         additional.namespaces = sphal,{links}\n\
          {default}\
          namespace.sphal.visible = true\n\
          {sphal}\
-         namespace.vndk.isolated = true\n\
-         namespace.vndk.visible = true\n\
-         namespace.vndk.search.paths = /apex/com.android.vndk.v{vndk}/${{LIB}}\n\
-         namespace.vndk.permitted.paths = /odm/${{LIB}}/hw:/odm/${{LIB}}/egl:/vendor/${{LIB}}/hw:/vendor/${{LIB}}/egl\n\
-         namespace.vndk.links = sphal,system\n\
-         namespace.vndk.link.sphal.allow_all_shared_libs = true\n\
-         namespace.vndk.link.system.shared_libs = {ll}\n\
+         {vndk}\
          namespace.system.isolated = false\n\
          namespace.system.search.paths = /system/${{LIB}}:/apex/com.android.runtime/${{LIB}}/bionic\n",
         default = vendor_ns("default"),
@@ -214,20 +289,21 @@ pub fn control_groups(scripts: &vendorrc::Scripts, names: &vendorrc::Names) -> S
 pub fn setup() -> io::Result<String> {
     let nprops = write_properties()?;
     let props = ["/vendor/build.prop", "/vendor/default.prop"];
-    let vndk = prop(&props, "ro.vndk.version").ok_or_else(|| io::Error::other("vendor declares no ro.vndk.version"))?;
-    let names = ["com.android.runtime".to_string(), format!("com.android.vndk.v{vndk}")];
-    let found = names
-        .iter()
-        .map(|n| {
-            find_apex(n).map(|p| (n, p)).ok_or_else(|| io::Error::other(format!("APEX {n}: not in {APEX_DIRS:?}")))
-        })
-        .collect::<io::Result<Vec<_>>>()?;
+    let vndk =
+        prop(&props, "ro.vndk.version").filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric()));
     fs::create_dir_all("/apex")?;
     lsys::mount_fs("tmpfs", "/apex", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=0755")?;
-    for (n, p) in &found {
-        let dst = format!("/apex/{n}");
-        fs::create_dir(&dst)?;
-        lsys::mount_fs(p, &dst, "", MS_BIND, "")?;
+    // The phone's own: the runtime (none before Android 10: linker and libc lie in /system) and the vendor's VNDK,
+    // which a system of the same version calls the current one.
+    let mut names = vec!["com.android.runtime".to_string()];
+    let mut files = names.clone();
+    if let Some(v) = &vndk {
+        names.push(format!("com.android.vndk.v{v}"));
+        files.extend([format!("com.android.vndk.v{v}"), "com.android.vndk.current".to_string()]);
+    }
+    let own = apex::activate_only(&APEX_DIRS, Path::new("/apex"), &files, &names);
+    for w in &own.skipped {
+        crate::log(&format!("apex: {w}"));
     }
     // The vendor's own APEXes (HALs shipped as APEXes on newer vendors).
     let report = apex::activate(&apex::VENDOR_DIRS, Path::new("/apex"));
@@ -236,25 +312,37 @@ pub fn setup() -> io::Result<String> {
     }
     fs::write(apex::RECORD, report.record())?;
     let vendor_apexes: Vec<String> = report.active.iter().map(|a| a.name.clone()).collect();
-    let llndk_file = format!("/apex/com.android.vndk.v{vndk}/etc/llndk.libraries.{vndk}.txt");
-    let llndk: Vec<String> = fs::read_to_string(&llndk_file)
-        .map_err(|e| io::Error::other(format!("{llndk_file}: {e}")))?
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect();
+    let libs = Libraries::find(Path::new("/"), vndk.as_deref());
+    if !Path::new("/system/bin/linker64").exists() {
+        crate::log("vendor drivers: no linker on this phone's system partition: none of them can start");
+    }
     fs::create_dir_all("/linkerconfig")?;
     lsys::mount_fs("tmpfs", "/linkerconfig", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=0755")?;
-    fs::write("/linkerconfig/ld.config.txt", ld_config(&vndk, &llndk, &vendor_apexes))?;
+    fs::write("/linkerconfig/ld.config.txt", ld_config(&libs, &vendor_apexes))?;
+    // The linkers of Android 8 to 10 read theirs from /system/etc, under a name with the version: the same there.
+    for e in fs::read_dir("/system/etc").into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("ld.config.") && name.ends_with(".txt") && e.file_type().is_ok_and(|t| t.is_file()) {
+            let at = format!("/system/etc/{name}");
+            if let Err(e) = lsys::mount_fs("/linkerconfig/ld.config.txt", &at, "", MS_BIND, "") {
+                crate::log(&format!("{at}: {e}; an old linker would read the phone's own"));
+            }
+        }
+    }
     for d in PROGRAM_DIRS {
         let _ = fs::create_dir_all(d);
     }
     let vendor: Vec<String> = report.active.iter().map(|a| format!("{} v{}", a.name, a.version)).collect();
+    let own: Vec<String> = own.active.iter().map(|a| format!("{} ({})", a.name, a.source.display())).collect();
+    let from = match (&vndk, libs.open) {
+        (None, _) => "no VNDK (the vendor brings its libraries)".to_string(),
+        (Some(v), true) => format!("VNDK v{v} declared and not on the phone: any system library"),
+        (Some(v), false) => format!("VNDK v{v} in {}", libs.vndk.join(" ")),
+    };
     Ok(format!(
-        "{nprops} properties, VNDK v{vndk}, {} LLNDK libraries, APEXes {}; vendor APEXes: {}",
-        llndk.len(),
-        names.join(" "),
+        "{nprops} properties, {from}, {} LLNDK libraries, APEXes {}; vendor APEXes: {}",
+        libs.llndk.len(),
+        if own.is_empty() { "none".to_string() } else { own.join(", ") },
         if vendor.is_empty() { "none".to_string() } else { vendor.join(", ") }
     ))
 }
@@ -384,9 +472,61 @@ mod tests {
         assert_eq!(firmware_dirs("").len(), 4);
     }
 
+    fn libs(vndk: &[&str], llndk: &[&str]) -> Libraries {
+        let own = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
+        Libraries { vndk: own(vndk), llndk: own(llndk), open: false }
+    }
+
+    /// Every way phones have kept these libraries since Android 8.
+    #[test]
+    fn the_libraries_are_found_where_the_phone_keeps_them() {
+        let top = std::env::temp_dir().join(format!("lumen-libs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        let phone = |name: &str, dirs: &[&str], files: &[(&str, &str)]| {
+            let root = top.join(name);
+            for d in dirs {
+                fs::create_dir_all(root.join(d)).unwrap();
+            }
+            for (f, text) in files {
+                fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+                fs::write(root.join(f), text).unwrap();
+            }
+            root
+        };
+        // Android 11 to 14: the APEX, its own list before the system's.
+        let p = phone(
+            "apex",
+            &["apex/com.android.vndk.v30/lib64", "system/lib64/vndk-30"],
+            &[
+                ("apex/com.android.vndk.v30/etc/llndk.libraries.30.txt", "libc.so\nlibm.so\n"),
+                ("system/etc/llndk.libraries.txt", "libx.so\n"),
+            ],
+        );
+        let l = Libraries::find(&p, Some("30"));
+        assert_eq!(l, libs(&["/apex/com.android.vndk.v30/${LIB}"], &["libc.so", "libm.so"]));
+        // Android 10: folders with a version. A line that is no library name is left out.
+        let list = [("system/etc/llndk.libraries.29.txt", " libc.so \n\nliba.so:libb.so\nx = y\n")];
+        let p = phone("folders", &["system/lib64/vndk-29", "system/lib64/vndk-sp-29"], &list);
+        let l = Libraries::find(&p, Some("29"));
+        assert_eq!(l, libs(&["/system/${LIB}/vndk-sp-29", "/system/${LIB}/vndk-29"], &["libc.so"]));
+        // Android 15 and later: no VNDK, only the list.
+        let p = phone("none", &[], &[("system/etc/llndk.libraries.txt", "libc.so\nlibbinder_ndk.so\n")]);
+        let l = Libraries::find(&p, None);
+        assert_eq!(l, libs(&[], &["libc.so", "libbinder_ndk.so"]));
+        let c = ld_config(&l, &["com.vendor.gfx".into()]);
+        assert!(!c.contains("vndk") && c.contains("additional.namespaces = sphal,system\n"), "{c}");
+        assert!(c.contains("namespace.default.links = system\n") && c.contains("namespace.sphal.links = system\n"));
+        assert!(c.contains("namespace.sphal.link.system.shared_libs = libc.so:libbinder_ndk.so\n"));
+        // A phone from before the VNDK that declares one: any system library, and a list of our own.
+        let l = Libraries::find(&phone("lite", &[], &[]), Some("28"));
+        assert!(l.open && l.vndk.is_empty() && l.llndk.contains(&"libc.so".to_string()));
+        assert!(ld_config(&l, &[]).contains("namespace.default.link.system.allow_all_shared_libs = true\n"));
+        fs::remove_dir_all(top).unwrap();
+    }
+
     #[test]
     fn ld_config_shape() {
-        let c = ld_config("29", &["libc.so".into(), "liblog.so".into()], &[]);
+        let c = ld_config(&libs(&["/apex/com.android.vndk.v29/${LIB}"], &["libc.so", "liblog.so"]), &[]);
         assert_eq!(c.contains("dir.lumen = /tmp/lumen/\n"), cfg!(feature = "dev"));
         assert_eq!(c.contains("/tmp/lumen"), cfg!(feature = "dev"));
         assert!(!c.contains("dir.apex"));
@@ -397,7 +537,7 @@ mod tests {
 
     #[test]
     fn vendor_apexes_get_sections() {
-        let c = ld_config("33", &["libc.so".into()], &["com.vendor.gfx".into()]);
+        let c = ld_config(&libs(&["/apex/com.android.vndk.v33/${LIB}"], &["libc.so"]), &["com.vendor.gfx".into()]);
         assert!(c.contains("dir.apex0 = /apex/com.vendor.gfx/bin/\n"));
         let (lumen, apex) = c.split_once("[apex0]\n").unwrap();
         assert!(lumen.contains("[lumen]\n") && !lumen.contains("/apex/com.vendor.gfx/${LIB}"));

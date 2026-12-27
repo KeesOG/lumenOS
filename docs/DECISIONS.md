@@ -1052,3 +1052,12 @@ named `persist.vendor.*` are written to Lumen's encrypted data when they change 
 the maker's own set-up for open data. At most 256, root's file, each set checked against the maker's policy first
 (D82). No other `persist.*` is kept. Attacker weighed (D90): a driver that was taken over can leave a bad setting for
 the next start, in its maker's own names only. Not chosen: a clean start each time (drivers lose their calibration).
+
+**D146 · 2026-12-27 · The libraries a maker's drivers load come from the phone itself, found by what they say they are.**
+Maintainer's aim: the best result on every phone, nothing of Android in Lumen, nothing to keep up per maker. So Lumen
+ships none of these libraries and has no list of phones. The linker and libc (the runtime) and the VNDK are taken from
+the phone's own system partition, only for the drivers' processes (D63), packed or not, by the name in their manifest;
+the VNDK from its APEX, else its folders in `/system`; a vendor that declares none (Android 15 and later) gets its own
+libraries and the phone's LLNDK list. A part that is missing is said in the log and does not stop the rest. Attacker weighed
+(D90): a package is trusted as far as the partition it lies on (D29). Not chosen: a set of these libraries inside Lumen
+(foreign code to ship and to patch for each Android version). For later, one library at a time: replacements of our own.
