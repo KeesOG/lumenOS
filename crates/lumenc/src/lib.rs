@@ -239,6 +239,52 @@ pub extern "C" fn lumen_set_morph(a: *mut LumenApp, id: u32, thing: u64) -> i32 
     app(a).map_or(-1, |a| status(a.conn.send(&Msg::Morph(appproto::Morph { id, thing }))))
 }
 
+/// Fingers beyond a tap: a Tapped event with `held` when one has rested on the node, with `pulled` when the node was
+/// dragged down and let go (0: neither).
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_reach(a: *mut LumenApp, id: u32, held: u32, pulled: u32) -> i32 {
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Reach(appproto::Reach { id, held, pulled }))))
+}
+
+/// The node is placed where the app's thing `thing` is on the screen, inside its parent (0: where the layout has it).
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_near(a: *mut LumenApp, id: u32, thing: u64) -> i32 {
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Near(appproto::Near { id, thing }))))
+}
+
+/// How a node follows the scrolling node beside it (`lumen_fold` in C): over the first `by` units of scrolling it moves
+/// by (dx, dy) and scales to `scale` from its left edge; its opacity goes from `from` to `to` between `fade` and `by`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fold {
+    pub by: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub scale: f32,
+    pub fade: f32,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// See [`Fold`]; NULL: the node stays as it is laid out.
+///
+/// # Safety
+/// `f` points at a Fold or is NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_set_fold(a: *mut LumenApp, id: u32, f: *const Fold) -> i32 {
+    // SAFETY: the caller's promise.
+    let f = unsafe { f.as_ref() }.copied();
+    let Fold { by, dx, dy, scale, fade, from, to } =
+        f.unwrap_or(Fold { by: 0.0, dx: 0.0, dy: 0.0, scale: 1.0, fade: 0.0, from: 1.0, to: 1.0 });
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Fold(appproto::Fold { id, by, dx, dy, scale, fade, from, to }))))
+}
+
+/// The node is the page's own title: while there is one the window shows none above the page.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_title(a: *mut LumenApp, id: u32, on: bool) -> i32 {
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Title(appproto::Title { id, on }))))
+}
+
 /// The node and everything under it go.
 #[unsafe(no_mangle)]
 pub extern "C" fn lumen_remove(a: *mut LumenApp, id: u32) -> i32 {

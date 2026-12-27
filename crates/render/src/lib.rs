@@ -229,8 +229,10 @@ pub enum Paint {
     Backdrop { top: [f32; 3], bottom: [f32; 3], glows: Vec<Glow> },
     /// A live sky behind everything (D74).
     Sky(Box<Sky>),
-    /// A rounded card: fill, corner radius, elevation (its soft shadow below it, Beautiful mode only).
-    Card { color: [f32; 4], radius: f32, elevation: f32 },
+    /// A rounded card: fill, corner radius, elevation (its soft shadow below it, Beautiful mode only). `light`: the
+    /// scene's light as it was when the card was lit (Beautiful mode): its rim is the one glass has, bright where it
+    /// faces the light. `[0, 0]`: a faint rim, the same all round.
+    Card { color: [f32; 4], radius: f32, elevation: f32, light: [f32; 2] },
     /// A flat colour over the layer's box: no sheen and no lit rim, which belong to a thing (a card). What dims
     /// the screen behind a sheet or the lock is a wash: as a card it had a bright frame at the screen's edges.
     Wash { color: [f32; 4] },
@@ -858,7 +860,7 @@ mod tests {
     use super::*;
 
     fn card(e: f32) -> Paint {
-        Paint::Card { color: [1.0, 0.5, 0.2, 1.0], radius: 10.0, elevation: e }
+        Paint::Card { color: [1.0, 0.5, 0.2, 1.0], radius: 10.0, elevation: e, light: [0.0; 2] }
     }
 
     #[test]

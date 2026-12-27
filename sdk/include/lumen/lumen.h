@@ -59,6 +59,19 @@ int lumen_remove(lumen_app *a, uint32_t id);
  * out of the smaller when it comes and closes into it when it goes: a row and the page it opens. Keep the row's list
  * under the page at opacity 0 (lumen_set_look): it takes no touch there, and is where it was when the page closes. */
 int lumen_set_morph(lumen_app *a, uint32_t id, uint64_t thing);
+/* Fingers beyond a tap, as TAPPED events: `held` once when a finger has rested on the node (a long press; no tap follows),
+ * `pulled` when the node was dragged down and let go (a sheet; the system moves it meanwhile). 0: neither. */
+int lumen_set_reach(lumen_app *a, uint32_t id, uint32_t held, uint32_t pulled);
+/* The node goes where the thing `thing` is on the screen, inside its parent: a menu over the row it is about. 0: not. */
+int lumen_set_near(lumen_app *a, uint32_t id, uint64_t thing);
+/* The node follows the scrolling node beside it: over the first `by` units of scrolling it moves by (dx, dy) and scales
+ * to `scale` from its left edge; its opacity goes from `from` to `to` between `fade` and `by` units. NULL: it does not. */
+typedef struct {
+    float by, dx, dy, scale, fade, from, to;
+} lumen_fold;
+int lumen_set_fold(lumen_app *a, uint32_t id, const lumen_fold *f);
+/* The node is the page's own title: the window shows none above the page while there is one. */
+int lumen_set_title(lumen_app *a, uint32_t id, bool on);
 int lumen_set_layout(lumen_app *a, uint32_t id, const lumen_layout *l);
 int lumen_set_fill(lumen_app *a, uint32_t id, uint32_t color, float radius, float elevation);
 int lumen_set_label(lumen_app *a, uint32_t id, const char *text, size_t len, float size, uint32_t color,

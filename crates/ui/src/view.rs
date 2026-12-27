@@ -95,6 +95,29 @@ pub enum Phase {
     End,
 }
 
+/// How a view changes while the page beside it scrolls from its start to `by` units further ([`View::fold`]): as laid
+/// out at the start, moved by `to` and scaled to `scale` (its left edge's middle the fixed point) at the end. Its
+/// opacity goes from `opacity[0]` to `opacity[1]` over the stretch from `fade` units to `by`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fold {
+    pub by: f32,
+    pub to: [f32; 2],
+    pub scale: f32,
+    pub fade: f32,
+    pub opacity: [f32; 2],
+}
+
+impl Fold {
+    /// Scrolled `pos` units: how far along (0 to 1), and the opacity there.
+    pub fn at(&self, pos: f32) -> (f32, f32) {
+        let share = |from: f32| {
+            if self.by > from { ((pos - from) / (self.by - from)).clamp(0.0, 1.0) } else { f32::from(pos >= self.by) }
+        };
+        let [a, b] = self.opacity;
+        (share(0.0), a + (b - a) * share(self.fade))
+    }
+}
+
 /// Turns a drag into the app's message.
 pub type OnDrag<M> = Rc<dyn Fn(Drag) -> M>;
 
@@ -122,6 +145,8 @@ pub struct View<M> {
     /// Sent while a finger rests on the view: once after [`HOLD_FIRST`] s, then every [`HOLD_REPEAT`] s until it
     /// lifts (a key that repeats); a tap that held does not tap too.
     pub on_hold: Option<M>,
+    /// Sent once when a finger has rested on the view for [`HOLD_FIRST`] s ([`View::on_long`]).
+    pub on_long: Option<M>,
     pub on_drag: Option<OnDrag<M>>,
     /// `on_drag` takes only drags that start sideways ([`View::on_drag_across`]).
     pub across: bool,
@@ -137,6 +162,12 @@ pub struct View<M> {
     pub morph: Option<u64>,
     /// How it does that: opening like a box, not growing as a whole. See [`View::unfold`].
     pub unfold: bool,
+    /// Placed where the view marked as this thing is ([`View::near`]).
+    pub near: Option<u64>,
+    /// Its card covers the whole screen, whatever room it has ([`View::cover`]).
+    pub cover: bool,
+    /// Changes with how far the page beside it is scrolled ([`View::fold`]).
+    pub fold: Option<Fold>,
     /// Scrolls its children along its axis (Column: up and down, Row: sideways) inside its frame, which clips them.
     pub scroll: bool,
     /// Rows built on demand (a long list): only those near the viewport exist; see [`list`].
@@ -172,6 +203,7 @@ impl<M> View<M> {
             spring: None,
             on_tap: None,
             on_hold: None,
+            on_long: None,
             on_drag: None,
             across: false,
             disabled: false,
@@ -179,6 +211,9 @@ impl<M> View<M> {
             spill: 0.0,
             morph: None,
             unfold: false,
+            near: None,
+            cover: false,
+            fold: None,
             scroll: false,
             lazy: None,
             children,
@@ -302,6 +337,31 @@ impl<M> View<M> {
     }
     pub fn on_hold(mut self, m: M) -> Self {
         self.on_hold = Some(m);
+        self
+    }
+    /// A long press: `m` once, when the finger has rested on the view, and nothing more from that finger (no tap when it
+    /// lifts, no scrolling of what is behind).
+    pub fn on_long(mut self, m: M) -> Self {
+        self.on_long = Some(m);
+        self
+    }
+    /// Puts the view, with all it holds, where the view marked as the thing `id` ([`View::morph`], [`View::unfold`]) is
+    /// on screen: their top left corners meet, unless it would leave the view it is in, which it never does. With no
+    /// such view in sight it stays where the layout has it.
+    pub fn near(mut self, id: u64) -> Self {
+        self.near = Some(id);
+        self
+    }
+    /// Its card, and where a finger finds it, is the whole screen and not its own box: the veil behind a sheet that is
+    /// shown inside a page. What it holds is laid out in its box.
+    pub fn cover(mut self) -> Self {
+        self.cover = true;
+        self
+    }
+    /// Makes the view, with all it holds, follow the scrolling view beside it (the first one in the nearest view that
+    /// holds both): see [`Fold`]. Nothing is laid out or painted again on the way.
+    pub fn fold(mut self, f: Fold) -> Self {
+        self.fold = Some(f);
         self
     }
     pub fn on_drag(mut self, f: impl Fn(Drag) -> M + 'static) -> Self {

@@ -11,7 +11,7 @@ const W: f32 = 720.0;
 const H: f32 = 1560.0;
 
 fn card() -> Paint {
-    Paint::Card { color: [0.2, 0.2, 0.3, 1.0], radius: 24.0, elevation: 4.0 }
+    Paint::Card { color: [0.2, 0.2, 0.3, 1.0], radius: 24.0, elevation: 4.0, light: [0.0; 2] }
 }
 
 struct Built {
@@ -23,7 +23,11 @@ struct Built {
 /// `n` layers in all: 10% in groups of 10 (a group layer + 9 cards), one moving card, the rest rows of a list.
 fn build(n: usize) -> Built {
     let mut scene = Scene::new(Mode::Beautiful);
-    scene.add([0.0, 0.0], [W, H], Paint::Card { color: [0.05, 0.05, 0.1, 1.0], radius: 0.0, elevation: 0.0 });
+    scene.add(
+        [0.0, 0.0],
+        [W, H],
+        Paint::Card { color: [0.05, 0.05, 0.1, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
+    );
     let grouped = n / 10 / 10 * 10;
     for g in 0..grouped / 10 {
         let at = [40.0 + (g % 4) as f32 * 160.0, 100.0 + (g / 4 % 6) as f32 * 120.0];

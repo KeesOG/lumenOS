@@ -62,6 +62,9 @@ struct Item<M> {
     pixels: Option<render::Pixels>,
     on_tap: Option<M>,
     on_hold: Option<M>,
+    on_long: Option<M>,
+    near: Option<u64>,
+    fold: Option<Folded>,
     on_drag: Option<OnDrag<M>>,
     across: bool,
     /// A scrolling view: how far past its foot it shows (pixels).
@@ -79,6 +82,16 @@ struct Item<M> {
     list: Option<u64>,
     /// A scrolling view: its axis (0: x, 1: y), how far it scrolls and its viewport length (pixels).
     scroll: Option<(usize, f32, f32)>,
+}
+
+/// A view that follows a scrolling one ([`View::fold`]), or is inside such a view: the scrolling view's path (0: none
+/// beside it), the fixed point (pixels).
+#[derive(Clone, Copy, PartialEq)]
+struct Folded {
+    fold: view::Fold,
+    root: u64,
+    page: u64,
+    at: [f32; 2],
 }
 
 /// A view marked as a thing (D122): the thing's id, the view's path, and whether it opens like a box.
@@ -161,6 +174,7 @@ enum Target<M> {
 /// (it would re-wrap the text every frame); their width and height springs stay unused.
 struct Live {
     id: LayerId,
+    fold: Option<Folded>,
     v: [Value; 6],
     under: Option<u64>,
     list: Option<u64>,
@@ -230,6 +244,9 @@ struct Group {
     /// What it held when it came to rest.
     rest: Option<u64>,
     /// The renderer is still painting it ahead (D36): it stays hidden, its fade not started.
+    /// The user has just asked for it and the screen stands still for it (a box that opens, a menu at a row): its
+    /// picture is made at once, and the fades that belong with it wait for it.
+    asked: bool,
     waiting: bool,
     /// Carried as one picture out of or into the thing it stands for (D122), in place of fading where it is.
     morph: Option<Carried>,
@@ -387,6 +404,8 @@ pub struct Ui<A: App> {
     fresh: HashMap<(u64, Role), Fresh>,
     /// What a resting finger sends ([`View::on_hold`]), when next (s), and whether it has sent it yet.
     hold: Option<(A::Msg, f64, bool)>,
+    /// What a long press sends ([`View::on_long`]), and when (s).
+    long: Option<(A::Msg, f64)>,
     /// What has happened since [`Ui::take_feel`] that is felt (D124): the heaviest of it.
     feel: Option<style::Motion>,
 }
@@ -454,6 +473,7 @@ impl<A: App> Ui<A> {
             ghosts: HashMap::default(),
             fresh: HashMap::default(),
             hold: None,
+            long: None,
             feel: None,
         }
     }
@@ -624,6 +644,9 @@ impl<A: App> Ui<A> {
                     let held = hit.iter().rev().find(|it| it.inert || it.on_hold.is_some());
                     let held = held.filter(|it| !it.inert).and_then(|it| it.on_hold.clone());
                     self.hold = held.map(|m| (m, self.now + view::HOLD_FIRST, false));
+                    let long = hit.iter().rev().find(|it| it.inert || it.on_long.is_some());
+                    let long = long.filter(|it| !it.inert).and_then(|it| it.on_long.clone());
+                    self.long = long.map(|m| (m, self.now + view::HOLD_FIRST));
                     // The innermost thing a finger moves: a draggable view, or a scrolling one.
                     let mut moves = hit.iter().rev().filter_map(|it| match (&it.on_drag, it.scroll) {
                         (Some(f), _) => Some((it.across, Target::App(f.clone(), it.path))),
@@ -648,7 +671,7 @@ impl<A: App> Ui<A> {
                     };
                     self.press = tapped.filter(control).map(|it| (it.path, self.now + wait, false));
                     if let Some(s) = list.and_then(|p| self.scrolls.get_mut(&p)) {
-                        if s.s.moving(self.now) {
+                        if s.s.passes(self.now) {
                             self.tap = None;
                             self.press = None;
                         }
@@ -658,6 +681,7 @@ impl<A: App> Ui<A> {
                     }
                 }
                 Gesture::Tap { .. } => {
+                    self.long = None;
                     // A control (what shows a press) ticks when its tap is taken; a page that takes taps does not.
                     let control = self.press.is_some();
                     self.release();
@@ -674,12 +698,16 @@ impl<A: App> Ui<A> {
                     self.following = phase != Phase::End;
                     // A finger that moves is not pressing what it went down on.
                     if phase == Phase::Start {
-                        self.hold = None;
+                        (self.hold, self.long) = (None, None);
                         self.release();
                         if let Some(other) = self.else_drag.take().filter(|_| dy.abs() > dx.abs()) {
                             self.drag = Some(other);
                         }
-                        if let Some(Target::App(_, path)) = &self.drag {
+                        // (A solid view, a sheet, is over what it belongs over already: it stays in its place in the
+                        // order, under what the system shows above it.)
+                        if let Some(Target::App(_, path)) = &self.drag
+                            && !self.items.iter().any(|it| it.path == *path && it.solid)
+                        {
                             self.lifted = Some(*path);
                         }
                     }
@@ -688,7 +716,7 @@ impl<A: App> Ui<A> {
                 Gesture::Cancel => {
                     self.following = false;
                     self.dragging = None;
-                    self.hold = None;
+                    (self.hold, self.long) = (None, None);
                     self.release();
                     (self.tap, self.drag, self.else_drag) = (None, None, None);
                     self.let_go();
@@ -728,6 +756,37 @@ impl<A: App> Ui<A> {
         }
     }
 
+    /// How far along a view that follows a page is, and its opacity there.
+    fn folded(&self, f: &Folded, t: f64) -> (f32, f32) {
+        f.fold.at(self.scrolls.get(&f.page).map_or(0.0, |s| s.s.at(t).0 / self.unit.max(f32::EPSILON)))
+    }
+
+    /// Cards whose rim shows the light of a while ago get the light of now, a few in a frame: the phone turns in a
+    /// hand all the time, and a pad of twenty keys painted at once would cost a frame. Whether any was, and whether there is more to do.
+    fn relight(&mut self) -> (bool, bool) {
+        if self.scene.mode != Mode::Beautiful {
+            return (false, false);
+        }
+        let (now, screen) = (self.scene.light, Rect::new(0.0, 0.0, self.size[0], self.size[1]));
+        let mut done = 0;
+        for (k, l) in self.live.iter().filter(|(k, l)| k.1 == Role::Fill && l.group.is_none()) {
+            let Some(layer) = self.scene.get(l.id) else { continue };
+            let Paint::Card { light, .. } = layer.paint() else { continue };
+            let turned = (light[0] - now[0]).abs().max((light[1] - now[1]).abs()) > TURNED;
+            let seen = layer.opacity > 0.0 && layer.shown(Mode::Beautiful).intersects(&screen);
+            if *light == [0.0; 2] || !turned || !seen || self.fresh.contains_key(k) || self.ghosts.contains_key(k) {
+                continue;
+            }
+            if done == RELIT {
+                return (true, true);
+            }
+            done += 1;
+            let paint = lit_by(layer.paint().clone(), now);
+            self.scene.set_paint(l.id, paint);
+        }
+        (done > 0, false)
+    }
+
     /// Items under (x, y) as shown now, back to front: a filled view where its card is on screen, any other view
     /// where its frame will be.
     /// A view in a scrolling one counts only where its viewport shows it.
@@ -736,7 +795,7 @@ impl<A: App> Ui<A> {
         let fx = self.scroll_fx(t);
         let mut hit: Vec<usize> = (self.items.iter().enumerate())
             // (What is not to be seen is not there for a finger.)
-            .filter(|(_, it)| it.opacity > 0.0)
+            .filter(|(_, it)| it.opacity > 0.0 && it.fold.is_none_or(|f| self.folded(&f, t).1 > 0.0))
             .filter(|(_, it)| {
                 let (cx, cy, w, h) = match self.live.get(&(it.path, Role::Fill)) {
                     Some(l) => {
@@ -841,6 +900,20 @@ impl<A: App> Ui<A> {
                 self.send(m);
             }
             waiting = true;
+        }
+        // A finger that has rested long enough on a view that takes that: once, and the finger is done.
+        if let Some((_, at)) = &self.long {
+            if self.now >= *at {
+                if let Some((m, _)) = self.long.take() {
+                    (self.tap, self.drag, self.else_drag, self.hold) = (None, None, None, None);
+                    self.release();
+                    self.let_go();
+                    self.felt(style::Motion::Spatial);
+                    self.send(m);
+                }
+            } else {
+                waiting = true;
+            }
         }
         let rebuilt = self.dirty;
         if self.dirty {
@@ -947,6 +1020,18 @@ impl<A: App> Ui<A> {
             layer.at = [cx - w * 0.5 + off[0], cy - h * 0.5 + off[1]];
             layer.clip = clip;
             layer.scale = s;
+            if let Some(f) = l.fold {
+                let pos = self.scrolls.get(&f.page).map_or(0.0, |s| s.s.at(t).0 / self.unit.max(f32::EPSILON));
+                let (p, seen) = f.fold.at(pos);
+                let k = 1.0 + (f.fold.scale - 1.0) * p;
+                for (i, c) in [cx, cy].into_iter().enumerate() {
+                    if let (Some(at), Some(o), Some(d)) = (layer.at.get_mut(i), f.at.get(i), f.fold.to.get(i)) {
+                        *at += (o - c) * (1.0 - k) + d * self.unit * p;
+                    }
+                }
+                layer.scale = s * k;
+                o *= seen;
+            }
             if let Some((b, solid)) = l.boxed.and_then(|g| opening.get(&g)) {
                 // (A shadow keeps its own distance from the card.)
                 let d = if role == Role::Shadow { drop(light, shadow_blur(layer.paint())) } else { [0.0; 2] };
@@ -966,6 +1051,8 @@ impl<A: App> Ui<A> {
         self.place_fresh();
         moving |= self.ghosts.values().any(|g| !g.fade.settled(t));
         self.place_groups(t);
+        let (relit, more) = self.relight();
+        moving |= more;
         if self.box_waits() {
             self.box_since = self.box_since.or(Some(t));
         } else {
@@ -977,7 +1064,7 @@ impl<A: App> Ui<A> {
             }
         }
         let scrolled = std::mem::take(&mut self.scrolled);
-        let changed = moving || rebuilt || self.moved || scrolled;
+        let changed = moving || rebuilt || self.moved || scrolled || relit;
         self.moved = moving;
         changed
     }
@@ -1009,9 +1096,10 @@ impl<A: App> Ui<A> {
         self.box_waited.take()
     }
 
-    /// Whether a box that opens or closes waits for its picture: the screen stands still meanwhile.
+    /// Whether something the user asked for (a box that opens or closes, a menu at a row) waits for its picture: the
+    /// screen stands still meanwhile.
     pub fn box_waits(&self) -> bool {
-        self.groups.iter().any(|g| g.stage < 2 && g.morph.is_some_and(|m| m.way.boxes.is_some()))
+        self.groups.iter().any(|g| g.stage < 2 && g.asked)
     }
 
     /// Starts, places and ends the fading groups (D35). A group holds its members' layers on screen (their shown
@@ -1150,7 +1238,15 @@ impl<A: App> Ui<A> {
         let default = if self.scene.mode == Mode::Minimal { Spring::QUICK } else { Spring::SMOOTH };
         let mut items = vec![];
         let pressed = self.press.and_then(|(p, _, shown)| shown.then_some(p));
-        let mut cx = Flat { frames: &frames, i: 0, unit: self.unit, out: &mut items, pressed, dragged: self.dragging };
+        let mut cx = Flat {
+            frames: &frames,
+            i: 0,
+            unit: self.unit,
+            out: &mut items,
+            pressed,
+            dragged: self.dragging,
+            screen: self.size,
+        };
         let root = Ctx {
             parent: 0,
             x: Xform { s: 1.0, t: [0.0; 2] },
@@ -1160,8 +1256,11 @@ impl<A: App> Ui<A> {
             list: None,
             inert: false,
             spill: None,
+            fold: None,
         };
         flatten(&view, 0, root, &[], &Rc::from([]), &mut cx);
+        bring_near(&mut items, &before);
+        find_pages(&mut items);
         // Scrolling views: kept by path (new ones start at their start), their frames moved like layers.
         let old: FastSet<u64> = self.scrolls.keys().copied().collect();
         let mut order = vec![];
@@ -1251,6 +1350,7 @@ impl<A: App> Ui<A> {
         let goes = |root: u64| !stays.contains(&root);
         let hold = mode == Mode::Beautiful
             && (self.box_waits()
+                || items.iter().any(|it| it.near.is_some() && !old_lines.contains_key(&it.path))
                 || is.iter().any(|m| turns(&m.mark, &comes, &is, &was))
                 || was.iter().any(|m| turns(&m.mark, &goes, &was, &is)));
         // Views in a group that was on its way before go with that.
@@ -1294,7 +1394,13 @@ impl<A: App> Ui<A> {
                         bend: bend * self.unit,
                     },
                     None if f.wash => Paint::Wash { color: f.color },
-                    None => Paint::Card { color: f.color, radius: f.radius * self.unit, elevation: 0.0 },
+                    None => {
+                        // A thing with round corners has the rim glass has. Not a page from edge to edge, and not
+                        // what is thinner than its own rim (a line, a progress bar).
+                        let thing = f.radius > 0.0 && it.size[0].min(it.size[1]) >= THING * self.unit;
+                        let light = if thing { self.scene.light } else { [0.0; 2] };
+                        Paint::Card { color: f.color, radius: f.radius * self.unit, elevation: 0.0, light }
+                    }
                 };
                 want.push((Role::Fill, card, [0.0; 2], it.size));
             }
@@ -1314,8 +1420,15 @@ impl<A: App> Ui<A> {
                 let off = [r.x + (r.w + 0.5) * 0.5, r.y + r.h * 0.5];
                 want.push((Role::Label, paint, off, [r.w + 0.5, r.h]));
             }
-            for (role, paint, off, size) in want.drain(..) {
+            for (role, mut paint, off, size) in want.drain(..) {
                 let key = (it.path, role);
+                // A card keeps the light it was painted under until its turn comes (`relight`).
+                if let Some(Paint::Card { light, .. }) =
+                    self.live.get(&key).and_then(|l| Some(self.scene.get(l.id)?.paint()))
+                    && *light != [0.0; 2]
+                {
+                    paint = lit_by(paint, *light);
+                }
                 seen.insert(key);
                 // The label's offset scales with the view; the shadow's drop does not.
                 let k = if role == Role::Label { it.scale } else { 1.0 };
@@ -1342,7 +1455,7 @@ impl<A: App> Ui<A> {
                         if role == Role::Label {
                             self.scene.resize(l.id, size);
                         }
-                        (l.under, l.list) = (it.under, it.list);
+                        (l.under, l.list, l.fold) = (it.under, it.list, it.fold);
                         let old = self.scene.get(l.id).map(|x| x.paint().clone());
                         let recolour = old.as_ref().filter(|o| **o != paint).is_some_and(|o| {
                             color_of(o).is_some() && color_of(&paint).is_some_and(|now| with_color(o, now) == paint)
@@ -1389,6 +1502,7 @@ impl<A: App> Ui<A> {
                     None => {
                         let id = self.scene.add([centre[0] - size[0] * 0.5, centre[1] - size[1] * 0.5], size, paint);
                         let mut v = target.map(Value::new);
+                        let mut held = None;
                         let new = !old_lines.contains_key(&it.path);
                         // The thing it opens from is there: it grows out of it (each layer from its place in
                         // the small frame), no group, since its layers move.
@@ -1438,6 +1552,8 @@ impl<A: App> Ui<A> {
                                 leaving: false,
                                 rest: None,
                                 waiting: false,
+                                asked: carried.is_some_and(|c| c.way.boxes.is_some())
+                                    || items.iter().any(|x| x.near.is_some() && x.line.contains(&root)),
                                 morph: carried,
                             });
                             arriving.insert(root, g);
@@ -1457,13 +1573,19 @@ impl<A: App> Ui<A> {
                             }
                         } else if fades(it) && new && grows.is_none() && !card {
                             // New views fade in (not on the first frame: the first screen is just there).
+                            // With something that was asked for, they wait for its picture: a veil is not there
+                            // before the menu it is behind.
                             v[4] = Value::new(0.0);
-                            v[4].retarget(target[4], it.spring, t);
+                            match hold {
+                                true => held = Some((target[4], it.spring)),
+                                false => v[4].retarget(target[4], it.spring, t),
+                            }
                         }
                         self.live.insert(
                             key,
                             Live {
                                 id,
+                                fold: it.fold,
                                 v,
                                 under: it.under,
                                 list: it.list,
@@ -1473,7 +1595,7 @@ impl<A: App> Ui<A> {
                                 shrink_from: 1.0,
                                 grow,
                                 boxed,
-                                held: None,
+                                held,
                             },
                         );
                         order.push(id);
@@ -1571,6 +1693,7 @@ impl<A: App> Ui<A> {
                     leaving: true,
                     rest: None,
                     waiting: false,
+                    asked: carried.is_some_and(|c| c.way.boxes.is_some()),
                     morph: carried,
                 });
                 id
@@ -1601,6 +1724,68 @@ impl<A: App> Ui<A> {
     }
 }
 
+/// How far the light turns (either part of its direction) before cards are lit anew, and how many in one frame.
+const TURNED: f32 = 0.08;
+const RELIT: usize = 2;
+/// A card at least this thick (units) has the lit rim: thinner ones (a line, a progress bar) would be all rim.
+const THING: f32 = 20.0;
+
+/// A lit card's paint under another light; any other paint as it is.
+fn lit_by(mut p: Paint, by: [f32; 2]) -> Paint {
+    if let Paint::Card { light, .. } = &mut p
+        && *light != [0.0; 2]
+    {
+        *light = by;
+    }
+    p
+}
+
+/// Puts each view that asked for it where the thing it named is on screen ([`View::near`]).
+fn bring_near<M>(items: &mut [Item<M>], fx: &HashMap<u64, ([f32; 2], Rect)>) {
+    let corner = |it: &Item<M>| [it.centre[0] - it.size[0] * 0.5, it.centre[1] - it.size[1] * 0.5];
+    let mut moves = vec![];
+    for it in items.iter() {
+        let Some(id) = it.near else { continue };
+        let thing = items.iter().find(|x| {
+            x.marks.last().is_some_and(|m| m.id == id && m.root == x.path)
+                && !x.line.contains(&it.path)
+                && x.opacity > 0.0
+        });
+        let (Some(thing), Some(parent)) = (thing, it.line.iter().rev().nth(1)) else { continue };
+        let Some(room) = items.iter().find(|x| x.path == *parent) else { continue };
+        let off = thing.under.and_then(|p| fx.get(&p)).map_or([0.0; 2], |f| f.0);
+        let (to, at, r0) = (corner(thing), corner(it), corner(room));
+        let d = [0, 1].map(|i: usize| {
+            let v = |a: [f32; 2]| if i == 0 { a[0] } else { a[1] };
+            // (Bigger than its room: at the room's start.)
+            let last = v(r0) + (v(room.size) - v(it.size)).max(0.0);
+            (v(to) + v(off)).min(last).max(v(r0)) - v(at)
+        });
+        moves.push((it.path, d));
+    }
+    for (path, d) in moves {
+        for it in items.iter_mut().filter(|it| it.line.contains(&path)) {
+            it.centre = [it.centre[0] + d[0], it.centre[1] + d[1]];
+        }
+    }
+}
+
+/// Finds the page each folding view follows: the first scrolling view in the nearest view that holds one.
+fn find_pages<M>(items: &mut [Item<M>]) {
+    if items.iter().all(|it| it.fold.is_none()) {
+        return;
+    }
+    let pages: Vec<Rc<[u64]>> = items.iter().filter(|it| it.scroll.is_some()).map(|it| it.line.clone()).collect();
+    for it in items.iter_mut() {
+        let Some(f) = &mut it.fold else { continue };
+        let above = it.line.iter().rev().skip_while(|p| **p != f.root).skip(1);
+        f.page = above
+            .filter_map(|a| pages.iter().find(|p| p.contains(a) && !p.contains(&f.root)))
+            .find_map(|p| p.last().copied())
+            .unwrap_or(0);
+    }
+}
+
 /// Position and scale from layout space to the screen: p -> p * s + t.
 #[derive(Clone, Copy)]
 struct Xform {
@@ -1620,6 +1805,7 @@ struct Ctx {
     inert: bool,
     /// Where the foot is that scrolling views show past, and how far (layout pixels).
     spill: Option<(f32, f32)>,
+    fold: Option<Folded>,
 }
 
 /// The flattening's input (frames in pre-order) and output.
@@ -1632,6 +1818,7 @@ struct Flat<'a, M> {
     pressed: Option<u64>,
     /// The view a finger drags (path): it and what it holds take no spring.
     dragged: Option<u64>,
+    screen: [f32; 2],
 }
 
 fn path_of<M>(v: &View<M>, sibling: usize, parent: u64) -> u64 {
@@ -1765,12 +1952,19 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], marks: 
         Some(id) => marks.iter().copied().chain([Mark { id, root: path, unfold: v.unfold }]).collect(),
         None => marks.clone(),
     };
+    let edge = [centre[0] - f.w * 0.5 * scale, centre[1]];
+    // One that covers all lies over the whole screen, as the views it is in are moved and scaled.
+    let (centre, size) = match v.cover {
+        true => ([0, 1].map(|i: usize| along(fl.screen, i) * 0.5 * x.s + along(x.t, i)), fl.screen),
+        false => (centre, [f.w, f.h]),
+    };
+    let fold = v.fold.map(|fold| Folded { fold, root: path, page: 0, at: edge }).or(cx.fold);
     let me = fl.out.len();
     fl.out.push(Item {
         path,
         key: v.key,
         centre,
-        size: [f.w, f.h],
+        size,
         scale,
         opacity,
         spring,
@@ -1779,6 +1973,9 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], marks: 
         pixels: v.pixels.clone(),
         on_tap: v.on_tap.clone(),
         on_hold: v.on_hold.clone(),
+        on_long: v.on_long.clone(),
+        near: v.near,
+        fold,
         on_drag: v.on_drag.clone(),
         across: v.across,
         inert: cx.inert || v.disabled,
@@ -1802,6 +1999,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], marks: 
         list: if v.lazy.is_some() { Some(path) } else { cx.list },
         inert: cx.inert || v.disabled,
         spill: if v.spill > 0.0 { Some((f.y + f.h, v.spill * unit)) } else { cx.spill },
+        fold,
     };
     // A scrolling view's content ends after its last child and its own padding.
     let a = (v.axis == Axis::Column) as usize;
@@ -3109,5 +3307,161 @@ mod tests {
         assert!(u.scrolled(7).unwrap() > pulled);
         u.frame(3000 * MS);
         assert!(u.scrolled(7).unwrap().abs() < 0.05);
+    }
+
+    /// Rows in a list, a title that folds as it scrolls, and what a long press opened: a menu near the row.
+    struct Parts {
+        font: FontRef,
+        menu: Option<u64>,
+        got: Vec<u64>,
+    }
+
+    impl App for Parts {
+        type Msg = u64;
+        fn update(&mut self, m: u64) {
+            self.got.push(m);
+            if m >= 100 {
+                self.menu = Some(m - 100);
+            }
+        }
+        fn view(&self) -> View<u64> {
+            let row = |i: u64| {
+                let r = column(vec![]).height(Size::Fixed(50.0)).fill([0.2, 0.2, 0.2, 1.0], 10.0, 0.0);
+                r.on_tap(i).on_long(100 + i).unfold(i + 1).key(i)
+            };
+            let list =
+                column((0..40).map(row).collect()).scroll().padding_each(0.0, 80.0, 0.0, 0.0).grow(1.0).key(1000);
+            let fold = Fold { by: 40.0, to: [20.0, -30.0], scale: 0.5, fade: 20.0, opacity: [1.0, 0.0] };
+            let title = text("Title", &self.font, 30.0).key(1001).fold(fold);
+            let back = Fold { by: 40.0, to: [0.0; 2], scale: 1.0, fade: 0.0, opacity: [0.0, 1.0] };
+            let bar = column(vec![]).height(Size::Fixed(40.0)).fill([0.5; 4], 0.0, 0.0).solid().key(1002).fold(back);
+            let mut all = vec![list, column(vec![bar, title, spacer()]).grow(1.0)];
+            if let Some(i) = self.menu {
+                all.push(column(vec![]).wash([0.0, 0.0, 0.0, 0.5]).cover().key(1003));
+                let menu = column(vec![text("Copy", &self.font, 16.0)])
+                    .size(200.0, 180.0)
+                    .fill([0.9; 4], 10.0, 0.0)
+                    .near(i + 1)
+                    .key(1004);
+                all.push(column(vec![menu]).cross(Cross::Start).grow(1.0));
+            }
+            column(vec![stack(all).grow(1.0)]).padding(20.0)
+        }
+    }
+
+    fn parts() -> Ui<Parts> {
+        let app = Parts { font: inter(), menu: None, got: vec![] };
+        let mut u = Ui::new(app, [300.0, 500.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        u
+    }
+
+    #[test]
+    fn a_long_press_is_told_once_and_its_menu_comes_where_the_row_is() {
+        let mut u = parts();
+        // Row 1: from y 20 + 80 + 50.
+        u.touch(1000 * MS, &finger(150.0, 170.0));
+        for k in 0..100 {
+            u.frame((1000 + k * 16) * MS);
+        }
+        // The menu's picture is asked for at once, and the veil comes with it, not before it.
+        let mut w = parts();
+        w.with(|a| a.menu = Some(1));
+        w.frame(1000 * MS);
+        let veil =
+            |w: &Ui<Parts>| w.scene.layers().find(|(_, l)| matches!(l.paint(), Paint::Wash { .. })).unwrap().1.opacity;
+        assert!(w.box_waits());
+        let group = w.groups[0].id;
+        for k in 1..10 {
+            w.waiting(&[group]);
+            w.frame((1000 + k * 16) * MS);
+        }
+        assert_eq!((w.box_waits(), veil(&w)), (true, 0.0));
+        w.waiting(&[]);
+        for k in 10..40 {
+            w.frame((1000 + k * 16) * MS);
+        }
+        assert!(!w.box_waits() && veil(&w) > 0.5);
+        // The finger goes on, far: the list does not scroll under the menu, and lifting is no tap.
+        u.touch(2700 * MS, &finger(150.0, 60.0));
+        u.touch(2716 * MS, &finger(150.0, 30.0));
+        u.touch(2732 * MS, &[]);
+        u.frame(2740 * MS);
+        assert_eq!((u.app.got.as_slice(), u.scrolled(1000)), (&[101][..], Some(0.0)));
+        let r = |u: &Ui<Parts>, k| u.rect(k).map(|r| [r.x, r.y, r.w, r.h]).unwrap();
+        assert_eq!(r(&u, 1004), [20.0, 150.0, 200.0, 180.0]);
+        assert_eq!(r(&u, 1003), [0.0, 0.0, 300.0, 500.0], "the veil covers the screen");
+        // A row near the foot: the menu stays inside the page.
+        u.with(|a| a.menu = Some(6));
+        u.frame(6000 * MS);
+        assert_eq!(r(&u, 1004), [20.0, 300.0, 200.0, 180.0]);
+        // A short press is still a tap.
+        let mut u = parts();
+        u.touch(1000 * MS, &finger(150.0, 170.0));
+        u.touch(1100 * MS, &[]);
+        assert_eq!(u.app.got, [1]);
+    }
+
+    #[test]
+    fn a_title_folds_with_the_scrolled_page_and_a_bar_not_there_yet_takes_no_finger() {
+        let mut u = parts();
+        let of = |u: &Ui<Parts>, k: u64, role: Role| {
+            let path = u.items.iter().find(|it| it.key == Some(k)).unwrap().path;
+            let l = u.scene.get(u.live[&(path, role)].id).unwrap();
+            (l.at, l.scale, l.opacity, l.size[0])
+        };
+        let (at, k, o, w) = of(&u, 1001, Role::Label);
+        assert_eq!((k, o, of(&u, 1002, Role::Fill).2), (1.0, 1.0, 0.0));
+        // A drag that starts where the bar will be scrolls the page.
+        for i in 0..10u64 {
+            u.touch((1000 + i * 16) * MS, &finger(150.0, 40.0 - i as f32 - if i > 0 { 20.0 } else { 0.0 }));
+            u.frame((1001 + i * 16) * MS);
+        }
+        let pos = u.scrolled(1000).unwrap();
+        assert!(pos > 0.0 && pos < 20.0, "{pos}");
+        let (now, k, o, _) = of(&u, 1001, Role::Label);
+        let p = pos / 40.0;
+        assert!((k - (1.0 - 0.5 * p)).abs() < 1e-3 && o == 1.0, "{k} {o} at {pos}");
+        assert!(now[1] < at[1]);
+        assert!((of(&u, 1002, Role::Fill).2 - p).abs() < 1e-3);
+        for i in 0..20u64 {
+            u.touch((1200 + i * 16) * MS, &finger(150.0, 10.0 - i as f32 * 10.0));
+        }
+        u.frame(1600 * MS);
+        let (end, k, o, _) = of(&u, 1001, Role::Label);
+        assert!((k - 0.5).abs() < 1e-6 && o == 0.0 && of(&u, 1002, Role::Fill).2 == 1.0);
+        // Its left edge is 20 further, whatever its size.
+        assert!((end[0] + w * 0.25 - (at[0] + 20.0)).abs() < 0.6, "{end:?} {at:?}");
+    }
+
+    #[test]
+    fn cards_are_lit_as_glass_is_and_follow_the_light_a_few_a_frame() {
+        let mut u = parts();
+        let lights = |u: &Ui<Parts>| -> Vec<[f32; 2]> {
+            let l = u.scene.layers().filter(|(_, l)| l.opacity > 0.0 && l.at[1] < 500.0);
+            l.filter_map(|(_, l)| match l.paint() {
+                Paint::Card { light, radius, .. } if *radius > 0.0 => Some(*light),
+                _ => None,
+            })
+            .collect()
+        };
+        let was = u.scene.light;
+        assert!(lights(&u).len() > 5 && lights(&u).iter().all(|l| *l == was));
+        u.set_light([1.0, 0.0]);
+        let mut before = lights(&u);
+        let mut t = 1000;
+        while u.frame(t * MS) {
+            let now = lights(&u);
+            assert!(now.iter().zip(&before).filter(|(a, b)| a != b).count() <= RELIT);
+            before = now;
+            t += 16;
+            assert!(t < 9000, "it comes to rest");
+        }
+        assert!(before.iter().all(|l| (l[0] - 1.0).abs() <= TURNED && l[1].abs() <= TURNED), "{before:?}");
+        // A rebuild paints nothing anew for the light.
+        u.set_light([0.999, 0.04]);
+        u.with(|_| {});
+        u.frame((t + 16) * MS);
+        assert_eq!(lights(&u), before);
     }
 }

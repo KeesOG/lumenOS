@@ -47,6 +47,11 @@ Read DESIGN.md, ROADMAP.md or `devices/<id>/HARDWARE.md` only when the task need
   phones" is claimed only for what ran beyond the reference phone (a second phone, the vendor corpus or a virtual
   phone: AUDIT.md U1); until then write "proven on the reference phone, generic path untested on: …".
 - **Proof or it isn't done.** A test, a device log, a benchmark in docs/BENCH.md or a screenshot in docs/screenshots/.
+- **Audit after every task (D141).** Before its commit, go through what the task changed and what it touches, four times:
+  **speed** (measure on the phone, rewrite what is slow; hot loops in assembly wherever it gains, D129),
+  **code flow** (follow the paths once: simpler, no double work, no dead ends), **security** (as an attacker, D90),
+  **better ways** (is there a better design now that it works?). Fix what you find, or write it in docs/AUDIT.md;
+  the task file says what the audit found, "nothing" included.
 - **UI gets looked at.** Render it (host shot or device shot), check layout, touch targets ≥ 48 px, motion, beauty.
 
 ## Code that reads foreign bytes (audit 2026-12-13, docs/AUDIT.md)

@@ -29,6 +29,14 @@ fn thing(tile: usize, id: u64) -> u64 {
 struct Node {
     /// The thing it stands for ([`thing`] names it).
     thing: Option<u64>,
+    /// Placed where this thing is.
+    near: Option<u64>,
+    /// The tags of a long press and of a pull down.
+    held: Option<u32>,
+    pulled: Option<u32>,
+    fold: Option<ui::Fold>,
+    /// The page's own title.
+    title: bool,
     parent: u32,
     depth: usize,
     children: Vec<u32>,
@@ -85,6 +93,13 @@ pub const MAX_PANES: u32 = 10;
 /// The most glass bars of one app: a top one, a bottom one, and one to spare. They count apart from the panes (a bar
 /// comes last in the tree, after a page of cards). One past these is a plain card of the tint, nearly solid.
 pub const MAX_BARS: u32 = 3;
+
+/// How an app's node is dragged down (a sheet): what a finger on it sends the shell, and the one being dragged now with
+/// how far down it is (units).
+pub struct Pull<M> {
+    pub to: fn(u32, ui::Drag) -> M,
+    pub now: Option<(u32, f32)>,
+}
 
 /// What an app is drawn with (D121, D125): the user's style, and the same style in the dark for what lies on the
 /// sky, which is dark in both looks. The app's page is the sky, and its cards on it are glass, with no word from the
@@ -187,6 +202,8 @@ pub struct Shown {
     custom: bool,
     /// A glass bar is in it, worked out at the commit.
     barred: bool,
+    /// The app shows the page's title itself.
+    titled: bool,
     pub frames: HashMap<u32, render::Pixels>,
     unit: f32,
     tile: usize,
@@ -313,6 +330,23 @@ impl Tree {
                 n.look = Some((units(l.opacity, 1.0), units(l.scale, 4.0)));
                 n.spring = token(l.spring, style::Motion::from_u8);
             }
+            Msg::Reach(r) => {
+                let n = self.node(r.id)?;
+                (n.held, n.pulled) = ((r.held != 0).then_some(r.held), (r.pulled != 0).then_some(r.pulled));
+            }
+            Msg::Near(m) => self.node(m.id)?.near = (m.thing != 0).then_some(m.thing),
+            Msg::Fold(f) => {
+                let far = |v: f32| if v.is_finite() { v.clamp(-1000.0, 1000.0) } else { 0.0 };
+                let fold = ui::Fold {
+                    by: units(f.by, 1000.0),
+                    to: [far(f.dx), far(f.dy)],
+                    scale: units(f.scale, 4.0),
+                    fade: units(f.fade, 1000.0),
+                    opacity: [units(f.from, 1.0), units(f.to, 1.0)],
+                };
+                self.node(f.id)?.fold = (fold.by > 0.0).then_some(fold);
+            }
+            Msg::Title(t) => self.node(t.id)?.title = t.on,
             Msg::Morph(m) => self.node(m.id)?.thing = (m.thing != 0).then_some(m.thing),
             Msg::State(st) => {
                 let n = self.node(st.id)?;
@@ -341,8 +375,27 @@ impl Tree {
         let pixels = all().any(|n| n.surface.is_some());
         // (Nothing committed yet: only the root.)
         let custom = self.shown.len() > 1 && !cards && (pixels || !words);
-        let barred = self.shown.values().any(|n| n.fill.as_ref().is_some_and(|f| f.role == Some(style::Role::Bar)));
-        Shown { nodes: self.shown.clone(), custom, barred, frames: HashMap::new(), unit: self.unit, tile: self.tile }
+        // (A sheet or a menu over the page is no bar of the page: its cards stay glass when one opens.)
+        let barred = self.shown.values().any(|n| {
+            n.fill.as_ref().is_some_and(|f| f.role == Some(style::Role::Bar)) && n.pulled.is_none() && !self.placed(n)
+        });
+        let titled = all().any(|n| n.title);
+        Shown {
+            nodes: self.shown.clone(),
+            custom,
+            barred,
+            titled,
+            frames: HashMap::new(),
+            unit: self.unit,
+            tile: self.tile,
+        }
+    }
+
+    /// Whether a shown node or one it is in is placed near a thing (part of a menu).
+    fn placed(&self, n: &Node) -> bool {
+        // (Bounded: a tree is at most MAX_DEPTH deep.)
+        let up = std::iter::successors(Some(n), |n| (n.depth > 0).then(|| self.shown.get(&n.parent)).flatten());
+        up.take(MAX_DEPTH + 1).any(|n| n.near.is_some())
     }
 
     /// Whether node `id` exists (as edited so far).
@@ -363,19 +416,34 @@ impl Shown {
         self.custom
     }
 
-    /// The committed tree as views in the look `lk`: tokens the app named become its style's values. A tap on a
-    /// node with a tag sends `tap(tag)`.
-    pub fn view<M: Clone>(&self, lk: &Page, tap: &impl Fn(u32) -> M) -> View<M> {
-        self.build(0, Passed { carded: self.custom, ..Default::default() }, lk, &mut (0, 0), tap)
+    /// The app shows the page's title itself.
+    pub fn titled(&self) -> bool {
+        self.titled
     }
 
-    fn build<M: Clone>(
+    /// The committed tree as views in the look `lk`: tokens the app named become its style's values. A tap on a
+    /// node with a tag sends `tap(tag)`.
+    pub fn view<M: Clone + 'static>(&self, lk: &Page, tap: &impl Fn(u32) -> M) -> View<M> {
+        self.view_pulled(lk, tap, None)
+    }
+
+    /// [`Shown::view`] with sheets a finger can pull down.
+    pub fn view_pulled<M: Clone + 'static>(
+        &self,
+        lk: &Page,
+        tap: &impl Fn(u32) -> M,
+        pull: Option<Pull<M>>,
+    ) -> View<M> {
+        self.build(0, Passed { carded: self.custom, ..Default::default() }, lk, &mut (0, 0), (tap, pull.as_ref()))
+    }
+
+    fn build<M: Clone + 'static>(
         &self,
         id: u32,
         from: Passed,
         lk: &Page,
         panes: &mut (u32, u32),
-        tap: &impl Fn(u32) -> M,
+        acts: (&impl Fn(u32) -> M, Option<&Pull<M>>),
     ) -> View<M> {
         use style::Role;
         let Some(n) = self.nodes.get(&id) else { return stack(vec![]) };
@@ -417,7 +485,8 @@ impl Shown {
         // What is not to be seen (a list under the page it opened) takes no glass from what is.
         let mut unseen = (0, 0);
         let panes = if n.look.is_some_and(|l| l.0 <= 0.0) { &mut unseen } else { panes };
-        let kids = n.children.iter().map(|&c| self.build(c, here, lk, panes, tap)).collect();
+        let kids = n.children.iter().map(|&c| self.build(c, here, lk, panes, acts)).collect();
+        let (tap, pull) = acts;
         let mut v = match n.axis {
             1 => row(kids),
             2 => stack(kids),
@@ -488,6 +557,10 @@ impl Shown {
                 // Glass throws no shadow, and neither does what stands in for it.
                 false => v.fill(color, radius, if surface || bar { 0.0 } else { lift }),
             };
+            if role == Some(Role::Scrim) {
+                // The veil behind a sheet: over the whole screen, not only the app's part of it.
+                v = v.wash(st.color(Role::Scrim)).cover();
+            }
             if bar {
                 // A finger on a bar is not on what passes under it.
                 v = v.solid();
@@ -495,6 +568,12 @@ impl Shown {
         }
         if let Some(t) = n.thing {
             v = v.unfold(thing(self.tile, t));
+        }
+        if let Some(t) = n.near {
+            v = v.near(thing(self.tile, t));
+        }
+        if let Some(f) = n.fold {
+            v = v.fold(f);
         }
         if let Some(m) = n.spring {
             v = v.spring(st.spring(m).into());
@@ -506,6 +585,16 @@ impl Shown {
         }
         if let Some(t) = n.tap {
             v = v.on_tap(tap(t));
+        }
+        if let Some(t) = n.held {
+            v = v.on_long(tap(t));
+        }
+        if let (Some(t), Some(&Pull { to, now })) = (n.pulled, pull) {
+            // (Solid: a finger on it is on it alone, and it stays under the status bar while it is dragged.)
+            v = v.on_drag(move |d| to(t, d)).solid();
+            if let Some((_, down)) = now.filter(|p| p.0 == t) {
+                v = v.offset(0.0, down);
+            }
         }
         // Disabled: the toolkit lets no tap reach the node or anything under it, whatever the app asked, and
         // none falls through to what is behind (the window's "tap to go back").
@@ -531,6 +620,34 @@ mod tests {
     fn look<'a>(style: &'a style::Style, night: &'a style::Style) -> Page<'a> {
         // (Leaked: a test's fonts.)
         Page { style, night, fonts: Box::leak(Box::new(fonts())), glass: true }
+    }
+
+    /// A sheet's veil covers the screen, its card follows the finger, and a page's cards stay glass when one opens.
+    #[test]
+    fn a_sheet_follows_the_finger_and_leaves_the_page_as_it_is() {
+        use appproto::{Fill as F, Fold, Near, Reach, Title};
+        use style::{Choices, Role, Theme};
+        let mut t = Tree::default();
+        for (id, r) in [(1, Role::Surface), (2, Role::Scrim), (3, Role::Bar), (4, Role::Bar)] {
+            t.apply(node(id, 0)).unwrap();
+            t.apply(Msg::Fill(F { id, role: r as u8 + 1, ..Default::default() })).unwrap();
+        }
+        t.apply(Msg::Reach(Reach { id: 3, held: 0, pulled: 77 })).unwrap();
+        t.apply(Msg::Near(Near { id: 4, thing: 5 })).unwrap();
+        t.apply(Msg::Fold(Fold { id: 1, by: f32::NAN, dx: f32::INFINITY, ..Default::default() })).unwrap();
+        t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
+        assert!(!t.shown().barred && !t.shown().titled());
+        let st = Theme::default().resolve(&Choices::default(), None);
+        let pull = Pull { to: |t, _| t, now: Some((77, 30.0)) };
+        let v = t.shown().view_pulled(&look(&st, &st), &|t| t, Some(pull));
+        let [page, veil, sheet, menu] = &v.children[..] else { panic!() };
+        assert!(page.fold.is_none() && page.fill.unwrap().glass.is_some());
+        assert!(veil.cover && veil.fill.unwrap().wash);
+        assert!(sheet.on_drag.is_some() && sheet.solid && sheet.offset == [0.0, 30.0]);
+        assert_eq!(menu.near, Some(thing(0, 5)));
+        t.apply(Msg::Title(Title { id: 1, on: true })).unwrap();
+        t.apply(Msg::Commit(Commit { frame: 2 })).unwrap();
+        assert!(t.shown().titled());
     }
 
     /// An app that names tokens is drawn in whatever style the user has, and again in another with no word

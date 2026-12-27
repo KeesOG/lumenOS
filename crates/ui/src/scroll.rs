@@ -85,6 +85,12 @@ impl Scroller {
         }
     }
 
+    /// Whether the content is seen to pass under a finger at `t`: a pixel a frame (at 60 Hz) or more. Slower, it looks
+    /// still, and a touch is meant for what it lands on (the end's spring goes on for half a second like that).
+    pub fn passes(&self, t: f64) -> bool {
+        self.moving(t) && self.at(t).1.abs() >= 60.0
+    }
+
     /// Past an end, `x` is shown pulled back toward it: the further, the harder.
     fn band(&self, x: f32) -> f32 {
         let pull = |over: f32| (1.0 - 1.0 / (over * BAND / self.view + 1.0)) * self.view;
@@ -174,6 +180,19 @@ impl Scroller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thrown_past_its_end_it_looks_still_long_before_it_is() {
+        let mut s = Scroller { motion: Motion::Rest(0.0), max: 0.0, view: 1000.0 };
+        s.hold(0.0);
+        s.drag(800.0);
+        s.release(6000.0, 0.0);
+        let last = |f: &dyn Fn(f64) -> bool| (0..4000).map(|i| f64::from(i) / 1000.0).filter(|t| f(*t)).last().unwrap();
+        let (seen, moves) = (last(&|t| s.passes(t)), last(&|t| s.moving(t)));
+        println!("seen {seen} s, moving {moves} s");
+        assert!(s.passes(0.05) && seen < 0.75 && moves > seen + 0.2, "{seen} {moves}");
+        assert!((s.at(seen + 0.002).0).abs() < 6.0);
+    }
 
     fn list() -> Scroller {
         Scroller { motion: Motion::Rest(0.0), max: 2000.0, view: 1000.0 }

@@ -25,7 +25,7 @@
 //! What a view is the same as from one view to the next: the one with the same [`View::key`] under the same parent,
 //! else the one at the same place among those without a key. Give a key to what comes, goes or changes places.
 
-use crate::{Align, Elevation, Event, Frame, Layout, Motion, Node, ROOT, Radius, Role, TextRole};
+use crate::{Align, Elevation, Event, Fold, Frame, Layout, Motion, Node, ROOT, Radius, Role, TextRole};
 use lumenc::RAW;
 use std::collections::HashMap;
 use std::io;
@@ -163,6 +163,9 @@ struct Props {
     state: (bool, bool),
     surface: Option<(u32, u32)>,
     morph: u64,
+    near: u64,
+    fold: Option<Fold>,
+    title: bool,
 }
 
 /// A piece of the screen.
@@ -171,6 +174,8 @@ pub struct View<M> {
     key: Option<u64>,
     props: Props,
     tap: Option<M>,
+    held: Option<M>,
+    pulled: Option<M>,
     children: Vec<View<M>>,
 }
 
@@ -183,8 +188,11 @@ fn stacked<M>(axis: u8, children: Vec<View<M>>) -> View<M> {
         state: (false, false),
         surface: None,
         morph: 0,
+        near: 0,
+        fold: None,
+        title: false,
     };
-    View { key: None, props, tap: None, children }
+    View { key: None, props, tap: None, held: None, pulled: None, children }
 }
 
 /// Children one under the other, as wide as the column.
@@ -251,7 +259,10 @@ pub fn under_bars<M>(top: Option<View<M>>, content: Vec<View<M>>, bottom: Option
         Some(_) => BAR + 12.0,
         None => 0.0,
     };
-    let page = column(content).spacing(14.0).padding_each(0.0, room(&top), 0.0, room(&bottom)).scroll().grow(1.0);
+    // What scrolls ends behind the middle of the top bar: at its top, rows would show beside its round corners.
+    let behind = if top.is_some() { (room(&top) - 12.0) * 0.5 } else { 0.0 };
+    let page = column(content).spacing(14.0).padding_each(0.0, room(&top) - behind, 0.0, room(&bottom));
+    let page = column(vec![page.scroll().grow(1.0)]).padding_each(0.0, behind, 0.0, 0.0).grow(1.0);
     // (The room between the bars is nobody's: a finger there is on the content.)
     let bars = [top, Some(spacer()), bottom].into_iter().flatten().collect();
     stack(vec![page, column(bars).grow(1.0)]).cross(Cross::Stretch).grow(1.0)
@@ -266,7 +277,113 @@ pub fn pages<M>(open: Vec<View<M>>) -> View<M> {
     stack(open.into_iter().enumerate().map(seen).collect()).cross(Cross::Stretch).grow(1.0)
 }
 
+/// `page` with a sheet over it, or none: the page goes dark behind it, and a finger beside the sheet or one that pulls it
+/// down sends `close`. Give the button that opens it and the sheet the same [`View::morph`]: the sheet opens out of the
+/// button and closes into it. What it is made of: [`card_over`], and the page under a `Scrim`.
+pub fn sheet<M: Clone>(page: View<M>, open: Option<View<M>>, close: M) -> View<M> {
+    let mut all = vec![page.key(0)];
+    if let Some(s) = open {
+        all.push(veil(close.clone()));
+        all.push(column(vec![spacer(), s.on_pull(close)]).grow(1.0).key(2));
+    }
+    stack(all).cross(Cross::Stretch).grow(1.0)
+}
+
+/// The card of a [`sheet`]: glass its words read on over anything, with the handle that says it can be pulled down.
+pub fn card_over<M>(parts: Vec<View<M>>) -> View<M> {
+    let handle = column(vec![]).size(36.0, 4.0).fill(Role::OnSurfaceFaint, Radius::Full);
+    let mut all = vec![column(vec![handle]).cross(Cross::Center)];
+    all.extend(parts);
+    column(all).spacing(14.0).padding_each(18.0, 10.0, 18.0, 18.0).fill(Role::Bar, Radius::Xl)
+}
+
+/// The dark over everything behind a sheet or a menu; a tap on it sends `close`.
+fn veil<M>(close: M) -> View<M> {
+    column(vec![]).grow(1.0).fill(Role::Scrim, Round::Units(0.0)).on_tap(close).key(1)
+}
+
+/// What a [`menu`] is about.
+pub struct About<M> {
+    /// The thing's [`View::morph`].
+    pub thing: u64,
+    /// How it looks lifted off the page: the same row again, without its taps.
+    pub lifted: View<M>,
+    /// What can be done with it: the words, and what a tap on them means.
+    pub acts: Vec<(String, M)>,
+}
+
+/// `page` with a menu about one thing on it, or none. The row stands out of the darkened page
+/// where it is, the menu under it (higher up if there is no room). A tap beside it sends `close`. Open it with
+/// [`View::on_long`].
+pub fn menu<M: Clone>(page: View<M>, about: Option<About<M>>, close: M) -> View<M> {
+    let mut all = vec![page.key(0)];
+    if let Some(About { thing, lifted, acts }) = about {
+        all.push(veil(close));
+        let act = |(words, m): (String, M)| {
+            let words = text(words).style(TextRole::Subheading);
+            let line = column(vec![words]).main(Main::Center).padding_each(16.0, 0.0, 16.0, 0.0);
+            line.height(Size::Fixed(50.0)).fill(Role::Veil, Radius::M).on_tap(m)
+        };
+        let acts = column(acts.into_iter().map(act).collect()).spacing(6.0).padding(8.0);
+        let acts = row(vec![acts.width(Size::Fixed(248.0)).fill(Role::Bar, Radius::L), spacer()]);
+        let both = column(vec![lifted.lift(Elevation::High).scale(1.03), acts]).spacing(12.0);
+        all.push(column(vec![both.near(thing)]).grow(1.0).key(2));
+    }
+    stack(all).cross(Cross::Stretch).grow(1.0)
+}
+
+/// Units of scrolling over which a large title becomes the bar's.
+const FOLDED: f32 = 56.0;
+/// How much smaller the bar's title is than the large one (the sizes of `Subheading` and `Title`; both follow the
+/// user's text size alike).
+const SMALLER: f32 = 18.0 / 28.0;
+
+/// A page with a large title that shrinks into a glass bar as the page scrolls under it, in place of the title the window
+/// shows. `side`: buttons at the bar's right end, there all the time. `foot`: a bar at the foot, or [`tabs`].
+pub fn titled<M: Clone>(title: &str, side: Vec<View<M>>, content: Vec<View<M>>, foot: Option<View<M>>) -> View<M> {
+    let fold =
+        |dx: f32, scale: f32, fade: f32, from: f32, to: f32| Fold { by: FOLDED, dx, dy: 0.0, scale, fade, from, to };
+    let line = |v: View<M>, left: f32| row(vec![v]).cross(Cross::Center).padding_each(left, 0.0, 0.0, 0.0).grow(1.0);
+    let ends = |side: Vec<View<M>>| {
+        let all = std::iter::once(spacer()).chain(side).collect();
+        row(all).cross(Cross::Center).spacing(8.0).padding_each(0.0, 0.0, 8.0, 0.0).grow(1.0)
+    };
+    // Two titles: the large one goes to where the small one is, and there the small one, sharp at its size, takes over.
+    let big = line(text(title).style(TextRole::Title).fold(fold(20.0, SMALLER, FOLDED * 0.8, 1.0, 0.0)), 0.0);
+    let small = line(text(title).style(TextRole::Subheading).fold(fold(0.0, 1.0, FOLDED * 0.8, 0.0, 1.0)), 20.0);
+    // And the buttons twice: on the sky in the sky's ink, on the glass in the glass's; one goes as the other comes.
+    let come = FOLDED * 0.3;
+    let on_sky = ends(side.clone()).fold(fold(0.0, 1.0, come, 1.0, 0.0));
+    let glass = stack(vec![small, ends(side)]).cross(Cross::Stretch).grow(1.0);
+    let glass = glass.fill(Role::Bar, Radius::Full).fold(fold(0.0, 1.0, come, 0.0, 1.0));
+    let top = stack(vec![glass, big, on_sky]).cross(Cross::Stretch).height(Size::Fixed(BAR));
+    let mut page = under_bars(Some(top), content, foot);
+    page.props.title = true;
+    page
+}
+
+/// A glass tab bar: a word for each part of the app, a lit pane behind the one in use that slides to the next. `m` says
+/// what a tap on tab `i` means. Give it to [`under_bars`] or [`titled`] as the foot.
+pub fn tabs<M>(names: &[&str], used: usize, m: impl Fn(usize) -> M) -> View<M> {
+    let share = |n: usize| column(vec![]).width(Size::Grow(n as f32)).height(Size::Grow(1.0));
+    let used = used.min(names.len().saturating_sub(1));
+    let pane = share(1).fill(Role::Veil, Radius::Full);
+    let under = row(vec![share(used), pane, share(names.len().saturating_sub(used + 1))]).grow(1.0);
+    let tab = |(i, name): (usize, &&str)| {
+        let word =
+            text(*name).style(if i == used { TextRole::Subheading } else { TextRole::Body }).align(Align::Center);
+        share(1).main(Main::Center).cross(Cross::Stretch).with(vec![word]).on_tap(m(i))
+    };
+    let over = row(names.iter().enumerate().map(tab).collect()).cross(Cross::Stretch).grow(1.0);
+    let bar = stack(vec![under, over]).cross(Cross::Stretch).height(Size::Fixed(BAR));
+    bar.padding(6.0).fill(Role::Bar, Radius::Full)
+}
+
 impl<M> View<M> {
+    fn with(mut self, children: Vec<View<M>>) -> Self {
+        self.children = children;
+        self
+    }
     /// The thing it stands for (D122), any number of the app's but 0. Of two views with the same one, the bigger opens
     /// out of the smaller when it comes, and closes into it when it goes. The page needs a card ([`View::fill`]) to
     /// be a box that opens; without one, what it holds just moves and is cut off. See [`pages`].
@@ -362,6 +479,32 @@ impl<M> View<M> {
         self
     }
 
+    /// A long press: once, when a finger has rested on it; no tap follows.
+    pub fn on_long(mut self, m: M) -> Self {
+        self.held = Some(m);
+        self
+    }
+    /// A finger can pull it down, as a sheet: the system moves it, and sends `m` when it is let go far or fast enough.
+    pub fn on_pull(mut self, m: M) -> Self {
+        self.pulled = Some(m);
+        self
+    }
+    /// Placed where the view with this [`View::morph`] is on the screen, inside its parent.
+    pub fn near(mut self, thing: u64) -> Self {
+        self.props.near = thing;
+        self
+    }
+    /// Moves, scales and fades with the scrolling view beside it: see [`Fold`].
+    pub fn fold(mut self, f: Fold) -> Self {
+        self.props.fold = Some(f);
+        self
+    }
+    /// The page's own title: the window shows none above the page while there is one.
+    pub fn is_title(mut self) -> Self {
+        self.props.title = true;
+        self
+    }
+
     fn words(mut self, f: impl FnOnce(&mut Label)) -> Self {
         if let Some(l) = &mut self.props.label {
             f(l);
@@ -411,6 +554,10 @@ trait Wire {
     fn tap(&mut self, n: Node, tag: u32) -> io::Result<()>;
     fn surface(&mut self, n: Node, width: u32, height: u32) -> io::Result<()>;
     fn morph(&mut self, n: Node, thing: u64) -> io::Result<()>;
+    fn reach(&mut self, n: Node, held: u32, pulled: u32) -> io::Result<()>;
+    fn near(&mut self, n: Node, thing: u64) -> io::Result<()>;
+    fn fold(&mut self, n: Node, f: Option<Fold>) -> io::Result<()>;
+    fn title(&mut self, n: Node, on: bool) -> io::Result<()>;
 }
 
 impl Wire for crate::App {
@@ -470,7 +617,24 @@ impl Wire for crate::App {
     fn morph(&mut self, n: Node, thing: u64) -> io::Result<()> {
         crate::App::morph(self, n, thing)
     }
+    fn reach(&mut self, n: Node, held: u32, pulled: u32) -> io::Result<()> {
+        crate::App::reach(self, n, held, pulled)
+    }
+    fn near(&mut self, n: Node, thing: u64) -> io::Result<()> {
+        crate::App::near(self, n, thing)
+    }
+    fn fold(&mut self, n: Node, f: Option<Fold>) -> io::Result<()> {
+        crate::App::fold(self, n, f)
+    }
+    fn title(&mut self, n: Node, on: bool) -> io::Result<()> {
+        crate::App::title(self, n, on)
+    }
 }
+
+/// In a Tapped tag: not a tap on the node but a long press, or that it was pulled down. (Nodes are counted from 1; no
+/// app gets this far.)
+const HELD: u32 = 1 << 30;
+const PULLED: u32 = 1 << 31;
 
 /// A node as the system has it.
 struct Kept {
@@ -478,6 +642,8 @@ struct Kept {
     key: Option<u64>,
     props: Props,
     tapped: bool,
+    /// It takes a long press, and a pull down.
+    reach: (bool, bool),
     children: Vec<Kept>,
 }
 
@@ -568,12 +734,12 @@ impl<M: Clone> Screen<M> {
     }
 
     fn one(&mut self, w: &mut impl Wire, at: Node, n: u32, old: Option<Kept>, v: View<M>) -> io::Result<Kept> {
-        let View { key, props, tap, children } = v;
-        let (node, was, tapped, under) = match old {
-            Some(k) => (k.node, Some(k.props), k.tapped, k.children),
+        let View { key, props, tap, held, pulled, children } = v;
+        let (node, was, tapped, reached, under) = match old {
+            Some(k) => (k.node, Some(k.props), k.tapped, k.reach, k.children),
             None => {
                 self.sent += 1;
-                (w.add(at, n)?, None, false, vec![])
+                (w.add(at, n)?, None, false, (false, false), vec![])
             }
         };
         // A new node is a column with nothing on it.
@@ -599,6 +765,18 @@ impl<M: Clone> Screen<M> {
             w.morph(node, props.morph)?;
             self.sent += 1;
         }
+        if props.near != was.near {
+            w.near(node, props.near)?;
+            self.sent += 1;
+        }
+        if props.fold != was.fold {
+            w.fold(node, props.fold)?;
+            self.sent += 1;
+        }
+        if props.title != was.title {
+            w.title(node, props.title)?;
+            self.sent += 1;
+        }
         if props.state != was.state {
             w.state(node, props.state.0, props.state.1)?;
             self.sent += 1;
@@ -612,6 +790,17 @@ impl<M: Clone> Screen<M> {
             w.tap(node, if tap.is_some() { node.0 } else { 0 })?;
             self.sent += 1;
         }
+        let reach = (held.is_some(), pulled.is_some());
+        if reach != reached {
+            let tag = |yes: bool, kind: u32| if yes { node.0 | kind } else { 0 };
+            w.reach(node, tag(reach.0, HELD), tag(reach.1, PULLED))?;
+            self.sent += 1;
+        }
+        for (m, kind) in [(held, HELD), (pulled, PULLED)] {
+            if let Some(m) = m {
+                self.taps.insert(node.0 | kind, m);
+            }
+        }
         let tapped = tap.is_some();
         if let Some(m) = tap {
             self.taps.insert(node.0, m);
@@ -620,7 +809,7 @@ impl<M: Clone> Screen<M> {
             self.keys.insert(k, node);
         }
         let children = self.children(w, node, under, children)?;
-        Ok(Kept { node, key, props, tapped, children })
+        Ok(Kept { node, key, props, tapped, reach, children })
     }
 }
 
@@ -746,6 +935,23 @@ mod tests {
             self.at(n, "morph").0.morph = thing;
             Ok(())
         }
+        fn reach(&mut self, n: Node, held: u32, pulled: u32) -> io::Result<()> {
+            assert!((held == 0 || held == n.0 | HELD) && (pulled == 0 || pulled == n.0 | PULLED));
+            self.at(n, "reach");
+            Ok(())
+        }
+        fn near(&mut self, n: Node, thing: u64) -> io::Result<()> {
+            self.at(n, "near").0.near = thing;
+            Ok(())
+        }
+        fn fold(&mut self, n: Node, f: Option<Fold>) -> io::Result<()> {
+            self.at(n, "fold").0.fold = f;
+            Ok(())
+        }
+        fn title(&mut self, n: Node, on: bool) -> io::Result<()> {
+            self.at(n, "title").0.title = on;
+            Ok(())
+        }
     }
 
     /// Shows `v` and returns the edits it took.
@@ -782,13 +988,47 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_and_a_menu_come_over_a_page_that_stays() {
+        let (mut s, mut t) = (Screen::default(), Tree::new());
+        let page = || column(vec![text("row").morph(7).on_long(3)]);
+        edits(&mut s, &mut t, sheet(page(), None, 9));
+        assert_eq!(s.taps.values().copied().collect::<Vec<_>>(), [3]);
+        let open = edits(&mut s, &mut t, sheet(page(), Some(card_over(vec![text("more")])), 9));
+        assert!(!open.iter().any(|e| e.starts_with("remove") || e.ends_with(" 2")), "{open:?}");
+        // The veil's tap and the sheet's pull both close it.
+        let mut means: Vec<u8> = s.taps.values().copied().collect();
+        means.sort_unstable();
+        assert_eq!(means, [3, 9, 9]);
+        assert_eq!(edits(&mut s, &mut t, sheet(page(), None, 9)).len(), 2);
+        let acts = || vec![("Copy".to_string(), 1), ("Delete".to_string(), 2)];
+        let about = || Some(About { thing: 7, lifted: text("row"), acts: acts() });
+        let open = edits(&mut s, &mut t, menu(page(), about(), 9));
+        assert!(open.iter().any(|e| e.starts_with("near")) && !open.iter().any(|e| e.starts_with("remove")));
+    }
+
+    #[test]
+    fn the_pane_of_a_tab_bar_slides_and_a_titled_page_says_so() {
+        let (mut s, mut t) = (Screen::default(), Tree::new());
+        edits(&mut s, &mut t, tabs(&["One", "Two", "Three"], 0, |i| i as u8));
+        let turn = edits(&mut s, &mut t, tabs(&["One", "Two", "Three"], 2, |i| i as u8));
+        // The room beside the pane, and the two words that change.
+        assert_eq!(turn.len(), 4, "{turn:?}");
+        assert!(turn.iter().all(|e| e.starts_with("layout") || e.starts_with("label")));
+        let v: View<u8> = titled("Notes", vec![], vec![text("words")], None);
+        assert!(v.props.title);
+        let st = style::Theme::default().resolve(&style::Choices::default(), None);
+        let ratio = st.text(TextRole::Subheading).size / st.text(TextRole::Title).size;
+        assert!((SMALLER - ratio).abs() < 0.01, "{ratio}");
+    }
+
+    #[test]
     fn a_page_leaves_room_for_the_bars_it_has() {
         let pads = |top: bool, foot: Option<f32>| {
             let foot = foot.map(|h| bar::<u8>(vec![]).height(Size::Fixed(h)));
             let v = under_bars(top.then(|| bar(vec![])), vec![text("words")], foot);
-            let p = v.children[0].props.layout;
-            assert_eq!(p.scroll, 1);
-            (p.padding[1], p.padding[3], v.children[1].children.len())
+            let (outer, p) = (v.children[0].props.layout, v.children[0].children[0].props.layout);
+            assert_eq!((p.scroll, outer.padding[1]), (1, if top { BAR * 0.5 } else { 0.0 }));
+            (outer.padding[1] + p.padding[1], p.padding[3], v.children[1].children.len())
         };
         assert_eq!(pads(true, None), (BAR + 12.0, 0.0, 2));
         assert_eq!(pads(true, Some(80.0)), (BAR + 12.0, 92.0, 3));

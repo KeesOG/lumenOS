@@ -37,7 +37,11 @@ fn main() -> Result<(), String> {
     let colours = [[0.95, 0.3, 0.3, 1.0], [0.3, 0.8, 0.4, 1.0], [0.3, 0.5, 1.0, 1.0], [1.0, 0.8, 0.2, 1.0]];
     for i in 0..12 {
         let c = colours[i % 4];
-        s.add([30.0 + i as f32 * 56.0, 120.0], [28.0, 420.0], Paint::Card { color: c, radius: 6.0, elevation: 0.0 });
+        s.add(
+            [30.0 + i as f32 * 56.0, 120.0],
+            [28.0, 420.0],
+            Paint::Card { color: c, radius: 6.0, elevation: 0.0, light: [0.0; 2] },
+        );
     }
     let font = FontRef::new(
         text::Font::new(std::fs::read("data/fonts/inter/Inter-Regular.ttf").map_err(|e| e.to_string())?)

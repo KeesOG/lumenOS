@@ -557,6 +557,8 @@ therefore a safety property, not style.
 | F22 | `lp` + `init/storage.rs` (N2, found by the new test) | `super`'s geometry sizes (two u32s) were multiplied unchecked: `parse` overflowed on `slot_count + slot`, and `needed_bytes` (up to 2^65) sized PID 1's read buffer before any check: a wrong `super` was a kernel panic (allocation abort). | Checked slot offsets; a geometry whose slots don't fit in an address is refused; `read_head` refuses a size larger than the block device before allocating. Tests: broken geometry/header/tables with correct checksums, and the overflowing sizes. |
 | F23 | N2 | Readers of foreign bytes without broken-input tests. | Dev-only crate `broken` (seeded mutator, never shipped) used by every reader: `lp`, `apex` (zip, manifest), `lumproto` (stream and USB packet readers, now pattern-based), init's log sink, `vendorrc` rc and ueventd text, composer replies, binder (F11). The FMQ descriptor reader is index-free. 20 000 inputs per reader per `check`. |
 | F69 | `render/gl.rs`, found 2026-12-27 by a long page in Reader | Any sandboxed app could end the shell (home, lock, every window): a card or text taller than the GPU's largest texture (639x9064 on the GE8320), or letters too big for the glyph atlas together, was an error that ended the frame loop. | A layer over 4096 texels keeps a window of itself around the part on screen, at full sharpness; text over the atlas is painted in rounds. Same pixels as whole ones (tests on the PC's GPU); the page that ended the shell opens on the phone. Not shown: a single letter bigger than the atlas (1024). |
+| F70 | `ui` `Gesture::Drag`, `shell/remote.rs` (audit of V1 step 5 part 5, D141) | A view under a finger is drawn over everything: an app's sheet would have covered the status bar and the home bar while it was dragged. Found before it shipped. | A solid view stays in its own place in the order; every sheet of an app is one (test). |
+| F71 | `ui/scroll.rs`, found 2026-12-27 on the phone | A touch on a list that still moves only stops it. Thrown past its end a list counts as moving for 1.06 s but looks still after 0.45 s: every tap in between was lost, in every list and on the home. | Only while the content passes a pixel a frame or more (`Scroller::passes`, test). |
 
 **F22–F23 on the phone (2026-12-13, test image):** storage maps product, system and vendor through the bounded
 read (31.5 ms), permissions unchanged, the bridge works over USB through the new packet reader.
@@ -613,6 +615,9 @@ Numbers keep their first names; S4, S6, S9, N3, S5, S10, S8 and P2 were fixed (F
   `composer` (fence and handle fds: every one owned once, closed on every path; nothing found) → F16–F21. Left:
   `gles`, `render::gl`, `ui`: our own data only, so a question of speed (per-frame allocations, P1-type scans),
   which D43's benchmark answers.
+- **DECISION, an app can write its own page title** (V1 step 5 part 5): with the `Title` message the window no longer shows the
+  app's real name, so an app can call itself anything, as on other phones. Its name and icon stay true on the home, in
+  the switcher and on its cards, and the system's own questions are drawn over it. Option: show the real name beside it.
 ## Better ways to build the core
 Answers (2026-12-13): 1+2 → D39, 3+4 → D40 (built at M3), 5 → D41 (before M3), 6 → the rule in CLAUDE.md,
 7 → D43. Order of work (small items done 2026-12-13):

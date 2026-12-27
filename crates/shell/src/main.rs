@@ -35,7 +35,9 @@ struct Args {
     seconds: Option<f64>,
     shots: Vec<(f64, String)>,
     /// Dev (measuring): a tap at (x, y) pixels this many seconds after the first frame (`--tap-at SECS:X,Y`).
-    taps: Vec<(f64, f32, f32)>,
+    /// `--drag-at SECS:X1,Y1,X2,Y2,MS`: a finger that goes from one point to the other in that time (the same point
+    /// twice: it rests there).
+    taps: Vec<(f64, [f32; 5])>,
     script: bool,
     host: bool,
     /// Wait for the GPU after each frame, so "draw" is GPU time (measurements only).
@@ -44,6 +46,8 @@ struct Args {
     glass_lite: bool,
     /// `--tilt X,Y`: the light's direction as the phone's tilt would set it (host shots, D121).
     tilt: Option<[f32; 2]>,
+    /// `--sway`: the light moves all the time, as with a phone in a hand (what only the tilt sensor brings out).
+    sway: bool,
     /// `--place LAT,LON`: where the phone is, for the sky's sun (D128; dev, until the owner can give it in
     /// Settings).
     place: Option<shell::sun::Place>,
@@ -877,6 +881,7 @@ fn args() -> Result<Args, String> {
         finish: false,
         glass_lite: false,
         tilt: None,
+        sway: false,
         place: None,
         city: None,
         sun: None,
@@ -925,6 +930,7 @@ fn args() -> Result<Args, String> {
             }
             "--finish" => a.finish = true,
             "--glass-lite" => a.glass_lite = true,
+            "--sway" => a.sway = true,
             "--tilt" => {
                 let v = next()?;
                 let (x, y) = v.split_once(',').ok_or("--tilt X,Y")?;
@@ -1020,7 +1026,17 @@ fn args() -> Result<Args, String> {
                 let (t, at) = s.split_once(':').ok_or(bad)?;
                 let (x, y) = at.split_once(',').ok_or(bad)?;
                 let n = |v: &str| v.parse::<f32>().map_err(|_| bad);
-                a.taps.push((t.parse().map_err(|_| bad)?, n(x)?, n(y)?));
+                let (x, y) = (n(x)?, n(y)?);
+                a.taps.push((t.parse().map_err(|_| bad)?, [x, y, x, y, 70.0]));
+                i += 1;
+            }
+            "--drag-at" => {
+                let bad = "--drag-at SECS:X1,Y1,X2,Y2,MS";
+                let s = next()?;
+                let (t, way) = s.split_once(':').ok_or(bad)?;
+                let way: Result<Vec<f32>, _> = way.split(',').map(|v| v.parse::<f32>()).collect();
+                let way: [f32; 5] = way.map_err(|_| bad)?.try_into().map_err(|_| bad)?;
+                a.taps.push((t.parse().map_err(|_| bad)?, way));
                 i += 1;
             }
             o => return Err(format!("unknown argument {o}")),
@@ -1467,6 +1483,10 @@ fn run(a: Args) -> Result<(), String> {
         if off != was_off && !a.host {
             sources.light_on(!off);
         }
+        if a.sway {
+            let turn = (now as f64 / 1e9 * 2.0).sin() as f32 * 0.35;
+            light_to = Some([turn.sin(), -turn.cos()]);
+        }
         if let Some(l) = light_to.take()
             && !off
             && ui.scene.light != l
@@ -1673,9 +1693,9 @@ fn run(a: Args) -> Result<(), String> {
                     taps.sort_by(|x, y| x.0.total_cmp(&y.0));
                     std::thread::spawn(move || {
                         let from = std::time::Instant::now();
-                        for (at, x, y) in taps {
+                        for (at, [x, y, x2, y2, ms]) in taps {
                             std::thread::sleep(Duration::from_secs_f64(at).saturating_sub(from.elapsed()));
-                            if let Err(e) = finger.tap((x, y)) {
+                            if let Err(e) = finger.swipe((x, y), (x2, y2), ms.clamp(8.0, 10_000.0) as u32) {
                                 println!("tap      {e}");
                             }
                         }
@@ -2191,7 +2211,10 @@ fn feed(
             let got = from_app(r, got, gpu);
             take_card(ui, r);
             match got {
-                Ok(Some(shown)) => ui.with(|h| h.remote = Some(shown)),
+                Ok(Some(shown)) => ui.with(|h| {
+                    h.remote = Some(shown);
+                    h.pulled = h.pulled.filter(|p| p.2);
+                }),
                 Ok(None) => {}
                 Err(why) => {
                     // A broken rule or a gone app closes its window (D49); the next frame's check stops it.
@@ -2450,7 +2473,7 @@ fn tend_app(
             r.live(false, lsys::monotonic_ns(), appd);
             kept.push(r);
         }
-        ui.with(|h| h.remote = None);
+        ui.with(|h| (h.remote, h.pulled) = (None, None));
     }
     if let Some(r) = app.as_ref()
         && !ui.app.outbox.is_empty()
@@ -2470,7 +2493,7 @@ fn tend_app(
         let mut r = kept.remove(i);
         r.live(true, lsys::monotonic_ns(), appd);
         let shown = r.kept.take();
-        ui.with(|h| h.remote = shown);
+        ui.with(|h| (h.remote, h.pulled) = (shown, None));
         *app = Some(r);
         return;
     }

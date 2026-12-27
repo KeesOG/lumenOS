@@ -1020,3 +1020,9 @@ a day ahead: until then it stays, with its app closed and after a restart; then 
 words, a time to count to or from, and a percentage; the system cuts and cleans the words, counts and draws.
 Attacker stopped (D90): an app that poses as another, floods the home, or runs unseen to keep a card fresh. Not
 chosen: asking once per app; cards the owner adds from a list; cards that go when their app is closed.
+
+**D141 · 2026-12-27 · An audit after every task.** Maintainer: audit for speed after each task and rewrite to make it
+faster, in assembly where needed; also for code flow, security and better ways. So before a task's commit, what it
+changed and touches is gone through four times: speed (measured on the phone; hot loops in assembly where it gains,
+D129), code flow, security (as an attacker, D90), better ways. What is found is fixed, or written in AUDIT.md; the
+task file says what the audit found, also when that is nothing. The rule stands in CLAUDE.md.

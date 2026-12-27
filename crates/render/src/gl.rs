@@ -1317,7 +1317,7 @@ impl Gles {
                     // it is, see-through like the glass it stands for (an opaque one flashed near white while the
                     // home faded in after an unlock).
                     let (color, radius, elevation) = match p {
-                        Paint::Card { color, radius, elevation } => (*color, *radius, *elevation),
+                        Paint::Card { color, radius, elevation, .. } => (*color, *radius, *elevation),
                         Paint::Wash { color } => (*color, 0.0, 0.0),
                         Paint::Glass { tint, radius, .. } => {
                             let a = if mode == Mode::Minimal { tint[3].max(0.85) } else { tint[3] };
@@ -1336,8 +1336,15 @@ impl Gles {
                     (gl.glUniform1f)(k.margin, m);
                     (gl.glUniform4f)(k.color, color[0], color[1], color[2], color[3]);
                     (gl.glUniform3f)(k.re, *radius, e, fx);
-                    let lit = matches!(p, Paint::Glass { .. }) && mode == Mode::Beautiful;
-                    (gl.glUniform3f)(k.lit, light[0], light[1], if lit { 1.0 } else { 0.0 });
+                    // Glass by the light as it is, a card by the one it was given.
+                    let by = match p {
+                        Paint::Glass { .. } => Some(light),
+                        Paint::Card { light, .. } if *light != [0.0; 2] => Some(*light),
+                        _ => None,
+                    };
+                    let by = by.filter(|_| mode == Mode::Beautiful && e < 0.01);
+                    let [lx, ly] = by.unwrap_or_default();
+                    (gl.glUniform3f)(k.lit, lx, ly, if by.is_some() { 1.0 } else { 0.0 });
                     // Without a shadow of its own, a card's inside (past the rounded edge and the rim) is flat: the
                     // card shader paints only the ring of four bands around it, a flat fill the rest.
                     let inset = (m + radius.max(3.0)).ceil() as i32;

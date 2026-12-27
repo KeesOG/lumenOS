@@ -25,7 +25,7 @@ use std::io;
 
 pub mod kit;
 
-pub use lumenc::Layout;
+pub use lumenc::{Fold, Layout};
 
 /// The system style's tokens (D110): an app names them, the system gives the values of the user's style and
 /// restyles the app when the user changes it.
@@ -161,6 +161,27 @@ impl App {
     pub fn morph(&mut self, n: Node, thing: u64) -> io::Result<()> {
         ok(lumenc::lumen_set_morph(self.0, n.0, thing))
     }
+    /// Tags for a long press and for a node pulled down (0: neither): see `lumen_set_reach`.
+    pub fn reach(&mut self, n: Node, held: u32, pulled: u32) -> io::Result<()> {
+        ok(lumenc::lumen_set_reach(self.0, n.0, held, pulled))
+    }
+
+    /// Placed where the thing `thing` is on the screen (0: not): see `lumen_set_near`.
+    pub fn near(&mut self, n: Node, thing: u64) -> io::Result<()> {
+        ok(lumenc::lumen_set_near(self.0, n.0, thing))
+    }
+
+    /// Follows the scrolling node beside it: see [`Fold`].
+    pub fn fold(&mut self, n: Node, f: Option<Fold>) -> io::Result<()> {
+        // SAFETY: a live Fold, or NULL.
+        ok(unsafe { lumenc::lumen_set_fold(self.0, n.0, f.as_ref().map_or(std::ptr::null(), |f| f)) })
+    }
+
+    /// The page's own title, in place of the window's.
+    pub fn title(&mut self, n: Node, on: bool) -> io::Result<()> {
+        ok(lumenc::lumen_set_title(self.0, n.0, on))
+    }
+
     pub fn remove(&mut self, n: Node) -> io::Result<()> {
         ok(lumenc::lumen_remove(self.0, n.0))
     }

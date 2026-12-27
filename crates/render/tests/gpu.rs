@@ -22,12 +22,15 @@ fn home(mode: Mode) -> (Scene, render::LayerId, render::LayerId) {
     let mut s = Scene::new(mode);
     let glow = Glow { at: [0.3, 0.2], color: [0.45, 0.25, 0.95], strength: 0.35, falloff: 9.0 };
     s.add([0.0, 0.0], [W as f32, H as f32], Paint::Backdrop { top: [0.0; 3], bottom: [0.0; 3], glows: vec![glow] });
-    let a =
-        s.add([40.0, 100.0], [120.0, 120.0], Paint::Card { color: [1.0, 0.0, 0.0, 1.0], radius: 20.0, elevation: 8.0 });
+    let a = s.add(
+        [40.0, 100.0],
+        [120.0, 120.0],
+        Paint::Card { color: [1.0, 0.0, 0.0, 1.0], radius: 20.0, elevation: 8.0, light: [0.0; 2] },
+    );
     let b = s.add(
         [200.0, 100.0],
         [120.0, 120.0],
-        Paint::Card { color: [0.0, 0.0, 1.0, 1.0], radius: 20.0, elevation: 8.0 },
+        Paint::Card { color: [0.0, 0.0, 1.0, 1.0], radius: 20.0, elevation: 8.0, light: [0.0; 2] },
     );
     (s, a, b)
 }
@@ -77,7 +80,7 @@ fn layers_are_painted_once_and_composed() {
     assert!(half[2] > 90 && half[2] < 170, "half-faded blue: {half:?}");
 
     // A new paint repaints that one layer.
-    s.set_paint(b, Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 20.0, elevation: 8.0 });
+    s.set_paint(b, Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 20.0, elevation: 8.0, light: [0.0; 2] });
     let (st, _) = draw(&ctx, &mut screen, &mut r, &s, None);
     assert_eq!(st.painted, 1);
     s.remove(a);
@@ -134,7 +137,11 @@ fn shadow_layers_darken_below_and_fade() {
     let mut s = Scene::new(Mode::Beautiful);
     s.add([0.0, 0.0], [W as f32, H as f32], Paint::Backdrop { top: [0.5; 3], bottom: [0.5; 3], glows: vec![] });
     let sh = s.add([100.0, 110.0], [100.0, 100.0], Paint::Shadow { radius: 16.0, blur: 10.0 });
-    s.add([100.0, 100.0], [100.0, 100.0], Paint::Card { color: [1.0, 1.0, 1.0, 1.0], radius: 16.0, elevation: 0.0 });
+    s.add(
+        [100.0, 100.0],
+        [100.0, 100.0],
+        Paint::Card { color: [1.0, 1.0, 1.0, 1.0], radius: 16.0, elevation: 0.0, light: [0.0; 2] },
+    );
     let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
     let (below, far) = (px(&shot, 150, 214)[0], px(&shot, 150, 400)[0]);
     assert!(below + 20 < far, "shadow below the card: {below} vs backdrop {far}");
@@ -156,7 +163,7 @@ fn layers_hidden_by_an_opaque_layer_are_skipped() {
     let (mut s, _, _) = home(Mode::Beautiful);
     let (_, before) = draw(&ctx, &mut screen, &mut r, &s, None);
     // An opaque app window over the whole screen: everything under it is left out.
-    let app = Paint::Card { color: [0.2, 0.6, 0.3, 1.0], radius: 0.0, elevation: 0.0 };
+    let app = Paint::Card { color: [0.2, 0.6, 0.3, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] };
     let id = s.add([0.0, 0.0], [W as f32, H as f32], app);
     let (st, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
     assert_eq!((st.composed, st.hidden), (1, 3));
@@ -242,7 +249,7 @@ fn small_layers_share_pages_without_bleeding() {
     let mut r = Gles::new(&ctx).unwrap();
     let mut s = Scene::new(Mode::Minimal);
     s.add([0.0, 0.0], [W as f32, H as f32], Paint::Backdrop { top: [0.0; 3], bottom: [0.0; 3], glows: vec![] });
-    let sq = |c: [f32; 3]| Paint::Card { color: [c[0], c[1], c[2], 1.0], radius: 0.0, elevation: 0.0 };
+    let sq = |c: [f32; 3]| Paint::Card { color: [c[0], c[1], c[2], 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] };
     // Painted next to each other in one page.
     let red = s.add([40.0, 200.0], [40.0, 40.0], sq([1.0, 0.0, 0.0]));
     let green = s.add([100.0, 20.0], [40.0, 40.0], sq([0.0, 1.0, 0.0]));
@@ -328,7 +335,11 @@ fn big_cards_painted_as_edge_ring_and_flat_inside_show_no_seam() {
     s.add([0.0, 0.0], [W as f32, H as f32], Paint::Backdrop { top: [0.0; 3], bottom: [0.0; 3], glows: vec![] });
     // Radius 20: the ring is the outer 20 px; inside it a flat fill with the card's vertical gloss.
     let (at, size, rgb) = ([40.0f32, 100.0f32], [300.0f32, 400.0f32], [0.2f32, 0.4, 0.6]);
-    s.add(at, size, Paint::Card { color: [rgb[0], rgb[1], rgb[2], 1.0], radius: 20.0, elevation: 0.0 });
+    s.add(
+        at,
+        size,
+        Paint::Card { color: [rgb[0], rgb[1], rgb[2], 1.0], radius: 20.0, elevation: 0.0, light: [0.0; 2] },
+    );
     let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
     // Gloss is 0.10 at the top edge, 0 at the bottom, added into the room the colour has left (a light card is
     // not washed out); y counts down from the card's top in the shot.
@@ -373,7 +384,7 @@ fn a_wash_dims_evenly_to_its_edges_and_a_cards_sheen_shows_no_bands() {
     s.add(
         [-20.0, -20.0],
         [W as f32 + 40.0, H as f32 + 40.0],
-        Paint::Card { color: [0.0, 0.0, 0.0, 0.4], radius: 0.0, elevation: 0.0 },
+        Paint::Card { color: [0.0, 0.0, 0.0, 0.4], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
     );
     let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
     let row = |y: u32| (0..W).map(|x| f64::from(px(&shot, x, y)[0])).sum::<f64>() / f64::from(W);
@@ -393,8 +404,11 @@ fn a_clipped_layer_shows_only_inside_its_clip() {
     let mut r = Gles::new(&ctx).unwrap();
     let mut s = Scene::new(Mode::Minimal);
     s.add([0.0, 0.0], [W as f32, H as f32], Paint::Backdrop { top: [0.0; 3], bottom: [0.0; 3], glows: vec![] });
-    let a =
-        s.add([50.0, 100.0], [200.0, 200.0], Paint::Card { color: [1.0, 0.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
+    let a = s.add(
+        [50.0, 100.0],
+        [200.0, 200.0],
+        Paint::Card { color: [1.0, 0.0, 0.0, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
+    );
     s.place(a).unwrap().clip = Some(Rect::new(0.0, 150.0, W as f32, 100.0));
     let mut history = render::History::default();
     let whole = Rect::new(0.0, 0.0, W as f32, H as f32);
@@ -426,10 +440,16 @@ fn a_fading_group_is_painted_ahead_from_its_members_and_composed_as_one_layer() 
     draw(&ctx, &mut screen, &mut r, &s, None);
     // A window (a card with a card inside, both opaque) arrives transparent, in a group not live yet.
     let g = s.add([40.0, 100.0], [280.0, 400.0], Paint::Group);
-    let win =
-        s.add([40.0, 100.0], [280.0, 400.0], Paint::Card { color: [0.0, 0.0, 1.0, 1.0], radius: 0.0, elevation: 0.0 });
-    let row =
-        s.add([60.0, 140.0], [240.0, 80.0], Paint::Card { color: [1.0, 0.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
+    let win = s.add(
+        [40.0, 100.0],
+        [280.0, 400.0],
+        Paint::Card { color: [0.0, 0.0, 1.0, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
+    );
+    let row = s.add(
+        [60.0, 140.0],
+        [240.0, 80.0],
+        Paint::Card { color: [1.0, 0.0, 0.0, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
+    );
     for m in [win, row] {
         s.place(m).unwrap().group = Some(g);
     }
@@ -476,7 +496,7 @@ fn a_fading_group_is_painted_ahead_from_its_members_and_composed_as_one_layer() 
     // Scaled around the group's centre (180, 250): the window's left edge at 40 moves to 54.
     assert!(px(&shot, 50, 330)[2] < 30 && px(&shot, 58, 330)[2] > 110);
     // A member changing repaints it and the group.
-    s.set_paint(row, Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
+    s.set_paint(row, Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] });
     let (st, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
     assert_eq!(st.painted, 2);
     assert!(px(&shot, 180, 180)[1] > 120 && px(&shot, 180, 180)[0] < 20);
@@ -501,7 +521,7 @@ fn a_hidden_window_is_painted_ahead_over_frames_within_the_budget_and_reported_w
     draw(&ctx, &mut screen, &mut r, &s, None);
     // A window as big as the screen, with four rows a quarter of it each: arriving in a group at opacity 0.
     let g = s.add([0.0, 0.0], [w, h], Paint::Group);
-    let card = |c: [f32; 4]| Paint::Card { color: c, radius: 0.0, elevation: 0.0 };
+    let card = |c: [f32; 4]| Paint::Card { color: c, radius: 0.0, elevation: 0.0, light: [0.0; 2] };
     let mut members = vec![s.add([0.0, 0.0], [w, h], card([0.0, 0.0, 1.0, 1.0]))];
     for i in 0..4 {
         members.push(s.add([0.0, h * 0.25 * i as f32], [w, h * 0.25], card([1.0, 0.0, 0.0, 1.0])));
@@ -542,7 +562,7 @@ fn an_old_card_faded_over_its_new_colour_shows_the_colour_between_them() {
     };
     let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
     let mut r = Gles::new(&ctx).unwrap();
-    let card = |c: [f32; 4]| Paint::Card { color: c, radius: 24.0, elevation: 0.0 };
+    let card = |c: [f32; 4]| Paint::Card { color: c, radius: 24.0, elevation: 0.0, light: [0.0; 2] };
     let (blue, red) = ([0.1, 0.2, 0.9, 1.0], [0.95, 0.3, 0.2, 1.0]);
     let mid: [f32; 4] = std::array::from_fn(|i| (blue[i] + red[i]) * 0.5);
     let scene = |layers: &[(Paint, f32)]| {
@@ -731,7 +751,7 @@ fn a_hidden_layer_waits_for_a_frame_with_room_and_is_painted_all_the_same_when_n
     let mut r = Gles::new(&ctx).unwrap();
     let mut s = Scene::new(Mode::Beautiful);
     let (w, h) = (W as f32, H as f32);
-    let card = |c: [f32; 4]| Paint::Card { color: c, radius: 0.0, elevation: 0.0 };
+    let card = |c: [f32; 4]| Paint::Card { color: c, radius: 0.0, elevation: 0.0, light: [0.0; 2] };
     // Two layers as big as the screen show; a third (a page in its new colour, D36) is still transparent.
     s.add([0.0, 0.0], [w, h], Paint::Backdrop { top: [0.0; 3], bottom: [0.0; 3], glows: vec![] });
     s.add([0.0, 0.0], [w, h], card([0.0, 0.0, 1.0, 0.5]));
@@ -870,8 +890,11 @@ fn glass_on_glass_reads_the_outer_backdrop_and_makes_none_of_its_own() {
     assert!(inside[0] > 90, "red still shows through: {inside:?}");
     assert!(inside[2] > beside[2] + 30, "the tile's blue on top: tile {inside:?} pane {beside:?}");
     // Something between them over the tile: it makes its own.
-    let between =
-        s.add([70.0, 190.0], [20.0, 20.0], Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
+    let between = s.add(
+        [70.0, 190.0],
+        [20.0, 20.0],
+        Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
+    );
     s.order(&[between, tile]);
     draw(&ctx, &mut screen, &mut r, &s, None);
     assert_eq!(r.backdrops_made(), 2, "the pane's is kept (nothing under it changed), the tile makes its own");
@@ -925,10 +948,13 @@ fn what_an_opaque_glass_pane_hides_is_left_out_of_compose_but_still_shows_in_its
     let dim = s.add(
         [0.0, 0.0],
         [W as f32, H as f32],
-        Paint::Card { color: [0.0, 0.0, 0.0, 0.4], radius: 0.0, elevation: 0.0 },
+        Paint::Card { color: [0.0, 0.0, 0.0, 0.4], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
     );
-    let bar =
-        s.add([22.0, 220.0], [316.0, 40.0], Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
+    let bar = s.add(
+        [22.0, 220.0],
+        [316.0, 40.0],
+        Paint::Card { color: [0.0, 1.0, 0.0, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
+    );
     let pane = s.add(
         [20.0, 160.0],
         [320.0, 140.0],
@@ -1012,7 +1038,11 @@ fn a_pane_at_the_screen_edge_bends_what_lies_behind_it_as_at_its_other_edge() {
     let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
     let mut r = Gles::new(&ctx).unwrap();
     let mut s = Scene::new(Mode::Beautiful);
-    s.add([0.0, 0.0], [W as f32, H as f32], Paint::Card { color: [0.9, 0.9, 0.9, 1.0], radius: 0.0, elevation: 0.0 });
+    s.add(
+        [0.0, 0.0],
+        [W as f32, H as f32],
+        Paint::Card { color: [0.9, 0.9, 0.9, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
+    );
     // Lit from straight above: the side edges get no rim and no wall, so both should look the same.
     s.light = [0.0, -1.0];
     let glass = Paint::Glass { radius: 16.0, tint: [1.0, 1.0, 1.0, 0.05], blur: 12.0, bend: 8.0 };
@@ -1066,9 +1096,17 @@ fn a_thin_bright_line_behind_frosted_glass_blurs_to_one_soft_hump_not_copies() {
     let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
     let mut r = Gles::new(&ctx).unwrap();
     let mut s = Scene::new(Mode::Beautiful);
-    s.add([0.0, 0.0], [W as f32, H as f32], Paint::Card { color: [0.0, 0.0, 0.0, 1.0], radius: 0.0, elevation: 0.0 });
+    s.add(
+        [0.0, 0.0],
+        [W as f32, H as f32],
+        Paint::Card { color: [0.0, 0.0, 0.0, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
+    );
     // A status bar's thin icon stroke: 3 px of white, at a place that is no multiple of the backdrop's texels.
-    s.add([181.0, 0.0], [3.0, H as f32], Paint::Card { color: [1.0, 1.0, 1.0, 1.0], radius: 0.0, elevation: 0.0 });
+    s.add(
+        [181.0, 0.0],
+        [3.0, H as f32],
+        Paint::Card { color: [1.0, 1.0, 1.0, 1.0], radius: 0.0, elevation: 0.0, light: [0.0; 2] },
+    );
     // The quick panel's frost, no lens, no tint: only the blur shows.
     let glass = Paint::Glass { radius: 0.0, tint: [0.0, 0.0, 0.0, 0.0], blur: 32.0, bend: 0.0 };
     s.add([40.0, 200.0], [280.0, 240.0], glass);
@@ -1128,7 +1166,7 @@ fn a_layer_longer_than_a_texture_shows_the_same_as_a_whole_one() {
         let mut s = Scene::new(Mode::Beautiful);
         s.add([0.0; 2], [W as f32, H as f32], Paint::Backdrop { top: [0.0; 3], bottom: [0.2; 3], glows: vec![] });
         let tall = 3000.0;
-        let card = Paint::Card { color: [0.2, 0.4, 0.8, 1.0], radius: 24.0, elevation: 0.0 };
+        let card = Paint::Card { color: [0.2, 0.4, 0.8, 1.0], radius: 24.0, elevation: 0.0, light: [0.0; 2] };
         let text = Paint::Text { text: words.clone(), font: inter(), size: 16.0, color: [1.0; 4], align: Align::Start };
         let g = grouped.then(|| s.add([20.0, 0.0], [320.0, tall], Paint::Group));
         let ids = [s.add([20.0, 0.0], [320.0, tall], card), s.add([40.0, 20.0], [280.0, tall - 40.0], text)];

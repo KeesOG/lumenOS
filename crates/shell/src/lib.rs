@@ -55,6 +55,7 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         tiles: home::tiles(&[], &[], &[], true),
         remote: None,
         outbox: vec![],
+        pulled: None,
         picker: None,
         picked: None,
         quick: None,

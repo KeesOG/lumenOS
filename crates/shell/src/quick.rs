@@ -19,7 +19,7 @@ pub const FIRM: f32 = 80.0;
 /// How far a pull must reach (units) to open the panel or a push to close it, unless flung.
 pub const PULL: f32 = 80.0;
 /// A fling this fast (units per second) opens or closes it whatever the distance.
-const FLING: f32 = 600.0;
+pub const FLING: f32 = 600.0;
 /// About the panel's height (units): where it starts above the screen while pulled.
 const HEIGHT: f32 = 360.0;
 /// How far above its closed place the panel waits when not pulled (units): clear of the screen whatever its

@@ -130,6 +130,37 @@ message 16 Morph app {
     1 id: u32
     2 thing: u64
 }
+# Fingers on the node beyond a tap: `held` is sent as Tapped once when a finger has rested on it (that finger does
+# nothing more then), `pulled` when the node was dragged down and let go far or fast enough. While the finger drags it
+# the system moves the node; let go too early it goes back. 0: neither.
+message 17 Reach app {
+    1 id: u32
+    2 held: u32
+    3 pulled: u32
+}
+# The node is placed where the app's thing `thing` (Morph) is on the screen, kept inside its parent. 0: not.
+message 18 Near app {
+    1 id: u32
+    2 thing: u64
+}
+# The node follows the scrolling node beside it: over the first `by` units of scrolling it moves by (dx, dy) and scales
+# to `scale` from its left edge; its opacity goes from `from` to `to` between `fade` and `by` units. The system moves
+# it with the finger, with no message to the app. `by` 0: it does not.
+message 19 Fold app {
+    1 id: u32
+    2 by: f32
+    3 dx: f32
+    4 dy: f32
+    5 scale: f32
+    6 fade: f32
+    7 from: f32
+    8 to: f32
+}
+# The node is the page's own title: while there is one the window shows none of its own above the page.
+message 20 Title app {
+    1 id: u32
+    2 on: bool
+}
 
 # ---- from the system ----
 message 64 Welcome system {

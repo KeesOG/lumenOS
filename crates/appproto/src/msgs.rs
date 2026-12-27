@@ -145,6 +145,41 @@ pub struct Morph {
     pub thing: u64,
 }
 
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Reach {
+    pub id: u32,
+    pub held: u32,
+    pub pulled: u32,
+}
+
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Near {
+    pub id: u32,
+    pub thing: u64,
+}
+
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Fold {
+    pub id: u32,
+    pub by: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub scale: f32,
+    pub fade: f32,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Title {
+    pub id: u32,
+    pub on: bool,
+}
+
 /// From the system.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Welcome {
@@ -226,6 +261,10 @@ pub enum Msg {
     Card(Card),
     Move(Move),
     Morph(Morph),
+    Reach(Reach),
+    Near(Near),
+    Fold(Fold),
+    Title(Title),
     Welcome(Welcome),
     Tapped(Tapped),
     Close(Close),
@@ -256,6 +295,10 @@ impl Msg {
             Msg::Card(_) => 14,
             Msg::Move(_) => 15,
             Msg::Morph(_) => 16,
+            Msg::Reach(_) => 17,
+            Msg::Near(_) => 18,
+            Msg::Fold(_) => 19,
+            Msg::Title(_) => 20,
             Msg::Welcome(_) => 64,
             Msg::Tapped(_) => 65,
             Msg::Close(_) => 66,
@@ -287,6 +330,10 @@ impl Msg {
             Msg::Card(_) => true,
             Msg::Move(_) => true,
             Msg::Morph(_) => true,
+            Msg::Reach(_) => true,
+            Msg::Near(_) => true,
+            Msg::Fold(_) => true,
+            Msg::Title(_) => true,
             Msg::Welcome(_) => false,
             Msg::Tapped(_) => false,
             Msg::Close(_) => false,
@@ -408,6 +455,33 @@ impl Msg {
             Msg::Morph(m) => {
                 w.u32(1, m.id);
                 w.u64(2, m.thing);
+                let _ = m;
+            }
+            Msg::Reach(m) => {
+                w.u32(1, m.id);
+                w.u32(2, m.held);
+                w.u32(3, m.pulled);
+                let _ = m;
+            }
+            Msg::Near(m) => {
+                w.u32(1, m.id);
+                w.u64(2, m.thing);
+                let _ = m;
+            }
+            Msg::Fold(m) => {
+                w.u32(1, m.id);
+                w.f32(2, m.by);
+                w.f32(3, m.dx);
+                w.f32(4, m.dy);
+                w.f32(5, m.scale);
+                w.f32(6, m.fade);
+                w.f32(7, m.from);
+                w.f32(8, m.to);
+                let _ = m;
+            }
+            Msg::Title(m) => {
+                w.u32(1, m.id);
+                w.bool(2, m.on);
                 let _ = m;
             }
             Msg::Welcome(m) => {
@@ -715,6 +789,69 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Morph(m))
+            }
+            17 => {
+                let mut m = Reach::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.id = r.u32()?,
+                        (2, ty::U32) => m.held = r.u32()?,
+                        (3, ty::U32) => m.pulled = r.u32()?,
+                        (1 | 2 | 3, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Reach(m))
+            }
+            18 => {
+                let mut m = Near::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.id = r.u32()?,
+                        (2, ty::U64) => m.thing = r.u64()?,
+                        (1 | 2, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Near(m))
+            }
+            19 => {
+                let mut m = Fold::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.id = r.u32()?,
+                        (2, ty::F32) => m.by = r.f32()?,
+                        (3, ty::F32) => m.dx = r.f32()?,
+                        (4, ty::F32) => m.dy = r.f32()?,
+                        (5, ty::F32) => m.scale = r.f32()?,
+                        (6, ty::F32) => m.fade = r.f32()?,
+                        (7, ty::F32) => m.from = r.f32()?,
+                        (8, ty::F32) => m.to = r.f32()?,
+                        (1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Fold(m))
+            }
+            20 => {
+                let mut m = Title::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.id = r.u32()?,
+                        (2, ty::BOOL) => m.on = r.bool()?,
+                        (1 | 2, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Title(m))
             }
             64 => {
                 let mut m = Welcome::default();

@@ -215,6 +215,9 @@ pub struct Home {
     pub remote: Option<crate::remote::Shown>,
     /// Tap tags for the running app, sent by the main loop.
     pub outbox: Vec<u32>,
+    /// A sheet of the running app under a finger: its tag, how far down it is (units), whether the finger is still on it.
+    /// One let go to close stays where it is until the app's next screen, so that it goes from there.
+    pub pulled: Option<(u32, f32, bool)>,
     /// The picker the running app asked for (D64), over its window.
     pub picker: Option<Picker>,
     /// The user's answer to it, for the main loop: a file's index, or none (cancelled).
@@ -794,6 +797,8 @@ pub enum Msg {
     SearchClose,
     /// A tap on a node of the app's UI that carries this tag.
     Remote(u32),
+    /// A finger drags a sheet of the app down (the tag it gets if let go far enough).
+    Pull(u32, Drag),
     /// The picker's answer: a file's index, or none.
     Pick(Option<usize>),
     /// The low-battery banner tapped away.
@@ -1063,6 +1068,19 @@ impl App for Home {
             Msg::Remote(tag) => {
                 self.taps += 1;
                 self.outbox.push(tag);
+            }
+            Msg::Pull(tag, d) => {
+                let down = d.dy.max(0.0);
+                self.pulled = match d.phase {
+                    Phase::End if down > crate::quick::PULL || d.vy > crate::quick::FLING && down > 0.0 => {
+                        self.taps += 1;
+                        self.outbox.push(tag);
+                        self.feel = Some(style::Motion::Spatial);
+                        Some((tag, down, false))
+                    }
+                    Phase::End => None,
+                    _ => Some((tag, down, true)),
+                };
             }
             // The system screens' own (handled above).
             Msg::LockDrag(_)
@@ -1420,7 +1438,8 @@ impl Home {
             // backdrops would be made anew in every frame).
             let fonts = ui::Fonts { regular: self.regular.clone(), semibold: self.semibold.clone() };
             let look = crate::remote::Page { style: &self.style, night: &self.night, fonts: &fonts, glass: !card };
-            let ui = shown.map(|s| s.view(&look, &Msg::Remote));
+            let pull = crate::remote::Pull { to: Msg::Pull, now: self.pulled.map(|p| (p.0, p.1)) };
+            let ui = shown.map(|s| s.view_pulled(&look, &Msg::Remote, (!card).then_some(pull)));
             ui.unwrap_or_else(|| column(vec![])).grow(1.0).key(LIST + 1)
         } else {
             list(MESSAGES, 72.0, message).spacing(8.0).padding_each(0.0, 8.0, 0.0, 0.0).grow(1.0).key(LIST)
@@ -1438,12 +1457,21 @@ impl Home {
         };
         // Pushed up, the window follows the finger, getting smaller.
         let bar = self.home_bar(dim).on_tap(Msg::Close);
-        let page = column(vec![
-            text(name, &self.semibold, st.text(TextRole::Display).size).color(ink).padding_each(24.0, 0.0, 24.0, 0.0),
-            // What scrolls to its foot passes under the home bar, to the edge of the screen.
-            body.padding_each(24.0, 0.0, 24.0, 0.0).spill(st.space(Space::S) + HOME_BAR_HEIGHT),
-            bar,
-        ])
+        // A page with a title of its own takes the window's place for it.
+        let titled = shown.is_some_and(|s| s.titled());
+        let title =
+            text(name, &self.semibold, st.text(TextRole::Display).size).color(ink).padding_each(24.0, 0.0, 24.0, 0.0);
+        let page = column(
+            (!titled)
+                .then_some(title.key(LIST + 2))
+                .into_iter()
+                .chain([
+                    // What scrolls to its foot passes under the home bar, to the edge of the screen.
+                    body.padding_each(24.0, 0.0, 24.0, 0.0).spill(st.space(Space::S) + HOME_BAR_HEIGHT),
+                    bar,
+                ])
+                .collect(),
+        )
         .spacing(st.space(Space::S))
         .main(Main::Start)
         .cross(Cross::Stretch)
@@ -1496,6 +1524,7 @@ pub(crate) mod tests {
             tiles: vec![],
             remote: None,
             outbox: vec![],
+            pulled: None,
             picker: None,
             picked: None,
             quick: None,

@@ -126,6 +126,33 @@
 #define LUMEN_MORPH_ID 1 /* u32 */
 #define LUMEN_MORPH_THING 2 /* u64 */
 
+/* Reach (from the app) */
+#define LUMEN_MSG_REACH 17
+#define LUMEN_REACH_ID 1 /* u32 */
+#define LUMEN_REACH_HELD 2 /* u32 */
+#define LUMEN_REACH_PULLED 3 /* u32 */
+
+/* Near (from the app) */
+#define LUMEN_MSG_NEAR 18
+#define LUMEN_NEAR_ID 1 /* u32 */
+#define LUMEN_NEAR_THING 2 /* u64 */
+
+/* Fold (from the app) */
+#define LUMEN_MSG_FOLD 19
+#define LUMEN_FOLD_ID 1 /* u32 */
+#define LUMEN_FOLD_BY 2 /* f32 */
+#define LUMEN_FOLD_DX 3 /* f32 */
+#define LUMEN_FOLD_DY 4 /* f32 */
+#define LUMEN_FOLD_SCALE 5 /* f32 */
+#define LUMEN_FOLD_FADE 6 /* f32 */
+#define LUMEN_FOLD_FROM 7 /* f32 */
+#define LUMEN_FOLD_TO 8 /* f32 */
+
+/* Title (from the app) */
+#define LUMEN_MSG_TITLE 20
+#define LUMEN_TITLE_ID 1 /* u32 */
+#define LUMEN_TITLE_ON 2 /* bool */
+
 /* Welcome (from the system) */
 #define LUMEN_MSG_WELCOME 64
 #define LUMEN_WELCOME_PROTOCOL 1 /* u32 */
