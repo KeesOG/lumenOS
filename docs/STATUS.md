@@ -1,11 +1,12 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D143
+**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D145
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
 - 1 and 2 late frames of some 1150 in the last two runs, as the switcher opens (docs/SPEED.md part 6).
-- Corpus: 393 phones, 378 Lineage devices read by Lumen's readers, 0 warnings. No second phone has run it.
+- Corpus: 393 phones (378 Lineage) read by Lumen's readers; 396 gaps, 378 of them no full policy in the files.
+  No second phone has run it.
 ## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md)
 - Glass and one light for every app, one-space navigation with morphs, home cards + library, living type,
   haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
@@ -24,9 +25,9 @@
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
 5. Whole-system audit (12-27, AUDIT.md B1–B58): home 4.42 → 2.90 s after the kernel. Open: late frames in the
-   switcher (B58), B21, B27, B29, B30, B46, B47, B49, B54; to decide: B51, B52. The rest built or fixed.
+   switcher (B58), B21, B27, B29, B30, B46, B47, B49, B54. The rest built or fixed (D144, D145).
 ## Watch (seen, cause not found)
-- `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale (same over 3 boots).
+- `bootreason=kernel_panic` after a clean restart; pstore's one init panic record is stale.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
 - Thermal: `M cpu` 1309 with Lumen's loader, 1207 with the maker's. No service paths under `/system/vendor/`.
 - `xtask run shell` beside the installed shell gets no composer (error 6): fbdev path; GPU time compares, pacing not.
@@ -36,5 +37,4 @@
   unless the phone runs without one. Over Wi-Fi: set `LUM_NET` (address in `.private/phone-ip`).
 - Test slot: `cargo xtask image && cargo xtask flash-recovery --boot`. Way back: Vol Up + Power → fastboot.
 ## Open questions for the maintainer
-- One used phone per chip family (Qualcomm, Exynos, Tensor, Unisoc) would prove the real drivers.
-- S1 bootloader part: decision still open.
+- A used phone per chip family would prove the real drivers. S1 bootloader part: decision still open.

@@ -222,6 +222,9 @@ impl VendorBoot {
                 self.vendor_data();
             }
             if *ev == vendorrc::POST_FS_DATA {
+                if data_open() {
+                    log(&format!("the maker's settings: {} kept from before (D145)", self.props.take_kept()));
+                }
                 self.platform_data(v, n);
             }
             self.event(v, n, ev, 0);
@@ -514,6 +517,13 @@ const COPIES: &str = "/data/lumen/vendor-data";
 /// Lumen's data, which must be open (mounted) for a copy to be kept.
 const DATA: &str = "/data";
 
+/// Whether Lumen's data is open: what is written there stays.
+fn data_open() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let dev = |p| std::fs::metadata(p).map(|m| m.dev()).ok();
+    dev(DATA).is_some() && dev(DATA) != dev("/")
+}
+
 /// Lays a writable copy over the read-only partition mounted at `point` (D114): an overlay whose lower layer is
 /// the partition and whose upper layer is a directory on Lumen's encrypted data. The vendor's daemons that save
 /// state there (calibration, what the gauge learned about the battery) read the real files and write to the
@@ -521,7 +531,7 @@ const DATA: &str = "/data";
 fn writable_copy(partition: &str, point: &str) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     // Not while data is closed: what is written would land in memory and be gone at the next start.
-    if std::fs::metadata(DATA)?.dev() == std::fs::metadata("/")?.dev() {
+    if !data_open() {
         return Err(std::io::Error::other("Lumen's data is not open"));
     }
     // The partition's name comes from the vendor's fstab: one path part, nothing else.

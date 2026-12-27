@@ -21,9 +21,16 @@ pub fn permissions() -> String {
     for e in errs.iter().take(10) {
         crate::log(&format!("ueventd: {e}"));
     }
-    let lines = rules.len();
+    // The rules first, then the devices there are: one that appears in between is set by its event.
+    let lines = (rules.len(), rules.sys_len(), rules.sys_refused());
     let _ = RULES.set(rules);
-    format!("{lines} ueventd lines, {n} nodes set")
+    let t = lsys::now_ns();
+    let files = RULES.get().map_or(0, |r| r.apply_sys_tree("/sys"));
+    let ms = lsys::ms(lsys::now_ns() - t);
+    format!(
+        "{} ueventd lines, {n} nodes set; {} for the drivers' own files, {} refused, {files} files set ({ms:.1} ms)",
+        lines.0, lines.1, lines.2
+    )
 }
 
 /// The vendor's services and the names of its users and groups.

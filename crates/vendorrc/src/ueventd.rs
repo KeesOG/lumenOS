@@ -169,9 +169,88 @@ fn shell_match(p: &[u8], s: &[u8]) -> bool {
     p.get(pi..).unwrap_or_default().iter().all(|&b| b == b'*')
 }
 
-/// Loaded `/dev` rules, in load order.
+/// Loaded `/dev` rules, in load order, and the devices' own files under `/sys` (D144).
 #[derive(Clone, Debug, Default)]
-pub struct Rules(Vec<(Pattern, Owner)>);
+pub struct Rules(Vec<(Pattern, Owner)>, Vec<SysRule>, usize);
+
+/// `/sys/<device> <attribute> <mode> <user> <group>`: the owner of one file of each device the pattern names.
+#[derive(Clone, Debug)]
+struct SysRule {
+    path: String,
+    pattern: Pattern,
+    attribute: String,
+    owner: Owner,
+}
+
+impl SysRule {
+    /// D144: only files of devices, never one every program could then write, and nothing of a disk (the hold
+    /// that keeps the maker's partitions read-only, D115, is not a driver's to touch).
+    fn new(path: &str, attribute: &str, owner: Owner) -> Result<SysRule, &'static str> {
+        let device = ["/sys/devices/", "/sys/class/", "/sys/bus/"].iter().any(|d| path.starts_with(d));
+        let up = |p: &str| p.split('/').any(|c| c == "..");
+        if !device || up(path) || up(attribute) || attribute.starts_with('/') || attribute.contains('*') {
+            return Err("not a device's file");
+        }
+        if path.split('/').any(|c| c == "block") {
+            return Err("a disk's");
+        }
+        if owner.mode & 0o002 != 0 {
+            return Err("open to every program");
+        }
+        Ok(SysRule { path: path.into(), pattern: Pattern::new(path), attribute: attribute.into(), owner })
+    }
+
+    /// Whether the device at sysfs path `devpath` (`/devices/…`) of `subsystem` is meant: by its place, or by its
+    /// name in its class or on its bus.
+    fn names(&self, devpath: &str, subsystem: Option<&str>) -> bool {
+        let own = devpath.rsplit('/').next().unwrap_or_default();
+        self.pattern.matches(&format!("/sys{devpath}"))
+            || subsystem.is_some_and(|s| {
+                self.pattern.matches(&format!("/sys/class/{s}/{own}"))
+                    || self.pattern.matches(&format!("/sys/bus/{s}/devices/{own}"))
+            })
+    }
+
+    /// Gives the file of the device in directory `dir` its owner: whether there is one.
+    fn set(&self, dir: &str) -> bool {
+        let (path, o) = (format!("{dir}/{}", self.attribute), self.owner);
+        lsys::set_owner_mode(&path, Some(o.uid), Some(o.gid), Some(o.mode), &[lsys::S_IFREG]).is_ok()
+    }
+}
+
+impl SysRule {
+    /// Sets the file of every device the pattern names now: only where the pattern starts is looked, not all of
+    /// /sys (some 10,000 directories).
+    fn apply_tree(&self, root: &str) -> usize {
+        let at = |p: &str| format!("{root}{}", p.strip_prefix("/sys").unwrap_or(p));
+        let Some((head, _)) = self.path.split_once('*').filter(|_| !matches!(self.pattern, Pattern::Exact(_))) else {
+            return usize::from(self.set(&at(&self.path)));
+        };
+        let mut set = 0usize;
+        let mut dirs = vec![(head.rsplit_once('/').map_or("/sys", |(d, _)| d).to_string(), 0usize)];
+        while let Some((dir, depth)) = dirs.pop() {
+            for e in std::fs::read_dir(at(&dir)).into_iter().flatten().flatten() {
+                // Below a class or a bus the devices are links; a link inside a device leads elsewhere.
+                let Ok(kind) = e.file_type() else { continue };
+                if !(kind.is_dir() || kind.is_symlink() && depth == 0 && !dir.starts_with("/sys/devices")) {
+                    continue;
+                }
+                let path = format!("{dir}/{}", e.file_name().to_string_lossy());
+                if self.pattern.matches(&path) {
+                    set = set.saturating_add(usize::from(self.set(&at(&path))));
+                }
+                if kind.is_dir() && depth < SYS_DEPTH && path.starts_with("/sys/devices") {
+                    dirs.push((path, depth.saturating_add(1)));
+                }
+            }
+        }
+        set
+    }
+}
+
+const BAD: &str = "bad mode, user or group";
+/// How deep below the place a pattern starts at its devices are looked for.
+const SYS_DEPTH: usize = 12;
 
 impl Rules {
     pub fn push(&mut self, pattern: &str, owner: Owner) {
@@ -182,7 +261,24 @@ impl Rules {
     /// with a bad mode or an unknown name is skipped and reported in `warn` by line number.
     pub fn add(&mut self, text: &str, names: &Names, warn: &mut Vec<String>) {
         for (n, line) in text.lines().enumerate() {
-            let w: Vec<&str> = line.split_whitespace().collect();
+            // As init splits them: a maker's device name may hold a space (`Moto\ CapSense`).
+            let w = crate::script::words(line);
+            let w: Vec<&str> = w.iter().map(String::as_str).collect();
+            if let [path, attribute, mode, user, group, ..] = w.as_slice()
+                && path.starts_with("/sys/")
+            {
+                let owner = u32::from_str_radix(mode, 8).ok().zip(names.id(user)).zip(names.id(group));
+                let rule = owner
+                    .ok_or(BAD)
+                    .and_then(|((m, uid), gid)| SysRule::new(path, attribute, Owner { mode: m & 0o777, uid, gid }));
+                match rule {
+                    Ok(r) => self.1.push(r),
+                    Err(BAD) => warn.push(format!("line {}: {path} {attribute}: {BAD}", n.saturating_add(1))),
+                    // Not a fault of the file: Lumen does not give this.
+                    Err(_) => self.2 = self.2.saturating_add(1),
+                }
+                continue;
+            }
             let [path, mode, user, group, ..] = w.as_slice() else { continue };
             if !path.starts_with("/dev/") {
                 continue;
@@ -230,6 +326,30 @@ impl Rules {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// How many `/sys` lines were taken.
+    pub fn sys_len(&self) -> usize {
+        self.1.len()
+    }
+
+    /// How many `/sys` lines were refused (D144).
+    pub fn sys_refused(&self) -> usize {
+        self.2
+    }
+
+    /// Gives the files of the device that just appeared at `devpath` their owners. Returns how many.
+    pub fn apply_sys(&self, devpath: &str, subsystem: Option<&str>) -> usize {
+        if !devpath.starts_with("/devices/") || devpath.split('/').any(|c| c == "..") {
+            return 0;
+        }
+        let dir = format!("/sys{devpath}");
+        self.1.iter().filter(|r| r.names(devpath, subsystem) && r.set(&dir)).count()
+    }
+
+    /// The same for every device there is already, with /sys at `root`. Returns how many files were set.
+    pub fn apply_sys_tree(&self, root: &str) -> usize {
+        self.1.iter().map(|r| r.apply_tree(root)).sum()
     }
 
     /// The owner of an absolute `/dev/…` path.
@@ -393,5 +513,57 @@ subsystem graphics
         assert!(m("/dev/[a", "/dev/[a"), "an unclosed [ is literal");
         assert!(m("/dev/?*", "/dev/q"));
         assert!(!m("/dev/?", "/dev//"));
+    }
+
+    #[test]
+    fn a_devices_files_go_to_its_driver_and_to_nobody_else() {
+        let root = std::env::temp_dir().join(format!("lumen-sys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let led = root.join("devices/platform/leds/leds/red");
+        std::fs::create_dir_all(&led).unwrap();
+        std::fs::create_dir_all(root.join("class/leds")).unwrap();
+        std::fs::write(led.join("brightness"), "0").unwrap();
+        std::fs::write(led.join("trigger"), "0").unwrap();
+        std::os::unix::fs::symlink("../../devices/platform/leds/leds/red", root.join("class/leds/red")).unwrap();
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let me = std::fs::metadata(&led).unwrap();
+        let own = |mode| Owner { mode, uid: me.uid(), gid: me.gid() };
+        let mode = |f: &str| std::fs::metadata(led.join(f)).unwrap().permissions().mode() & 0o777;
+        let tree = root.to_str().unwrap();
+        let mut n = 0o600;
+        for path in [
+            "/sys/class/leds/red",
+            "/sys/class/leds/*",
+            "/sys/devices/platform/leds/leds/red",
+            "/sys/devices/platform/*/leds/red",
+            "/sys/devices/plat*",
+        ] {
+            n ^= 0o040;
+            let r = SysRule::new(path, "brightness", own(n)).unwrap();
+            assert_eq!((r.apply_tree(tree), mode("brightness")), (1, n), "{path}");
+            assert!(r.names("/devices/platform/leds/leds/red", Some("leds")), "{path}, by its event");
+            assert!(!r.names("/devices/virtual/other", Some("misc")), "{path}, another device");
+        }
+        // Refused: a file for all to write, a disk's, and what is no device's file.
+        for (path, attribute, mode) in [
+            ("/sys/class/leds/red", "brightness", 0o666),
+            ("/sys/class/block/sda", "force_ro", 0o660),
+            ("/sys/devices/x/block/sda", "force_ro", 0o660),
+            ("/sys/kernel/ccci", "state", 0o660),
+            ("/sys/devices/../kernel", "x", 0o660),
+            ("/sys/class/leds/red", "../../../kernel/x", 0o660),
+        ] {
+            assert!(SysRule::new(path, attribute, own(mode)).is_err(), "{path} {attribute}");
+        }
+        let mut rules = Rules::default();
+        let mut warn = vec![];
+        let text = "/sys/class/leds/* brightness 0664 root root\n/sys/class/leds/* state 0666 root root\n\
+                    /sys/kernel/x y 0660 root root\n/sys/class/leds/* z 0660\n/sys/class/a b 9 root root\n\
+                    /sys/class/sensors/Two\\ Words enable 0660 root root\n";
+        rules.add(text, &Names::android(), &mut warn);
+        assert_eq!((rules.sys_len(), rules.sys_refused(), rules.len()), (2, 2, 0));
+        assert!(rules.1.iter().any(|r| r.path == "/sys/class/sensors/Two Words"));
+        assert_eq!(warn.len(), 1, "{warn:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

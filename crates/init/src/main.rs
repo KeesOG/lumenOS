@@ -21,6 +21,7 @@ mod health;
 mod keyguard;
 mod kmods;
 mod logsink;
+mod persist;
 mod pinscreen;
 mod propsvc;
 mod services;

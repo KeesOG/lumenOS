@@ -282,6 +282,12 @@ pub fn apply(msg: &[u8]) -> io::Result<Change> {
         }
         return Ok(Change::Firmware { name, devpath });
     }
+    // A device that came or got its driver has new files: the maker's daemon that drives it may use them (D144).
+    if matches!(get("ACTION").as_deref(), Some("add" | "bind" | "online"))
+        && let (Some(rules), Some(devpath)) = (crate::hal::RULES.get(), get("DEVPATH"))
+    {
+        rules.apply_sys(&devpath, get("SUBSYSTEM").as_deref());
+    }
     let kind = if get("SUBSYSTEM").as_deref() == Some("block") { lsys::S_IFBLK } else { lsys::S_IFCHR };
     match get("ACTION").as_deref() {
         Some("add") => Ok(if add(&get, kind)?.0 { Change::Add } else { Change::None }),

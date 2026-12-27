@@ -1039,3 +1039,16 @@ made up there and the page says so. **It is for trying Lumen only, and the phone
 is ever in a phone's program or image, and nothing is made slower, larger to attack or less strict on the phone for its
 sake. A change to shared code for it is compared on the phone, before and after (programs and late frames). Not chosen: a film of the
 phone; a remake in JavaScript, which would drift from the real one.
+
+**D144 · 2026-12-27 · A maker's drivers get the rights to their own files in /sys.** Maintainer chose it as a prompt. The
+`/sys` lines of the maker's ueventd files (391 of 393 phones have them) are applied: at start-up, and when a device
+appears. Not taken: a line that would let every program write (some 100 of 39,000), one for a disk (D115 holds those
+read-only), and one that is not a device's file. Attacker stopped (D90): a program with no hardware rights that would
+drive it through an open file. Not chosen: every line as Android takes it; none (lights and sensors of other phones
+may fail when their service runs without root).
+
+**D145 · 2026-12-27 · What a maker's driver keeps across a restart is kept.** Maintainer chose it as a prompt. Settings
+named `persist.vendor.*` are written to Lumen's encrypted data when they change and set again once it is open, before
+the maker's own set-up for open data. At most 256, root's file, each set checked against the maker's policy first
+(D82). No other `persist.*` is kept. Attacker weighed (D90): a driver that was taken over can leave a bad setting for
+the next start, in its maker's own names only. Not chosen: a clean start each time (drivers lose their calibration).

@@ -45,7 +45,7 @@ The load of 19 the kernel shows is 19 of the maker's kernel threads, asleep in a
 | B34 | `vendorrc` `sepolicy.rs` | Which programs are a driver's half: the label looked up before the cheap questions, twice for each service. | Fixed: cheap questions first, each asked once; a test holds it to the same answers |
 | B35 | `init` firmware | The vendor's folders replaced the platform's: 262 phones of the corpus leave `/vendor/firmware` out. `/vendor/etc/ueventd.rc` not read. | Built: both, tests |
 | B36 | `init` firmware | A driver that asks for firmware while the modules load waited until after the PIN. | Fixed: answered from when the partitions are mounted |
-| B37 | `init` shutdown | Overlays whose writable half is in /data (D114) kept /data in use at power-off: no clean end, key still loaded. | Built, test; to be seen on the phone |
+| B37 | `init` shutdown | Overlays whose writable half is in /data (D114) kept /data in use at power-off: no clean end, key still loaded. | Built, test. Not seen on the phone: its kernel keeps no log of the shutdown |
 | B38 | `init` PIN pad | Two thumbs: the second down before the first is up lost a digit. | Built, test |
 | B39 | `init` hardening | A maker's script could set the kernel's switches back (three makers in the corpus do). | Built: refused and logged. A maker's program running as root still can |
 | B40 | `init` device events | When events were lost only a line said so. | Built: the nodes are set from sysfs |
@@ -59,8 +59,8 @@ The load of 19 the kernel shows is 19 of the maker's kernel threads, asleep in a
 | B48 | `init` start-up | The vendor's setup (0.27 s) runs after the PIN though it needs nothing from /data. | Fixed: beside the PIN screen. Shell started 3.61 → 2.18 s, home 4.42 → 2.90 s after the kernel. The driver modules load on a thread too, in the scripts' order (test) |
 | B49 | `init` settled | Wi-Fi and sensors wait for all of a maker's one-shots and helpers, without an end; which one is not said. | Part: the log names the job waited for. Whether each service should wait only for its own driver: open |
 | B50 | `init` managers | After a manager's crash a HAL init started itself is not started again. | Built: ended and started again with their manager, as Android's do |
-| B51 | `init` ueventd | The maker's `/sys` permission lines (on 391 of 393 phones) are skipped: a HAL as `system` may not write its light or sensor files. | open, DECISION |
-| B52 | `init` properties | `persist.*` is lost at each start: a maker's daemon starts as on day one. | open, DECISION |
+| B51 | `init` ueventd | The maker's `/sys` permission lines (on 391 of 393 phones) are skipped: a HAL as `system` may not write its light or sensor files. | Built (D144): the lines for the drivers' own files are applied, not those open to every program or for a disk; tests, and read on all 393 phones of the corpus. The reference phone has none of the lights its lines name |
+| B52 | `init` properties | `persist.*` is lost at each start: a maker's daemon starts as on day one. | Fixed (D145): `persist.vendor.*` is kept on the encrypted data; tests. On the phone the Wi-Fi driver's chip number was written, and was there again after a restart |
 | B53 | `init` disk (fscrypt path) | The key goes into one thread's keyring: services would not have it. Never run on a phone. | Built: made before the first thread. No phone here encrypts by file |
 | B54 | `init` vendor | A vendor without VNDK (Pixel 6, 9 on Android 15+) stops the vendor's setup. | open, needs design |
 | B55 | `init` set-up mode | If the bridge ends in set-up mode the screen waits for ever. | Built: the bridge is started again while an image is waited for |

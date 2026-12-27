@@ -128,6 +128,8 @@ pub fn may_set(uid: u32, name: &str, value: &str) -> Result<(), u32> {
 pub struct Props {
     live: Option<props::Live>,
     pub changed: VecDeque<(String, String)>,
+    /// The maker's settings that outlive a restart (D145).
+    kept: crate::persist::Kept,
 }
 
 impl Default for Props {
@@ -138,7 +140,7 @@ impl Default for Props {
 
 impl Props {
     pub fn new() -> Props {
-        Props { live: None, changed: VecDeque::new() }
+        Props { live: None, changed: VecDeque::new(), kept: Default::default() }
     }
 
     /// Maps the area if it is not yet (it exists once the vendor's setup wrote it).
@@ -147,6 +149,13 @@ impl Props {
             self.live = props::Live::open(AREA).ok();
         }
         self.live.as_mut()
+    }
+
+    /// Data is open: the settings the maker's drivers kept take their values again, before the vendor's blocks for
+    /// open data run (as Android's `load_persist_props`). Returns how many.
+    pub fn take_kept(&mut self) -> usize {
+        let old = self.kept.open(std::path::Path::new(crate::persist::FILE));
+        old.iter().filter(|(k, v)| self.set(k, v).is_ok()).count()
     }
 
     pub fn get(&self, name: &str) -> Option<String> {
@@ -160,6 +169,7 @@ impl Props {
             return Err((code::READ_ONLY, format!("{name} is read-only")));
         }
         live.set(name, value).map_err(|e| (code::SET_FAILED, e.to_string()))?;
+        self.kept.set(name, value);
         self.changed.push_back((name.to_string(), value.to_string()));
         Ok(())
     }
