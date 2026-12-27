@@ -362,6 +362,8 @@ pub struct Ui<A: App> {
     /// Since when a box waits for its picture, and how long the last one did (ms).
     box_since: Option<f64>,
     box_waited: Option<f32>,
+    /// The renderer has layers left to paint ahead ([`Ui::waiting`]).
+    waits: bool,
     order: Vec<LayerId>,
     dirty: bool,
     built: bool,
@@ -452,6 +454,7 @@ impl<A: App> Ui<A> {
             groups: vec![],
             box_since: None,
             box_waited: None,
+            waits: false,
             order: vec![],
             dirty: true,
             built: false,
@@ -518,6 +521,7 @@ impl<A: App> Ui<A> {
     /// Tells the toolkit which hidden layers the renderer has not made ready yet ([`render::Renderer::waiting`],
     /// after each frame drawn): a group's fade and a colour change wait until theirs are (D36).
     pub fn waiting(&mut self, layers: &[LayerId]) {
+        self.waits = !layers.is_empty();
         for g in &mut self.groups {
             g.waiting = layers.contains(&g.id);
         }
@@ -1040,7 +1044,9 @@ impl<A: App> Ui<A> {
             }
         }
         let scrolled = std::mem::take(&mut self.scrolled);
-        let changed = moving || rebuilt || self.moved || scrolled;
+        // (Layers that wait to be painted ahead need frames to be painted in: without them they waited for the next
+        // touch, and the sky with them.)
+        let changed = moving || rebuilt || self.moved || scrolled || self.waits;
         self.moved = moving;
         changed
     }
@@ -3312,6 +3318,18 @@ mod tests {
         let mut u = Ui::new(app, [300.0, 500.0], 1.0, Mode::Beautiful);
         u.frame(0);
         u
+    }
+
+    #[test]
+    fn frames_go_on_while_layers_wait_to_be_painted_and_stop_after() {
+        let mut u = parts();
+        let still = |u: &mut Ui<Parts>, from: u64| (0..200).any(|k| !u.frame((from + k * 16) * MS));
+        assert!(still(&mut u, 1000));
+        let id = u.scene.layers().next().unwrap().0;
+        u.waiting(&[id]);
+        assert!(!still(&mut u, 5000));
+        u.waiting(&[]);
+        assert!(still(&mut u, 9000));
     }
 
     #[test]

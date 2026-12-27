@@ -15,7 +15,9 @@
     not(test),
     deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::arithmetic_side_effects)
 )]
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
@@ -167,6 +169,7 @@ fn flag(w: &str) -> Option<bool> {
 
 /// Sends one request to the service and returns its reply after `ok` (Err: the `error` text, or why it could not
 /// be asked).
+#[cfg(unix)]
 pub fn ask(request: &str) -> Result<String, String> {
     if request.len() >= MAX_REQUEST || request.contains('\n') {
         return Err("request too long".into());
@@ -182,6 +185,7 @@ pub fn ask(request: &str) -> Result<String, String> {
 
 /// Sends one request without waiting for the answer (the shell's frame loop, AUDIT FL3): the question's fd is
 /// watched, and what [`lsys::question::Question::read`] gives in the end goes to [`answer`].
+#[cfg(unix)]
 pub fn begin(request: &str) -> Result<lsys::question::Question, String> {
     if request.len() >= MAX_REQUEST || request.contains('\n') {
         return Err("request too long".into());

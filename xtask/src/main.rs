@@ -38,6 +38,7 @@ All commands:
                         target/lum/<id>.lum, for `lum install` (D86: the icon is checked here first)
   live <name>           D125: `app <name>`, installed through lum, again at each change of its sources; an open copy
                         saves and the new build goes on in its window (a phone in developer mode, approved for this PC)
+
   lum <dir> [-o out]    A3: app directory (manifest + bin/<arch>/main + assets) into a signed `.lum` (D54): read-only
                         ext4 image + dm-verity tree + footer, signed by .private/keys/developer.key; read back
   phone add|report|list  the firmware check for one phone, with a report for an issue (`cargo xtask phone`)
@@ -234,12 +235,18 @@ fn check() -> R<()> {
         ),
     }
     // The virtual phone (AUDIT U12): the generic-kernel path, where its kernel and modules were fetched.
-    if virt::parts_present() {
-        let me = env::current_exe().map_err(|e| e.to_string())?;
-        quiet("virt", Command::new(me).arg("virt"))?;
-    } else {
+    // Beside it, the browser's Lumen (D143) still compiles: other targets than the phone's, so neither waits long.
+    let me = env::current_exe().map_err(|e| e.to_string())?;
+    let phone = virt::parts_present();
+    if !phone {
         println!("check: the virtual phone was not run (its parts are not here: crates/corpus/virt-fetch.sh)");
     }
+    let mut browser = Command::new("cargo");
+    std::thread::scope(|s| {
+        let virt = s.spawn(|| if phone { quiet("virt", Command::new(me).arg("virt")) } else { Ok(()) });
+        let web = quiet("clippy-web", &mut browser);
+        virt.join().map_err(|_| "virt: the check itself broke off".to_string())?.and(web)
+    })?;
     println!("check: ok");
     Ok(())
 }

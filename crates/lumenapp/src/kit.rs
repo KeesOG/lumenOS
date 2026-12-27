@@ -826,52 +826,124 @@ impl<M: Clone> Screen<M> {
     }
 }
 
-/// Runs the app until its window is closed.
-pub fn run<A: App>(name: &str, mut a: A) -> io::Result<()> {
-    let mut app = crate::App::connect(name)?;
-    let mut screen = Screen::default();
-    // No folder (a run outside an installed app), or nothing saved: as it is.
-    if let Ok(Some(b)) = crate::data::read(STATE, STATE_MAX) {
-        a.restore(&b);
-    }
-    loop {
-        let v = a.view(app.size());
-        if screen.show(&mut app, v)? > 0 {
-            app.commit()?;
+/// A running app, moved on one event at a time ([`run`] does it in a loop).
+pub struct Opened<A: App> {
+    name: String,
+    a: A,
+    app: crate::App,
+    screen: Screen<A::Msg>,
+}
+
+impl<A: App> Opened<A> {
+    /// Connects and takes up what an earlier run saved.
+    pub fn new(name: &str, mut a: A) -> io::Result<Self> {
+        let app = crate::App::connect(name)?;
+        // No folder (a run outside an installed app), or nothing saved: as it is.
+        if let Ok(Some(b)) = crate::data::read(STATE, STATE_MAX) {
+            a.restore(&b);
         }
-        let e = app.wait()?;
-        let mut sys = Sys { app: &mut app, keys: &screen.keys };
+        Ok(Opened { name: name.into(), a, app, screen: Screen::default() })
+    }
+
+    /// Shows the screen for the state as it is now: what differs is sent.
+    pub fn show(&mut self) -> io::Result<()> {
+        let v = self.a.view(self.app.size());
+        if self.screen.show(&mut self.app, v)? > 0 {
+            self.app.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Waits for what happens next and lets the app answer; false when its window was closed.
+    pub fn step(&mut self) -> io::Result<bool> {
+        let e = self.app.wait()?;
+        let mut sys = Sys { app: &mut self.app, keys: &self.screen.keys };
         match e {
-            Event::Close => return Ok(()),
+            Event::Close => return Ok(false),
             // A tap on something that went meanwhile means nothing.
             Event::Tapped(n) => {
-                if let Some(m) = screen.taps.get(&n).cloned() {
-                    a.update(m, &mut sys)?;
+                if let Some(m) = self.screen.taps.get(&n).cloned() {
+                    self.a.update(m, &mut sys)?;
                 }
             }
             e => {
                 let hidden = matches!(e, Event::Hidden);
-                a.event(e, &mut sys)?;
-                if hidden && let Some(b) = a.save() {
-                    let kept = if b.len() <= STATE_MAX {
-                        crate::data::write(STATE, &b)
-                    } else {
-                        Err(io::Error::other(format!("{} KiB is more than the kit keeps", b.len() / 1024)))
-                    };
-                    if let Err(e) = kept {
-                        eprintln!("{name}: its state is not kept: {e}");
-                    }
+                self.a.event(e, &mut sys)?;
+                if hidden {
+                    self.keep();
                 }
             }
+        }
+        Ok(true)
+    }
+
+    fn keep(&self) {
+        let Some(b) = self.a.save() else { return };
+        let kept = if b.len() <= STATE_MAX {
+            crate::data::write(STATE, &b)
+        } else {
+            Err(io::Error::other(format!("{} KiB is more than the kit keeps", b.len() / 1024)))
+        };
+        if let Err(e) = kept {
+            eprintln!("{}: its state is not kept: {e}", self.name);
+        }
+    }
+}
+
+/// Runs the app until its window is closed.
+pub fn run<A: App>(name: &str, a: A) -> io::Result<()> {
+    let mut o = Opened::new(name, a)?;
+    loop {
+        o.show()?;
+        if !o.step()? {
+            return Ok(());
         }
     }
 }
 
 /// [`run`] for an app's `main`: says what went wrong and ends.
+#[cfg(unix)]
 pub fn main<A: App>(name: &str, a: A) {
     if let Err(e) = run(name, a) {
         eprintln!("{name}: {e}");
         std::process::exit(1);
+    }
+}
+
+/// In the browser (the page's own project) an app's `main` only hands the app over: the page's frames move it on.
+#[cfg(not(unix))]
+pub fn main<A: App + 'static>(name: &str, a: A) {
+    match Opened::new(name, a) {
+        Ok(o) => STARTED.set(Some(Box::new(o))),
+        Err(e) => println!("{name}: {e}"),
+    }
+}
+
+#[cfg(not(unix))]
+thread_local! {
+    /// The app [`main`] was last called for.
+    pub static STARTED: std::cell::Cell<Option<Box<dyn Program>>> = const { std::cell::Cell::new(None) };
+}
+
+/// An app of any kind, moved on by the page.
+#[cfg(not(unix))]
+pub trait Program {
+    /// Takes in all that has come, then shows what changed; false when it ended.
+    fn turn(&mut self) -> bool;
+}
+
+#[cfg(not(unix))]
+impl<A: App> Program for Opened<A> {
+    fn turn(&mut self) -> bool {
+        let mut changed = self.screen.top.is_empty();
+        loop {
+            match self.step() {
+                Ok(true) => changed = true,
+                Ok(false) => return false,
+                // Nothing more has come (a queue in memory cannot fail in another way).
+                Err(_) => return !changed || self.show().is_ok(),
+            }
+        }
     }
 }
 

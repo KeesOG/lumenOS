@@ -103,6 +103,6 @@ impl App for Calc {
     }
 }
 
-fn main() {
+pub fn main() {
     lumenapp::kit::main("calculator", Calc::new());
 }

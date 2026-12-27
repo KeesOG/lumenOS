@@ -1031,3 +1031,11 @@ task file says what the audit found, also when that is nothing. The rule stands 
 may write its own page title (V1 step 5 part 5), so its page no longer proves its name. The switcher draws each app's
 installed icon and name over its card; the app cannot reach or change them. Attacker stopped (D90): an app that poses
 as another. Not chosen: the real name on every page beside the app's title (noise in every honest app); no own titles.
+
+**D143 · 2026-12-27 · Lumen in the browser, on its own page.** Maintainer asked for it: anyone can use Lumen at
+lumen.keesog.com. It is the shell and its apps as they are, built as WebAssembly and drawn with WebGL 2 (`the page's own project`,
+`the page`), never a copy made for the page. What a browser cannot have (kernel, sandboxes, Wi-Fi, encryption) is
+made up there and the page says so. **It is for trying Lumen only, and the phone comes first:** nothing made for the browser
+is ever in a phone's program or image, and nothing is made slower, larger to attack or less strict on the phone for its
+sake. A change to shared code for it is compared on the phone, before and after (programs and late frames). Not chosen: a film of the
+phone; a remake in JavaScript, which would drift from the real one.

@@ -580,6 +580,9 @@ impl Cached {
 struct Page {
     tex: GLuint,
     fbo: GLuint,
+    /// For groups only: a group is painted from its members' slots, and reading a texture while painting into it is
+    /// undefined (WebGL refuses the draw; a phone's GPU may do anything), so the two never share a page.
+    groups: bool,
     /// Shelf packing: the free spot on the current shelf, and that shelf's height.
     x: i32,
     y: i32,
@@ -1340,12 +1343,14 @@ impl Gles {
         }
         // Short layers share pages however wide (a label across the screen); a page is one render pass for them all.
         let cc = if w <= PAGE - 2 && h <= SHARED_MAX {
-            let found = self.pages.iter_mut().enumerate().find_map(|(i, p)| p.place(w, h).map(|xy| (i, xy)));
+            let groups = matches!(l.paint(), Paint::Group);
+            let mut fit = self.pages.iter_mut().enumerate().filter(|(_, p)| p.groups == groups);
+            let found = fit.find_map(|(i, p)| p.place(w, h).map(|xy| (i, xy)));
             let (i, (x, y)) = match found {
                 Some(at) => at,
                 None => {
                     let (tex, fbo) = self.target(PAGE, PAGE)?;
-                    let mut p = Page { tex, fbo, x: 1, y: 1, shelf: 0, free: vec![] };
+                    let mut p = Page { tex, fbo, groups, x: 1, y: 1, shelf: 0, free: vec![] };
                     let Some(xy) = p.place(w, h) else {
                         free(&self.gl, tex, fbo);
                         return Err(format!("a {w}x{h} layer does not fit an empty page"));

@@ -1,5 +1,5 @@
 [toolchain]
 # Pinned (S18): the same compiler for everyone, so a signed program can be rebuilt bit for bit.
 channel = "1.100.1"
-targets = ["aarch64-linux-android", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-gnu", "aarch64-unknown-none-softfloat"]
+targets = ["aarch64-linux-android", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-gnu", "aarch64-unknown-none-softfloat", "wasm32-wasip1"]
 components = ["clippy", "rustfmt"]

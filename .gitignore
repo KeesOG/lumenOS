@@ -3,3 +3,6 @@
 *.img
 *.img.zst
 .claude/settings.local.json
+# Built by `the page's build`
+/the page
+/the page

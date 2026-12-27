@@ -8,9 +8,11 @@
 
 pub mod codes;
 pub mod decode;
+#[cfg(unix)]
 pub mod evdev;
 pub mod resample;
 mod steady;
+#[cfg(unix)]
 pub mod uinput;
 
 pub use decode::{Point, Protocol, Touch};
@@ -68,6 +70,7 @@ pub trait Input: Send {
 }
 
 /// The input of this device: evdev, with touch mapped onto a `display`-sized screen.
+#[cfg(unix)]
 pub fn open(display: (u32, u32)) -> io::Result<Box<dyn Input>> {
     Ok(Box::new(evdev::Evdev::open(display)?))
 }

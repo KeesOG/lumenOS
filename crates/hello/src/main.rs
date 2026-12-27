@@ -79,7 +79,7 @@ impl App for Hello {
     }
 }
 
-fn main() {
+pub fn main() {
     lumenapp::kit::main("hello", Hello { count: 0, step: 1 });
 }
 

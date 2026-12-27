@@ -8,7 +8,9 @@
 pub mod data;
 
 use appproto::{Conn, Got, Msg};
-use std::os::fd::{FromRawFd, OwnedFd};
+#[cfg(unix)]
+use std::os::fd::FromRawFd;
+use std::os::fd::OwnedFd;
 
 /// The descriptor the system hands every app its connection on.
 pub const CONNECTION_FD: i32 = 3;
@@ -108,6 +110,27 @@ pub const EVENT_SHOWN: u32 = 8;
 /// [`lumen_ask`]'s kinds (schema/app.schema `Ask`).
 pub const ASK_FILE: u8 = 1;
 
+/// The connection the system handed this process at its start.
+#[cfg(unix)]
+fn handed() -> Option<Conn> {
+    // A syscall the app's filter refuses is logged by number before the app ends (D38).
+    lsys::sandbox::report_violations();
+    // SAFETY: the system installed this descriptor before exec (a socket, checked first); nothing else owns it.
+    is_socket(CONNECTION_FD).then(|| Conn::from_fd(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) }))
+}
+
+#[cfg(not(unix))]
+thread_local! {
+    /// In the browser (the page's own project) the shell puts the next app's connection here before it starts it.
+    pub static HANDED: std::cell::Cell<Option<Conn>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(not(unix))]
+fn handed() -> Option<Conn> {
+    HANDED.take()
+}
+
+#[cfg(unix)]
 fn is_socket(fd: i32) -> bool {
     unsafe extern "C" {
         fn fstat(fd: i32, st: *mut u8) -> i32;
@@ -151,15 +174,9 @@ fn status(r: std::io::Result<()>) -> i32 {
 /// `name` points at `len` readable bytes (or is NULL with `len` 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lumen_connect(name: *const u8, len: usize) -> *mut LumenApp {
-    // A syscall the app's filter refuses is logged by number before the app ends (D38).
-    lsys::sandbox::report_violations();
     // SAFETY: the caller's promise.
     let Some(name) = (unsafe { text(name, len) }) else { return std::ptr::null_mut() };
-    if !is_socket(CONNECTION_FD) {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: the system installed this descriptor before exec (a socket, checked above); nothing else owns it.
-    let conn = Conn::from_fd(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) });
+    let Some(conn) = handed() else { return std::ptr::null_mut() };
     if conn.send(&Msg::Hello(appproto::Hello { protocol: appproto::PROTOCOL, name })).is_err() {
         return std::ptr::null_mut();
     }

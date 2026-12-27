@@ -105,6 +105,14 @@ macro_rules! fns {
                     unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($t),*) $(-> $r)?>(p) }
                 }, )* })
             }
+
+            /// In the browser (the page's own project): the page's own functions of these names, which call WebGL 2.
+            #[cfg(target_family = "wasm")]
+            fn imported() -> Self {
+                #[link(wasm_import_module = "gl")]
+                unsafe extern "C" { $( fn $name($($a: $t),*) $(-> $r)?; )* }
+                Self { $( $name, )* }
+            }
         }
     };
 }
@@ -277,6 +285,19 @@ fn android_prop(name: &str) -> Option<String> {
 }
 
 impl Context {
+    /// The canvas's own context: the page made it, and it is always current.
+    #[cfg(target_family = "wasm")]
+    pub fn page() -> Self {
+        Self {
+            gl: Gl::imported(),
+            driver: "WebGL 2".into(),
+            egl_extensions: String::new(),
+            egl: Egl::imported(),
+            dpy: std::ptr::null_mut(),
+            _p: std::marker::PhantomData,
+        }
+    }
+
     /// Loads the device's driver and makes a GLES 3 context current on this thread.
     pub fn headless() -> Result<Self, String> {
         let (egl_path, gles_path) = find_driver()?;

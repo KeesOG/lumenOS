@@ -81,6 +81,6 @@ impl App for Notes {
     }
 }
 
-fn main() {
+pub fn main() {
     lumenapp::kit::main("notes", Notes { tab: 0, sheet: false, menu: None, notes: (1..21).collect(), next: 21 });
 }

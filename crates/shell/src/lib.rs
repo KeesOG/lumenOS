@@ -1,6 +1,7 @@
 //! Lumen's shell (M1) as a library: the home screen app and its setup, shared by the shell on the phone and the
 //! simulator window on the PC (D12: the same code in both).
 
+#[cfg(unix)]
 pub mod appdlink;
 pub mod budget;
 pub mod cards;
@@ -10,11 +11,13 @@ pub mod keyboard;
 pub mod life;
 pub mod quick;
 /// Starting an app in its sandbox: appd's (D50 (2)); the shell uses it itself only for `--app` dev runs and the PC.
+#[cfg(unix)]
 pub use appd::launch;
 pub mod remote;
 pub mod sky;
 pub mod sleep;
 pub mod sun;
+#[cfg(unix)]
 pub mod surface;
 pub mod switcher;
 pub mod system;

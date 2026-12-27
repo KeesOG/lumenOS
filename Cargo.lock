@@ -2902,6 +2902,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "web"
+version = "0.1.0"
+dependencies = [
+ "appproto",
+ "battery",
+ "gles",
+ "input",
+ "lsys",
+ "lumenapp",
+ "lumenc",
+ "lumicon",
+ "pinproto",
+ "place",
+ "render",
+ "shell",
+ "style",
+ "ui",
+ "wifiproto",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"

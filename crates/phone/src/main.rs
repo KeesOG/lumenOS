@@ -89,6 +89,6 @@ impl App for Phone {
     }
 }
 
-fn main() {
+pub fn main() {
     lumenapp::kit::main("phone", Phone::default());
 }

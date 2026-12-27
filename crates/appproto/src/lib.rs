@@ -11,12 +11,19 @@
 /// appd's protocol (D50 (2)), generated from `schema/appd.schema`: `appd::Msg` over the same [`Conn`].
 #[rustfmt::skip]
 pub mod appd;
+#[cfg(unix)]
+pub mod conn;
+/// In the browser (the page's own project) an app runs beside the shell in one program: a queue in memory, no socket.
+#[cfg(not(unix))]
+#[path = "conn_memory.rs"]
 pub mod conn;
 #[rustfmt::skip]
 pub mod msgs;
 pub mod wire;
 
-pub use conn::{Conn, Got, Listener, Peer};
+pub use conn::{Conn, Got};
+#[cfg(unix)]
+pub use conn::{Listener, Peer};
 pub use msgs::*;
 
 /// A protocol's message set (each generated `Msg` is one): what [`Conn`] sends and reads.

@@ -12,19 +12,13 @@ description = "Lumen's shell (M1): the home screen on the UI toolkit (D32), driv
 dev = []
 
 [dependencies]
-appd = { path = "../appd" }
 appproto = { path = "../appproto" }
 battery = { path = "../battery" }
-dmabuf = { path = "../dmabuf" }
 gles = { path = "../gles" }
 input = { path = "../input" }
 lsys = { path = "../lsys" }
 pngw = { path = "../pngw" }
-power = { path = "../power" }
 render = { path = "../render" }
-screen = { path = "../screen" }
-shotproto = { path = "../shotproto" }
-sensors = { path = "../sensors" }
 text = { path = "../text" }
 wifiproto = { path = "../wifiproto" }
 health = { path = "../health" }
@@ -33,6 +27,15 @@ place = { path = "../place" }
 lumicon = { path = "../lumicon" }
 style = { path = "../style" }
 ui = { path = "../ui" }
+
+# Not in the browser (the page's own project): what starts apps, and the phone's own parts.
+[target.'cfg(unix)'.dependencies]
+dmabuf = { path = "../dmabuf" }
+sensors = { path = "../sensors" }
+screen = { path = "../screen" }
+power = { path = "../power" }
+appd = { path = "../appd" }
+shotproto = { path = "../shotproto" }
 
 [lints]
 workspace = true

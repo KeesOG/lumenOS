@@ -14,6 +14,7 @@ pub mod ids {
 }
 pub mod initlink;
 pub mod kcrypt;
+#[cfg(unix)]
 pub mod question;
 pub mod sandbox;
 
@@ -49,6 +50,7 @@ pub unsafe fn ioctl_ptr<T>(fd: RawFd, req: u64, arg: *mut T) -> io::Result<i32> 
 
 /// Opens `path` for reading only if it is a plain file: a link in its last part is refused, a pipe or device
 /// is neither waited for nor read. For files that a less trusted program could have put there.
+#[cfg(unix)]
 pub fn open_plain(path: &std::path::Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     const O_NONBLOCK: i32 = 0o4000;
@@ -61,6 +63,7 @@ pub fn open_plain(path: &std::path::Path) -> io::Result<std::fs::File> {
 /// as a folder that is no link, the file as [`open_plain`] opens one. `root` is a place only Lumen makes (a
 /// mount point); `parts` are the names below it, where another program may write and could have put a link
 /// in a folder's place to lead the reader elsewhere.
+#[cfg(unix)]
 pub fn open_plain_under(root: &std::path::Path, parts: &[&str]) -> io::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
@@ -90,6 +93,7 @@ pub fn open_plain_under(root: &std::path::Path, parts: &[&str]) -> io::Result<st
 }
 
 /// [`open_plain_under`], then the whole file when it is at most `most` bytes (an error past that).
+#[cfg(unix)]
 pub fn read_plain_under(root: &std::path::Path, parts: &[&str], most: u64) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut out = Vec::new();
@@ -128,6 +132,7 @@ pub fn tcp_keepalive(fd: &impl std::os::fd::AsRawFd, idle: u32, every: u32, trie
 }
 
 /// [`open_plain`], then the whole file when it is at most `most` bytes (an error past that).
+#[cfg(unix)]
 pub fn read_plain(path: &std::path::Path, most: u64) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut out = Vec::new();
@@ -348,6 +353,7 @@ pub struct Writable {
 }
 
 /// Lifts the kernel's read-only hold on block device `path` for as long as the result lives.
+#[cfg(unix)]
 pub fn block_writable(path: &str) -> io::Result<Writable> {
     use std::os::unix::fs::FileTypeExt;
     if !std::fs::metadata(path)?.file_type().is_block_device() || !block_is_read_only(path)? {
@@ -687,6 +693,7 @@ pub const S_IFSOCK: u32 = 0o140_000;
 /// `O_PATH|O_NOFOLLOW` (a symlink is opened as itself; a device is not opened), its type checked on that handle,
 /// and the change made through `/proc/self/fd/N`, which names the opened inode whatever the path names by then.
 /// `kinds` lists the allowed file types (`S_IFCHR`, …); empty allows any but a symlink, which is always refused.
+#[cfg(unix)]
 pub fn set_owner_mode(
     path: &str,
     uid: Option<u32>,
@@ -755,6 +762,7 @@ unsafe extern "C" {
     fn bind(fd: i32, addr: *const c_void, len: u32) -> i32;
     fn setsockopt(fd: i32, level: i32, name: i32, val: *const c_void, len: u32) -> i32;
     fn getsockopt(fd: i32, level: i32, name: i32, val: *mut c_void, len: *mut u32) -> i32;
+    #[cfg(unix)]
     #[link_name = "open"]
     fn c_open(path: *const c_char, flags: i32, ...) -> i32;
     fn recvfrom(fd: i32, buf: *mut c_void, len: usize, flags: i32, from: *mut c_void, fromlen: *mut u32) -> isize;
@@ -827,6 +835,7 @@ pub fn uevent_socket() -> io::Result<std::os::fd::OwnedFd> {
 
 /// A Unix socket of `kind` (`SOCK_STREAM` 1, `SOCK_DGRAM` 2, `SOCK_SEQPACKET` 5) bound at `path`, close-on-exec.
 /// Not listening: the program that gets it decides (as Android's init hands sockets to services).
+#[cfg(unix)]
 pub fn unix_socket(kind: i32, path: &std::path::Path) -> io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
@@ -920,11 +929,20 @@ pub fn boottime() -> std::time::Duration {
 
 /// CLOCK_MONOTONIC in nanoseconds since boot: the clock evdev stamps events with after EVIOCSCLOCKID, and the one
 /// frame times are compared against.
+#[cfg(unix)]
 pub fn monotonic_ns() -> u64 {
     let mut ts = [0i64; 2];
     // SAFETY: valid out pointer; CLOCK_MONOTONIC (1) always exists.
     unsafe { clock_gettime(1, &mut ts) };
     ts[0] as u64 * 1_000_000_000 + ts[1] as u64
+}
+
+/// In the browser (the page's own project): the page's clock, from the first question on.
+#[cfg(not(unix))]
+pub fn monotonic_ns() -> u64 {
+    static FROM: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    // Never 0: some callers read that as "not yet".
+    u64::try_from(FROM.get_or_init(std::time::Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX).saturating_add(1)
 }
 
 unsafe extern "C" {

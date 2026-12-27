@@ -116,6 +116,6 @@ impl App for Messages {
     }
 }
 
-fn main() {
+pub fn main() {
     lumenapp::kit::main("messages", Messages::default());
 }

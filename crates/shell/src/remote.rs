@@ -231,6 +231,25 @@ impl Default for Tree {
     }
 }
 
+/// Pixels a surface may have each way, and in all (a 4K frame: 32 MiB per buffer).
+pub const MAX_SIDE: u32 = 4096;
+pub const MAX_PIXELS: u64 = 8_388_608;
+
+/// Checks a Surface request's size: `None` for 0 x 0 (no surface).
+pub fn size(width: u32, height: u32) -> Result<Option<(u32, u32)>, String> {
+    match (width, height) {
+        (0, 0) => Ok(None),
+        (w, h)
+            if (1..=MAX_SIDE).contains(&w)
+                && (1..=MAX_SIDE).contains(&h)
+                && u64::from(w) * u64::from(h) <= MAX_PIXELS =>
+        {
+            Ok(Some((w, h)))
+        }
+        (w, h) => Err(format!("surface {w} x {h} is out of range")),
+    }
+}
+
 impl Tree {
     fn node(&mut self, id: u32) -> Result<&mut Node, String> {
         self.nodes.get_mut(&id).ok_or_else(|| format!("no node {id}"))
@@ -352,7 +371,7 @@ impl Tree {
                 let n = self.node(st.id)?;
                 (n.disabled, n.selected) = (st.disabled, st.selected);
             }
-            Msg::Surface(f) => self.node(f.id)?.surface = crate::surface::size(f.width, f.height)?,
+            Msg::Surface(f) => self.node(f.id)?.surface = size(f.width, f.height)?,
             Msg::Commit(_) => {
                 self.shown = Rc::new(self.nodes.clone());
                 self.commits = self.commits.wrapping_add(1);

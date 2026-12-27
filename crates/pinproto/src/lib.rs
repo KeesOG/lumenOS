@@ -20,7 +20,9 @@
     not(test),
     deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::arithmetic_side_effects)
 )]
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
@@ -183,6 +185,7 @@ impl Reply {
 
 /// Asks init without waiting for the answer (the shell's frame loop, AUDIT FL3): the question's fd is watched, and
 /// what [`lsys::question::Question::read`] gives in the end goes to [`Reply::parse`].
+#[cfg(unix)]
 pub fn begin(r: &Request) -> std::io::Result<lsys::question::Question> {
     let mut line = r.line();
     let q = lsys::question::Question::ask(SOCKET, &line, MAX_REPLY as usize);
@@ -191,6 +194,7 @@ pub fn begin(r: &Request) -> std::io::Result<lsys::question::Question> {
 }
 
 /// Asks init and waits for the answer (the shell's side, before its first frame; tools).
+#[cfg(unix)]
 pub fn ask(r: &Request) -> Reply {
     let go = || -> std::io::Result<Vec<u8>> {
         let mut s = UnixStream::connect(SOCKET)?;

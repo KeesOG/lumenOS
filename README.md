@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <b><a href="https://lumen.keesog.com">Website</a></b> ·
+  <b><a href="https://lumen.keesog.com">Use it in your browser</a></b> ·
   <a href="#what-works-today">What works</a> ·
-  <a href="#try-it-on-your-pc">Try it</a> ·
+  <a href="#try-it">Try it</a> ·
   <a href="#questions">Questions</a>
 </p>
 
@@ -46,9 +46,12 @@
 | Switching between apps, app cards on the home screen | Typing inside apps |
 | 7 small apps, among them Calculator, Reader and a game | An app store |
 
-## Try it on your PC
+## Try it
 
-Use the home screen in a window on Linux, no phone needed. You need [Rust](https://rustup.rs).
+**[In your browser](https://lumen.keesog.com):** the real screen and apps, on a PC or a phone, nothing to install. What lies
+under the screen, such as Wi-Fi and encryption, is made up there.
+
+**From the source,** in a window on Linux. You need [Rust](https://rustup.rs).
 
 ```sh
 git clone https://github.com/KeesOG/lumenOS && cd lumenOS

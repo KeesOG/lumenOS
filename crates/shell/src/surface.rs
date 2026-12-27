@@ -6,14 +6,12 @@
 //! else sealed shared memory whose frames are copied into a texture (D65). Neither can shrink or grow under us. A
 //! dma-buf goes back to the app only with a fence: the GPU may still be reading it for frames already sent.
 
+pub use crate::remote::size;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::rc::Rc;
 
-/// Pixels a surface may have each way, and in all (a 4K frame: 32 MiB per buffer).
-pub const MAX_SIDE: u32 = 4096;
-pub const MAX_PIXELS: u64 = 8_388_608;
 /// Surfaces one app may have at a time.
 pub const MAX_SURFACES: usize = 4;
 
@@ -138,21 +136,6 @@ pub struct Release {
     pub id: u32,
     pub buffer: u8,
     pub gpu: bool,
-}
-
-/// Checks a Surface request's size: `None` for 0 x 0 (no surface).
-pub fn size(width: u32, height: u32) -> Result<Option<(u32, u32)>, String> {
-    match (width, height) {
-        (0, 0) => Ok(None),
-        (w, h)
-            if (1..=MAX_SIDE).contains(&w)
-                && (1..=MAX_SIDE).contains(&h)
-                && u64::from(w) * u64::from(h) <= MAX_PIXELS =>
-        {
-            Ok(Some((w, h)))
-        }
-        (w, h) => Err(format!("surface {w} x {h} is out of range")),
-    }
 }
 
 impl Surfaces {
