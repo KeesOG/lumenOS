@@ -18,6 +18,11 @@
   <a href="#write-an-app">Write an app</a>
 </p>
 
+<p align="center">
+  <sub>Written in <b>Rust</b> 98.3% · <b>ARM assembly</b> 0.7% (ten hand-written NEON loops) · <b>C</b> 0.4% ·
+  Python and shell 0.6%. GitHub's bar shows the small ones as "Other"</sub>
+</p>
+
 > [!IMPORTANT]
 > **LumenOS (Lumen for short) is early.** It runs as the installed system on one reference phone and starts on a
 > virtual phone. It cannot make calls yet and is not ready for daily use. This page keeps what works and what is
@@ -190,10 +195,10 @@ The maker's drivers are closed code that Lumen can fence in but not fix.
 
 | Language | Share of the code | What it is |
 |---|---|---|
-| Rust | about 98.9% | everything, from the first process to the apps |
+| Rust | about 98.3% | everything, from the first process to the apps |
+| Assembly (ARM NEON) | about 0.7% | ten hot loops (glyphs, icons, the light, the sky), in `crates/*/src/neon/*.S`, each with a Rust twin that tests compare it to |
 | C | about 0.4% | the header and example for apps written in C |
-| Assembly (ARM NEON) | about 0.3% | five hot loops (glyphs, icons, the light, the sky), in `crates/*/src/neon/*.S`, each with a Rust twin that tests compare it to |
-| Shell, Python | about 0.4% | the set-up script and the scripts that fetch other phones' files for the tests |
+| Python, Shell | about 0.6% | the set-up script and the scripts that fetch other phones' files for the tests |
 
 The design as one story: [docs/DESIGN.md](docs/DESIGN.md). The reason behind each choice, numbered:
 [docs/DECISIONS.md](docs/DECISIONS.md).
