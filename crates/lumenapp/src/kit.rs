@@ -230,6 +230,31 @@ pub fn main_button<M>(words: impl Into<String>, m: M) -> View<M> {
     b.fill(Role::Accent, Radius::Full).on_tap(m)
 }
 
+/// How high a [`bar`] is, in units.
+pub const BAR: f32 = 64.0;
+
+/// A glass bar: its parts side by side, 64 units high. What scrolls behind it shows through, blurred, and its tint
+/// keeps the words on it readable over anything (they take one colour, whatever they ask for; a filled button on it
+/// keeps its own). A finger on it does not reach what is behind. Give it to [`under_bars`].
+pub fn bar<M>(parts: Vec<View<M>>) -> View<M> {
+    let b = row(parts).cross(Cross::Center).height(Size::Fixed(BAR)).spacing(10.0);
+    b.padding_each(20.0, 8.0, 8.0, 8.0).fill(Role::Bar, Radius::Full)
+}
+
+/// A page whose content scrolls under its bars: a glass bar at the top, one at the foot, or both. At either end of
+/// the content the bar there covers nothing. A bar of the app's own may have any fixed height.
+pub fn under_bars<M>(top: Option<View<M>>, content: Vec<View<M>>, bottom: Option<View<M>>) -> View<M> {
+    let room = |b: &Option<View<M>>| match b.as_ref().map(|b| b.props.layout) {
+        Some(l) if l.height_kind == 1 => l.height + 12.0,
+        Some(_) => BAR + 12.0,
+        None => 0.0,
+    };
+    let page = column(content).spacing(14.0).padding_each(0.0, room(&top), 0.0, room(&bottom)).scroll().grow(1.0);
+    // (The room between the bars is nobody's: a finger there is on the content.)
+    let bars = [top, Some(spacer()), bottom].into_iter().flatten().collect();
+    stack(vec![page, column(bars).grow(1.0)]).cross(Cross::Stretch).grow(1.0)
+}
+
 impl<M> View<M> {
     /// Who this is among its siblings, so that it is moved and changed instead of made anew. Unique in the app for
     /// what [`Sys::node`] looks up.
@@ -711,6 +736,20 @@ mod tests {
         // Another meaning of the same button: no edit, the new message.
         assert!(edits(&mut s, &mut t, v(1, 7)).is_empty());
         assert_eq!(s.taps.values().copied().collect::<Vec<_>>(), [7]);
+    }
+
+    #[test]
+    fn a_page_leaves_room_for_the_bars_it_has() {
+        let pads = |top: bool, foot: Option<f32>| {
+            let foot = foot.map(|h| bar::<u8>(vec![]).height(Size::Fixed(h)));
+            let v = under_bars(top.then(|| bar(vec![])), vec![text("words")], foot);
+            let p = v.children[0].props.layout;
+            assert_eq!(p.scroll, 1);
+            (p.padding[1], p.padding[3], v.children[1].children.len())
+        };
+        assert_eq!(pads(true, None), (BAR + 12.0, 0.0, 2));
+        assert_eq!(pads(true, Some(80.0)), (BAR + 12.0, 92.0, 3));
+        assert_eq!(pads(false, None), (0.0, 0.0, 1));
     }
 
     #[test]

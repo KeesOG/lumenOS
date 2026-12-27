@@ -462,6 +462,8 @@ struct Cached {
     mode: Mode,
     /// The paint's size (layer box + margins) in pixels: the part of the texture that holds it.
     used: [f32; 2],
+    /// Where the slot starts in the paint, in texels: not 0 for a paint too big to keep whole ([`Gles::window`]).
+    off: [f32; 2],
     /// The light a glass pane's stand-in was painted under ([`FS_CARD`], `u_lit`).
     lit: [f32; 2],
 }
@@ -708,6 +710,10 @@ struct Compose {
     verts: Vec<f32>,
 }
 
+/// The longest side of a layer kept whole, in texels (or the GPU's largest texture, if that is less): more than any
+/// phone's screen; a longer one keeps a window of itself, so no app can ask for more memory than that.
+const LONGEST: i32 = 4096;
+
 /// The GLES 3.0 renderer. Belongs to the thread of its GL context.
 pub struct Gles {
     gl: Gl,
@@ -746,6 +752,9 @@ pub struct Gles {
     used: f32,
     /// The scene's light in the frame being drawn (D121): glass stand-ins are painted with their rim lit by it.
     light: [f32; 2],
+    /// The longest side of a slot, in texels ([`LONGEST`]), and the screen's size in the frame being drawn.
+    limit: i32,
+    screen: [f32; 2],
 }
 
 /// What a frame can do and still be on time (D36), in screens of fresh painting: layers that don't show yet are
@@ -910,6 +919,11 @@ impl Gles {
             vbo,
             verts: vec![],
         };
+        let mut largest = 0;
+        // SAFETY: GL call on the current context, writing one integer to a local.
+        unsafe { (gl.glGetIntegerv)(c::MAX_TEXTURE_SIZE, &mut largest) };
+        // (No less than GLES 3.0 promises, whatever a driver says.)
+        let largest = largest.max(2048);
         Ok(Gles {
             gl,
             vao,
@@ -938,6 +952,8 @@ impl Gles {
             starved: 0,
             used: 0.0,
             light: crate::LIGHT,
+            limit: LONGEST.min(largest),
+            screen: [0.0; 2],
         })
     }
 
@@ -963,6 +979,12 @@ impl Gles {
         self.edge_shader = on;
     }
 
+    /// For tests: layers longer than `texels` keep only a window of themselves.
+    #[doc(hidden)]
+    pub fn longest(&mut self, texels: i32) {
+        self.limit = texels;
+    }
+
     /// Cached textures held now.
     pub fn cached(&self) -> usize {
         self.cache.len()
@@ -981,7 +1003,34 @@ impl Gles {
         }
     }
 
-    /// The texels a layer's paint uses (its margin included) and the slot it needs.
+    /// The texels a layer's paint uses (its margin included), the slot it needs, and where that starts in the paint.
+    /// A paint longer than [`Gles::limit`] keeps a window of itself, around the part on screen: an app may ask for a
+    /// card or a text of any size (a page of a book), and a GPU has a largest texture. The window moves in steps, so
+    /// scrolling repaints it now and then.
+    fn window(&self, l: &crate::Layer, mode: Mode) -> ([f32; 2], i32, i32, [f32; 2]) {
+        let (used, w, h) = Self::extent_px(l, mode);
+        if w <= self.limit && h <= self.limit || matches!(l.paint(), Paint::Pixels(_) | Paint::Sky(_)) {
+            return (used, w.min(self.limit), h.min(self.limit), [0.0; 2]);
+        }
+        let e = l.extent(mode);
+        let limit = self.limit as f32;
+        let axis = |used: f32, at: f32, len: f32, screen: f32| {
+            if used.ceil() <= limit {
+                return 0.0;
+            }
+            // Texels per screen pixel, and the part on screen in texels (off screen: the end nearest to it).
+            let k = used / len.max(1.0);
+            let on = |v: f32| ((v - at) * k).clamp(0.0, used);
+            let middle = (on(0.0) + on(screen)) * 0.5;
+            let step = (limit / 8.0).min((limit - screen * k) * 0.5).max(1.0).floor();
+            let start = ((middle - limit * 0.5) / step).round() * step;
+            start.clamp(0.0, (used.ceil() - limit).max(0.0))
+        };
+        let off = [axis(used[0], e.x, e.w, self.screen[0]), axis(used[1], e.y, e.h, self.screen[1])];
+        (used, w.min(self.limit), h.min(self.limit), off)
+    }
+
+    /// The texels a layer's whole paint uses (its margin included), and the same in whole ones.
     fn extent_px(l: &crate::Layer, mode: Mode) -> ([f32; 2], i32, i32) {
         let m = l.paint().margin(mode);
         let s = Self::texel(l);
@@ -991,7 +1040,7 @@ impl Gles {
 
     /// Whether `id`'s cache does not hold its current paint.
     fn stale(&self, id: LayerId, l: &crate::Layer, mode: Mode) -> bool {
-        let (used, _, _) = Self::extent_px(l, mode);
+        let (used, _, _, off) = self.window(l, mode);
         // A glass pane in a group shows as its stand-in, rim lit by the scene's light: painted anew when the
         // light has turned since (a pane on its own is drawn as glass, its cache not shown).
         let turned = |cc: &Cached| {
@@ -1003,7 +1052,7 @@ impl Gles {
         !self
             .cache
             .get(&id)
-            .is_some_and(|cc| cc.version == l.version() && cc.mode == mode && cc.used == used && !turned(cc))
+            .is_some_and(|cc| (cc.version, cc.mode, cc.used, cc.off) == (l.version(), mode, used, off) && !turned(cc))
     }
 
     /// A texture with its framebuffer, w x h, transparent.
@@ -1050,7 +1099,7 @@ impl Gles {
 
     /// Makes room for `id`'s paint (a page slot for small layers); its contents are stale until painted.
     fn place(&mut self, id: LayerId, l: &crate::Layer, mode: Mode) -> Result<(), String> {
-        let (used, w, h) = Self::extent_px(l, mode);
+        let (used, w, h, _) = self.window(l, mode);
         // Pixels the GPU reads as they are (D66): the frame's own texture is the layer's cache.
         let own = match l.paint() {
             Paint::Pixels(p) => p.memory.texture().map(|(tex, texels)| (tex, texels, p.height)),
@@ -1075,6 +1124,7 @@ impl Gles {
                 version: UNPAINTED,
                 mode,
                 used,
+                off: [0.0; 2],
                 lit: [0.0; 2],
             };
             self.cache.insert(id, cc);
@@ -1118,6 +1168,7 @@ impl Gles {
                 version: UNPAINTED,
                 mode,
                 used,
+                off: [0.0; 2],
                 lit: [0.0; 2],
             }
         } else {
@@ -1136,6 +1187,7 @@ impl Gles {
                 version: UNPAINTED,
                 mode,
                 used,
+                off: [0.0; 2],
                 lit: [0.0; 2],
             }
         };
@@ -1152,20 +1204,22 @@ impl Gles {
         glyphs: &mut HashMap<LayerId, Vec<Quad>>,
         bound: &mut GLuint,
     ) {
-        let (used, w, h) = Self::extent_px(l, mode);
+        let (used, w, h, off) = self.window(l, mode);
         let m = l.paint().margin(mode);
         let gl = self.gl;
         let Some(cc) = self.cache.get_mut(&id) else { return }; // `place` ran first in the same frame.
         cc.version = l.version();
         cc.mode = mode;
         cc.used = used;
+        cc.off = off;
         cc.lit = self.light;
         let light = self.light;
         if cc.borrowed {
             return; // Already its pixels (D66).
         }
         let (x, y, tw, th, tex) = (cc.x, cc.y, cc.tw, cc.th, cc.tex);
-        let org = (x as f32, y as f32);
+        // Where the whole paint's corner lies in the texture: before the slot, when that holds a window of it.
+        let org = (x as f32 - off[0], y as f32 - off[1]);
         // SAFETY: GL calls on the current context; the slot lies inside the bound texture.
         unsafe {
             if *bound != cc.fbo {
@@ -1260,27 +1314,34 @@ impl Gles {
                     // Without a shadow of its own, a card's inside (past the rounded edge and the rim) is flat: the
                     // card shader paints only the ring of four bands around it, a flat fill the rest.
                     let inset = (m + radius.max(3.0)).ceil() as i32;
-                    let (iw, ih) = (w - 2 * inset, h - 2 * inset);
+                    let (ox, oy) = (org.0 as i32, org.1 as i32);
+                    let (fw, fh) = (used[0].ceil().max(1.0) as i32, used[1].ceil().max(1.0) as i32);
+                    let (iw, ih) = (fw - 2 * inset, fh - 2 * inset);
+                    // (Only what of them is in the slot.)
+                    let cut = |bx: i32, by: i32, bw: i32, bh: i32| {
+                        let (x0, y0) = (bx.max(x), by.max(y));
+                        (gl.glScissor)(x0, y0, ((bx + bw).min(x + w) - x0).max(0), ((by + bh).min(y + h) - y0).max(0));
+                    };
                     if e < 0.01 && iw > 0 && ih > 0 {
                         (gl.glEnable)(c::SCISSOR_TEST);
                         let bands = [
-                            (x, y, w, inset),
-                            (x, y + h - inset, w, inset),
-                            (x, y + inset, inset, ih),
-                            (x + w - inset, y + inset, inset, ih),
+                            (ox, oy, fw, inset),
+                            (ox, oy + fh - inset, fw, inset),
+                            (ox, oy + inset, inset, ih),
+                            (ox + fw - inset, oy + inset, inset, ih),
                         ];
                         for (bx, by, bw, bh) in bands {
-                            (gl.glScissor)(bx, by, bw, bh);
+                            cut(bx, by, bw, bh);
                             (gl.glDrawArrays)(c::TRIANGLE_STRIP, 0, 3);
                         }
                         let f = &self.flat;
                         (gl.glUseProgram)(f.prog);
                         (gl.glUniform2f)(f.half, l.size[0] * 0.5, l.size[1] * 0.5);
-                        (gl.glUniform1f)(f.margin, m);
+                        (gl.glUniform1f)(f.margin, m - off[1]);
                         (gl.glUniform4f)(f.color, color[0], color[1], color[2], color[3]);
                         (gl.glUniform1f)(f.fx, fx);
                         (gl.glUniform1f)(f.height, h as f32);
-                        (gl.glScissor)(x + inset, y + inset, iw, ih);
+                        cut(ox + inset, oy + inset, iw, ih);
                         (gl.glDrawArrays)(c::TRIANGLE_STRIP, 0, 3);
                         (gl.glDisable)(c::SCISSOR_TEST);
                         return;
@@ -1297,8 +1358,10 @@ impl Gles {
                     (gl.glUniform1f)(k.scale, Self::texel(l));
                 }
                 Paint::Text { color, .. } => {
-                    let quads = glyphs.remove(&id).unwrap_or_default();
-                    self.draw_text(&quads, *color, [w, h]);
+                    match glyphs.remove(&id) {
+                        Some(quads) => self.draw_text(quads, *color, [w, h], off),
+                        None => self.draw_text_in_rounds(l, *color, [w, h], off),
+                    }
                     return;
                 }
                 // Painted from its members by `paint_group`.
@@ -1340,12 +1403,12 @@ impl Gles {
         mode: Mode,
     ) {
         let gl = self.gl;
-        let (used, _, _) = Self::extent_px(g, mode);
+        let (used, _, _, off) = self.window(g, mode);
         let Some(cc) = self.cache.get_mut(&id) else { return }; // `place` ran first in the same frame.
-        (cc.version, cc.mode, cc.used) = (version, mode, used);
+        (cc.version, cc.mode, cc.used, cc.off) = (version, mode, used, off);
         let (x, y, w, h, tw, th, fbo) = (cc.x, cc.y, cc.w, cc.h, cc.tw, cc.th, cc.fbo);
         let boxed = Rect::new(g.at[0], g.at[1], g.size[0], g.size[1]);
-        let (dx, dy) = (x as f32 - g.at[0], y as f32 - g.at[1]);
+        let (dx, dy) = (x as f32 - off[0] - g.at[0], y as f32 - off[1] - g.at[1]);
         let k = &mut self.compose;
         k.verts.clear();
         let mut draws = vec![];
@@ -1357,7 +1420,7 @@ impl Gles {
                 continue;
             }
             let (su, sv) = (mc.used[0] / e.w / mc.tw as f32, mc.used[1] / e.h / mc.th as f32);
-            let (ou, ov) = (mc.x as f32 / mc.tw as f32, mc.y as f32 / mc.th as f32);
+            let (ou, ov) = ((mc.x as f32 - mc.off[0]) / mc.tw as f32, (mc.y as f32 - mc.off[1]) / mc.th as f32);
             let (u0, v0) = (ou + (p.x - e.x) * su, ov + (p.y - e.y) * sv);
             let (u1, v1) = (u0 + p.w * su, v0 + p.h * sv);
             let (x0, y0, x1, y1) = (p.x + dx, p.y + dy, p.x + p.w + dx, p.y + p.h + dy);
@@ -1478,7 +1541,8 @@ impl Gles {
                     // What its cache holds now, not what the scene wants it to be: a layer not painted yet this
                     // frame (painted ahead later, or waiting for room) is used as it is, and its painting must
                     // then make the backdrop again.
-                    let held = self.cache.get(uid).map(|cc| (cc.version, cc.used.map(f32::to_bits)));
+                    let held =
+                        self.cache.get(uid).map(|cc| (cc.version, cc.used.map(f32::to_bits), cc.off.map(f32::to_bits)));
                     (uid, held, u.at.map(f32::to_bits), u.size.map(f32::to_bits)).hash(&mut hs);
                     (u.scale.to_bits(), u.opacity.to_bits(), clip).hash(&mut hs);
                 }
@@ -1519,7 +1583,7 @@ impl Gles {
                 for (uid, u, e) in &under {
                     let Some(cc) = self.cache.get(uid) else { continue };
                     let (su, sv) = (cc.used[0] / e.w / cc.tw as f32, cc.used[1] / e.h / cc.th as f32);
-                    let (ou, ov) = (cc.x as f32 / cc.tw as f32, cc.y as f32 / cc.th as f32);
+                    let (ou, ov) = ((cc.x as f32 - cc.off[0]) / cc.tw as f32, (cc.y as f32 - cc.off[1]) / cc.th as f32);
                     let p = u.shown(mode).intersect(&region);
                     if p.is_empty() || e.w <= 0.0 || e.h <= 0.0 {
                         continue;
@@ -1545,8 +1609,8 @@ impl Gles {
                     let rect = [
                         (cc.x as f32 - 0.5) / tw,
                         (cc.y as f32 - 0.5) / th,
-                        (cc.x as f32 + cc.used[0] + 0.5) / tw,
-                        (cc.y as f32 + cc.used[1] + 0.5) / th,
+                        (cc.x as f32 + cc.used[0].min(cc.w as f32) + 0.5) / tw,
+                        (cc.y as f32 + cc.used[1].min(cc.h as f32) + 0.5) / th,
                     ];
                     parts.push((cc.tex, u.opacity, spread, rect, first));
                 }
@@ -1630,7 +1694,14 @@ type Quad = [f32; 6];
 impl Gles {
     /// The quads of a text paint in a `bx` box, its glyphs put into the atlas's CPU copy; None if the atlas is full.
     fn glyph_quads(&mut self, paint: &Paint, bx: [f32; 2]) -> Option<Vec<Quad>> {
-        let Paint::Text { text, font, size, align, .. } = paint else { return Some(vec![]) };
+        let (quads, rest) = self.glyph_quads_from(paint, bx, 0);
+        rest.is_none().then_some(quads)
+    }
+
+    /// The same from the text's glyph `from` on, as far as the atlas has room: with the first glyph it has none for.
+    fn glyph_quads_from(&mut self, paint: &Paint, bx: [f32; 2], from: usize) -> (Vec<Quad>, Option<usize>) {
+        let Paint::Text { text, font, size, align, .. } = paint else { return (vec![], None) };
+        let mut nth = 0usize;
         let lay = text::layout(&font.0, text, *size, bx[0]);
         let mut quads = vec![];
         for line in &lay.lines {
@@ -1640,6 +1711,10 @@ impl Gles {
                 crate::Align::End => (bx[0] - line.width).max(0.0),
             };
             for g in &line.glyphs {
+                nth = nth.saturating_add(1);
+                if nth <= from {
+                    continue;
+                }
                 // Quarter-pixel placement across, whole pixels down (baselines are whole).
                 let x = ((g.x + shift) * 4.0).floor() / 4.0;
                 let q = (x.fract() * 4.0) as u8;
@@ -1652,7 +1727,7 @@ impl Gles {
                             None
                         } else {
                             let (w, h) = (b.width as i32, b.height as i32);
-                            let (ax, ay) = self.atlas.place(w, h)?;
+                            let Some((ax, ay)) = self.atlas.place(w, h) else { return (quads, Some(nth - 1)) };
                             let n = self.atlas.size as usize;
                             for (row, src) in b.data.chunks(b.width).enumerate() {
                                 let at = (ay as usize + row) * n + ax as usize;
@@ -1675,16 +1750,31 @@ impl Gles {
                 }
             }
         }
-        Some(quads)
+        (quads, None)
+    }
+
+    /// Paints a text whose glyphs do not fit the atlas together (an app may show many very big letters): as many as
+    /// fit, then the atlas emptied for the next. Nothing painted after it in the frame may count on the atlas. A
+    /// letter bigger than the whole atlas is left out.
+    fn draw_text_in_rounds(&mut self, l: &crate::Layer, color: [f32; 4], tex: [i32; 2], off: [f32; 2]) {
+        let mut from = 0;
+        loop {
+            self.atlas.clear();
+            let (quads, rest) = self.glyph_quads_from(l.paint(), l.size, from);
+            self.upload_atlas();
+            self.draw_text(quads, color, tex, off);
+            match rest {
+                None => break,
+                Some(next) if next > from => from = next,
+                Some(next) => from = next.saturating_add(1),
+            }
+        }
     }
 
     /// Glyph quads for every text layer about to be painted; glyphs rasterized first and uploaded in one go, so no
-    /// upload lands between draws that read the atlas. A full atlas is emptied once and all of them redone.
-    fn prepare_text(
-        &mut self,
-        layers: &[(LayerId, &crate::Layer)],
-        mode: Mode,
-    ) -> Result<HashMap<LayerId, Vec<Quad>>, String> {
+    /// upload lands between draws that read the atlas. A full atlas is emptied once and all of them redone; one that
+    /// still does not fit is left out of the answer, and painted in rounds after the others.
+    fn prepare_text(&mut self, layers: &[(LayerId, &crate::Layer)], mode: Mode) -> HashMap<LayerId, Vec<Quad>> {
         let stale: Vec<_> = layers
             .iter()
             .filter(|(id, l)| matches!(l.paint(), Paint::Text { .. }) && self.stale(*id, l, mode))
@@ -1700,19 +1790,18 @@ impl Gles {
                     }
                     None => {
                         full = true;
-                        break;
+                        if attempt == 0 {
+                            break;
+                        }
                     }
                 }
             }
-            if !full {
+            if !full || attempt == 1 {
                 break;
-            }
-            if attempt == 1 {
-                return Err("the text of one frame does not fit the glyph atlas".into());
             }
             self.atlas.clear();
         }
-        Ok(out)
+        out
     }
 
     /// Sends the glyphs rasterized since the last upload to the atlas texture, in one upload.
@@ -1741,12 +1830,14 @@ impl Gles {
         }
     }
 
-    /// Draws glyph quads in `color` into the bound layer framebuffer (`tex` its size).
-    fn draw_text(&self, quads: &[Quad], color: [f32; 4], tex: [i32; 2]) {
+    /// Draws glyph quads in `color` into the bound layer framebuffer (`tex` its size, `off` where it starts in the
+    /// text's box).
+    fn draw_text(&self, quads: Vec<Quad>, color: [f32; 4], tex: [i32; 2], off: [f32; 2]) {
         let a = self.atlas.size as f32;
         let mut v: Vec<f32> = Vec::with_capacity(quads.len() * 24);
         for q in quads {
-            let (x0, y0, x1, y1) = (q[0], q[1], q[0] + q[2], q[1] + q[3]);
+            let (x0, y0) = (q[0] - off[0], q[1] - off[1]);
+            let (x1, y1) = (x0 + q[2], y0 + q[3]);
             let (u0, v0, u1, v1) = (q[4] / a, q[5] / a, (q[4] + q[2]) / a, (q[5] + q[3]) / a);
             #[rustfmt::skip]
             v.extend_from_slice(&[
@@ -1831,6 +1922,7 @@ impl Renderer for Gles {
         }
         self.light = scene.light;
         let screen = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
+        self.screen = [screen.w, screen.h];
         // Layers on screen. Those still transparent are painted too, though not composed: a view that fades in is
         // painted on the frame it is added (at opacity 0, which damages nothing) and only composed from the next, so
         // no frame pays for painting a big layer and composing everything over it.
@@ -1859,9 +1951,9 @@ impl Renderer for Gles {
         let is_group = |l: &crate::Layer| matches!(l.paint(), Paint::Group);
         let showing = |l: &crate::Layer| l.opacity > 0.0 && l.live;
         let current = |me: &Self, id: LayerId, l: &crate::Layer| {
-            let (used, _, _) = Self::extent_px(l, scene.mode);
-            let version = scene.version_of(id, l);
-            me.cache.get(&id).is_some_and(|cc| cc.version == version && cc.mode == scene.mode && cc.used == used)
+            let (used, _, _, off) = me.window(l, scene.mode);
+            let want = (scene.version_of(id, l), scene.mode, used, off);
+            me.cache.get(&id).is_some_and(|cc| (cc.version, cc.mode, cc.used, cc.off) == want)
         };
         let urgent: FastSet<LayerId> = shown
             .iter()
@@ -1902,7 +1994,7 @@ impl Renderer for Gles {
         // what shows, then each layer painted ahead while the frame has room (what new glyphs cost is not
         // known before: opening a page of 24 lines of text took 11.8 ms in one frame on the cheapest phone).
         let must: Vec<(LayerId, &crate::Layer)> = stale.iter().map(|&(id, l, _)| (id, l)).collect();
-        let mut glyphs = self.prepare_text(&must, scene.mode)?;
+        let mut glyphs = self.prepare_text(&must, scene.mode);
         // The processor time comes off the room for them: what the frame has used so far (read again before
         // each layer, since text new to the atlas costs time nobody knows beforehand) and what the renderer's
         // calls for this frame's layers will still take.
@@ -1925,18 +2017,22 @@ impl Renderer for Gles {
                 let mut quads = self.glyph_quads(l.paint(), l.size);
                 // The atlas is full: emptied and filled anew if no text of this frame is in it yet; else this
                 // layer waits for the next frame.
-                if quads.is_none() && glyphs.is_empty() {
+                let alone = quads.is_none() && glyphs.is_empty();
+                if alone {
                     self.atlas.clear();
                     quads = self.glyph_quads(l.paint(), l.size);
-                    if quads.is_none() {
-                        return Err("the text of one layer does not fit the glyph atlas".into());
+                }
+                match quads {
+                    Some(q) => {
+                        glyphs.insert(id, q);
+                    }
+                    // Too much for an empty one: painted in rounds.
+                    None if alone => {}
+                    None => {
+                        left.extend(ahead.iter().skip(n).map(|a| a.0));
+                        break;
                     }
                 }
-                let Some(q) = quads else {
-                    left.extend(ahead.iter().skip(n).map(|a| a.0));
-                    break;
-                };
-                glyphs.insert(id, q);
             }
             (spent, got) = (spent + c, got + 1);
             stale.push((id, l, e));
@@ -1948,7 +2044,11 @@ impl Renderer for Gles {
         for &(id, l, _) in &stale {
             self.place(id, l, scene.mode)?;
         }
-        stale.sort_by_key(|&(id, _, _)| self.cache.get(&id).map_or(0, |cc| cc.fbo));
+        // Texts painted in rounds come last: they empty the atlas the others read.
+        stale.sort_by_key(|&(id, l, _)| {
+            let rounds = matches!(l.paint(), Paint::Text { .. }) && !glyphs.contains_key(&id);
+            (rounds, self.cache.get(&id).map_or(0, |cc| cc.fbo))
+        });
         let mut bound = 0;
         for &(id, l, _) in &stale {
             self.paint(id, l, scene.mode, &mut glyphs, &mut bound);
@@ -2042,7 +2142,7 @@ impl Renderer for Gles {
             let above_bands = bands.get(i + 1..).unwrap_or_default();
             // Texels per screen pixel, and the slot's corner, in texture units.
             let (su, sv) = (cc.used[0] / e.w / cc.tw as f32, cc.used[1] / e.h / cc.th as f32);
-            let (ou, ov) = (cc.x as f32 / cc.tw as f32, cc.y as f32 / cc.th as f32);
+            let (ou, ov) = ((cc.x as f32 - cc.off[0]) / cc.tw as f32, (cc.y as f32 - cc.off[1]) / cc.th as f32);
             let shown = l.shown(scene.mode);
             for r in clips.iter().filter(|r| shown.intersects(r)) {
                 let p = shown.intersect(r);

@@ -8,7 +8,7 @@
 //! `--app`: an icon NAME whose window is that program's (with `--demo`, in place of the built-in tile of that name), started sandboxed by the shell itself when the tile is tapped (D49).
 //! `--play NAME`: the script opens tile NAME and plays the counter app's taps in it (installed or `--app`); with
 //! `--keep` it leaves the count (no Reset), to see an app keep its data (D64); with `--pick` it taps the app's
-//! node 5 (the reader's "Open a file") and then the picker's first file; with `--watch` it taps node 3 (Bounce's
+//! node 9 (the reader's "Open a file") and then the picker's first file; with `--watch` it taps node 3 (Bounce's
 //! own surface, D65) three times and watches it run.
 //! `--host`: an in-memory 720x1560 screen and no input device (PC runs, shots). `--script` plays taps and a fling through a uinput touchscreen of its own (the same kernel path as a finger).
 
@@ -2789,7 +2789,7 @@ fn play_app(
         }
         if pick {
             println!("script   tap Open a file");
-            finger.tap(node(5)?)?;
+            finger.tap(node(9)?)?;
             std::thread::sleep(ms(1500));
             println!("script   pick the first file");
             finger.tap(node(PICKER_FIRST)?)?;

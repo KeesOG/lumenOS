@@ -17,6 +17,25 @@ fn every_accent_is_readable() {
     }
 }
 
+/// A bar's text reads whatever scrolls behind it, in every mode and hue, and the bar is still glass: at the usual
+/// contrast a good part of what is behind shows.
+#[test]
+fn text_on_a_bar_reads_over_anything() {
+    let t = Theme::default();
+    for hue in (0..360).step_by(10) {
+        for (dark, high) in [(false, false), (false, true), (true, false), (true, true)] {
+            let s = t.resolve(&choices(dark, high, Some(hue as f32)), None);
+            let (bar, ink) = (s.color(Role::Bar), s.color(Role::OnSurface));
+            for behind in [[0.0; 3], [1.0; 3], [1.0, 0.8, 0.0], [0.2, 0.3, 1.0], [0.5; 3]] {
+                let on: Vec<f32> = behind.iter().zip(bar).map(|(b, c)| b + (c - b) * bar[3]).collect();
+                let k = contrast(ink, [on[0], on[1], on[2], 1.0]);
+                assert!(k >= ratio(high, false), "dark {dark} high {high} over {behind:?}: {k}");
+            }
+            assert!(high || bar[3] < 0.75, "dark {dark}: {}", bar[3]);
+        }
+    }
+}
+
 /// The dark style is the look the shell had in its own constants (a blue-violet near-black), within a little.
 #[test]
 fn dark_is_the_shell_look() {

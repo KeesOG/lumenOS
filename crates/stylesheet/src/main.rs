@@ -133,6 +133,7 @@ impl Sheet {
         let glass = row(vec![
             chip("Glass", Role::Glass, Role::OnGlass),
             chip("Strong", Role::GlassStrong, Role::OnGlass),
+            chip("Bar", Role::Bar, Role::OnSurface),
             t("On glass, dim", TextRole::Caption, Role::OnGlassDim),
         ])
         .spacing(sp(Space::S))

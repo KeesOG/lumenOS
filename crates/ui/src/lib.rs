@@ -64,6 +64,10 @@ struct Item<M> {
     on_hold: Option<M>,
     on_drag: Option<OnDrag<M>>,
     across: bool,
+    /// A scrolling view: how far past its foot it shows (pixels).
+    spill: f32,
+    /// A finger on it is not on what lies behind it.
+    solid: bool,
     /// Disabled, or inside a disabled view: takes no tap, hold or press, and stops them going further out.
     inert: bool,
     /// The thing it stands for or is part of (D122): the id and the path of the view marked with it.
@@ -81,7 +85,7 @@ struct Item<M> {
 struct Scrolling {
     s: Scroller,
     axis: usize,
-    /// Centre x/y, width, height, (unused), scale: like a layer's.
+    /// Centre x/y, width, height, how far past its foot it shows, scale: like a layer's.
     frame: [Value; 6],
     outer: Option<u64>,
     /// A lazy list: rows, row length (px), and the rows built [first, end).
@@ -398,8 +402,8 @@ impl<A: App> Ui<A> {
             let Some(s) = self.scrolls.get(p) else { continue };
             let outer = s.outer.and_then(|o| fx.get(&o).copied());
             let o0 = outer.map_or([0.0; 2], |o| o.0);
-            let [cx, cy, w, h, _, k] = s.frame.map(|v| v.at(t).0);
-            let r = Rect::new(cx - w * k * 0.5 + o0[0], cy - h * k * 0.5 + o0[1], w * k, h * k);
+            let [cx, cy, w, h, past, k] = s.frame.map(|v| v.at(t).0);
+            let r = Rect::new(cx - w * k * 0.5 + o0[0], cy - h * k * 0.5 + o0[1], w * k, (h + past) * k);
             let clip = outer.map_or(r, |o| o.1.intersect(&r));
             let mut o = o0;
             *along_mut(&mut o, s.axis) -= (s.s.at(t).0 * k).round();
@@ -650,9 +654,7 @@ impl<A: App> Ui<A> {
     fn hit(&self, x: f32, y: f32) -> Vec<usize> {
         let t = self.now;
         let fx = self.scroll_fx(t);
-        self.items
-            .iter()
-            .enumerate()
+        let mut hit: Vec<usize> = (self.items.iter().enumerate())
             .filter(|(_, it)| {
                 let (cx, cy, w, h) = match self.live.get(&(it.path, Role::Fill)) {
                     Some(l) => {
@@ -670,7 +672,15 @@ impl<A: App> Ui<A> {
                 inside && (x - cx).abs() <= w * 0.5 && (y - cy).abs() <= h * 0.5
             })
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+        // Behind a solid view only what it is in is under the finger.
+        let front = hit.iter().rev().copied().find(|&i| self.items.get(i).is_some_and(|it| it.solid));
+        if let Some(it) = front.and_then(|i| self.items.get(i)) {
+            hit.retain(|&i| {
+                front.is_some_and(|f| i >= f) || self.items.get(i).is_some_and(|b| it.line.contains(&b.path))
+            });
+        }
+        hit
     }
 
     /// Brings the scene to time `now_ns`: rebuilds and diffs the view if the state changed, then moves every layer
@@ -1016,6 +1026,7 @@ impl<A: App> Ui<A> {
             list: None,
             inert: false,
             morph: None,
+            spill: None,
         };
         flatten(&view, 0, root, &[], &mut cx);
         // Scrolling views: kept by path (new ones start at their start), their frames moved like layers.
@@ -1023,7 +1034,7 @@ impl<A: App> Ui<A> {
         let mut order = vec![];
         for it in &items {
             let Some((axis, max, len)) = it.scroll else { continue };
-            let target = [it.centre[0], it.centre[1], it.size[0], it.size[1], 1.0, it.scale];
+            let target = [it.centre[0], it.centre[1], it.size[0], it.size[1], it.spill, it.scale];
             let s = self.scrolls.entry(it.path).or_insert_with(|| Scrolling {
                 s: Scroller::default(),
                 axis,
@@ -1444,6 +1455,8 @@ struct Ctx {
     list: Option<u64>,
     inert: bool,
     morph: Option<(u64, u64)>,
+    /// Where the foot is that scrolling views show past, and how far (layout pixels).
+    spill: Option<(f32, f32)>,
 }
 
 /// The flattening's input (frames in pre-order) and output.
@@ -1603,6 +1616,8 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         on_drag: v.on_drag.clone(),
         across: v.across,
         inert: cx.inert || v.disabled,
+        solid: v.solid,
+        spill: 0.0,
         morph,
         line: line.clone(),
         under: cx.under,
@@ -1621,6 +1636,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         list: if v.lazy.is_some() { Some(path) } else { cx.list },
         inert: cx.inert || v.disabled,
         morph,
+        spill: if v.spill > 0.0 { Some((f.y + f.h, v.spill * unit)) } else { cx.spill },
     };
     // A scrolling view's content ends after its last child and its own padding.
     let a = (v.axis == Axis::Column) as usize;
@@ -1636,6 +1652,9 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], fl: &mu
         let content = end + trail * unit - start;
         if let Some(it) = fl.out.get_mut(me) {
             it.scroll = Some((a, content - len, len));
+            // (Half a pixel: two sums of the same sizes.)
+            let past = child.spill.filter(|(foot, _)| a == 1 && cx.under.is_none() && (f.y + f.h - foot).abs() < 0.5);
+            it.spill = past.map_or(0.0, |p| p.1);
         }
     }
 }
@@ -2571,6 +2590,79 @@ mod tests {
         u.touch(1000 * MS, &finger(60.0, 40.0));
         u.frame(1010 * MS);
         assert_eq!(pressed(&u), 1, "the button");
+    }
+
+    /// A list of tappable rows with a bar over its foot (solid, or not), a button in the bar.
+    struct Barred(FontRef, bool, Vec<u32>);
+
+    impl App for Barred {
+        type Msg = u32;
+        fn update(&mut self, m: u32) {
+            self.2.push(m);
+        }
+        fn view(&self) -> View<u32> {
+            let list = column((0..40).map(|i| column(vec![]).height(Size::Fixed(50.0)).on_tap(i)).collect()).scroll();
+            let button = text("Go", &self.0, 15.0).size(60.0, 50.0).on_tap(100);
+            let mut bar = row(vec![button]).height(Size::Fixed(50.0)).fill([0.5; 4], 0.0, 0.0);
+            bar.solid = self.1;
+            stack(vec![list.grow(1.0).key(1), column(vec![spacer().grow(1.0), bar]).grow(1.0)])
+        }
+    }
+
+    #[test]
+    fn a_finger_on_a_bar_reaches_nothing_behind_it_and_beside_it_the_list() {
+        let run = |solid: bool| {
+            let mut u = Ui::new(Barred(inter(), solid, vec![]), [300.0, 400.0], 1.0, Mode::Minimal);
+            u.frame(0);
+            // On the bar beside its button, on the button, on the list above the bar.
+            for (i, (x, y)) in [(200.0, 375.0), (30.0, 375.0), (200.0, 225.0)].into_iter().enumerate() {
+                let t = (i as u64 + 1) * 1000 * MS;
+                u.touch(t, &[input::Point { id: 1, x, y, pressure: 1.0 }]);
+                u.touch(t + 50 * MS, &[]);
+                u.frame(t + 60 * MS);
+            }
+            // A drag that starts on the bar, then one on the list.
+            let mut at = vec![];
+            for (i, y0) in [375.0f32, 300.0].into_iter().enumerate() {
+                let t = (i as u64 + 10) * 1000 * MS;
+                for k in 0..10u64 {
+                    u.touch(
+                        t + k * 16 * MS,
+                        &[input::Point { id: 1, x: 200.0, y: y0 - 15.0 * k as f32, pressure: 1.0 }],
+                    );
+                }
+                u.touch(t + 400 * MS, &[]);
+                u.frame(t + 500 * MS);
+                at.push(u.scrolled(1).unwrap() > 20.0);
+            }
+            (u.app.2.clone(), at)
+        };
+        assert_eq!(run(true), (vec![100, 4], vec![false, true]));
+        assert_eq!(run(false), (vec![7, 100, 4], vec![true, true]), "a plain pane lets both through");
+    }
+
+    /// A list down to the foot of a view, or ending above it.
+    struct Spilling(f32);
+
+    impl App for Spilling {
+        type Msg = ();
+        fn update(&mut self, _: ()) {}
+        fn view(&self) -> View<()> {
+            let rows = (0..40).map(|_| column(vec![]).height(Size::Fixed(50.0)).fill([0.5; 4], 0.0, 0.0)).collect();
+            let list = column(rows).scroll().grow(1.0).key(1);
+            let page = column(vec![list]).padding_each(0.0, 0.0, 0.0, self.0).grow(1.0).spill(30.0);
+            column(vec![page, spacer().height(Size::Fixed(40.0))])
+        }
+    }
+
+    #[test]
+    fn a_list_that_reaches_the_foot_shows_past_it_and_one_that_does_not_ends_where_it_ends() {
+        for (above, foot) in [(0.0, 390.0), (10.0, 350.0)] {
+            let mut u = Ui::new(Spilling(above), [300.0, 400.0], 1.0, Mode::Minimal);
+            u.frame(0);
+            let clip = u.scene.layers().find_map(|(_, l)| l.clip).unwrap();
+            assert_eq!((clip.y, clip.y + clip.h), (0.0, foot));
+        }
     }
 
     /// A tappable card with a disabled button on it, whose label wants taps of its own.

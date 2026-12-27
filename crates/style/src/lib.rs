@@ -92,6 +92,9 @@ tokens! {
         Press = "press",
         /// A faint pane on any surface: a row in a sheet, a quiet button.
         Veil = "veil",
+        /// A glass bar that content scrolls under: tinted just enough that `OnSurface` reads on it whatever lies
+        /// behind.
+        Bar = "bar",
     }
 }
 
@@ -382,6 +385,30 @@ fn ink(from: f32, chroma: f32, hue: f32, against: &[Color], ratio: f32, lighter:
     }
 }
 
+/// How much of what is left to white the glass's sheen adds at most, over the tint (the renderer's `FS_GLASS`).
+const SHEEN: f32 = 0.1;
+
+/// `tint` as see-through as it may be (never more than it is) for `text` to keep `ratio` on glass of it, whatever
+/// lies behind: the worst is white behind light text (with the sheen on it) and black behind dark text.
+fn over_anything(tint: Color, text: Color, ratio: f32) -> Color {
+    let mut a = tint[3].clamp(0.0, 1.0);
+    loop {
+        let reads = [0.0f32, 1.0].iter().all(|behind| {
+            [0.0, SHEEN].iter().all(|sheen| {
+                let on = |c: f32| {
+                    let c = behind + (c - behind) * a;
+                    c + (1.0 - c) * sheen
+                };
+                contrast(text, [on(tint[0]), on(tint[1]), on(tint[2]), 1.0]) >= ratio
+            })
+        });
+        if reads || a >= 1.0 {
+            return color::alpha(tint, a);
+        }
+        a = (a + 0.01).min(1.0);
+    }
+}
+
 /// Text on a fill: near white or near black with a breath of the hue, whichever reads better; plain white or
 /// black when neither reaches `ratio` (one of those two has 4.58:1 or more on any colour).
 fn on(fill: Color, hue: f32, ratio: f32) -> Color {
@@ -451,6 +478,9 @@ impl Theme {
         }
         set(Role::Press, color::alpha(on_surface, if high { 0.16 } else { 0.1 }));
         set(Role::Veil, color::alpha(on_surface, if high { 0.14 } else { 0.08 }));
+        // (At least this much; `colors` gives it what its text needs. The light one is brighter than that asks:
+        // dark text on half-clear white over the night sky reads, but looks dull.)
+        set(Role::Bar, color::alpha(surfaces[1], if dark { 0.0 } else { 0.72 }));
         c
     }
 
@@ -511,6 +541,11 @@ impl Theme {
             if !dropped {
                 break;
             }
+        }
+        // Hand-set or made, a bar is as much of its tint as its text needs.
+        let bar = over_anything(get(&c, Role::Bar), get(&c, Role::OnSurface), ratio(high, false));
+        if let Some(slot) = c.get_mut(Role::Bar as usize) {
+            *slot = bar;
         }
         Ok(c)
     }

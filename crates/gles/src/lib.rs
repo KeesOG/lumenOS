@@ -36,6 +36,7 @@ pub mod c {
     pub const UNPACK_ROW_LENGTH: u32 = 0x0CF2;
     pub const BGRA_EXT: u32 = 0x80E1;
     pub const TEXTURE_2D: u32 = 0x0DE1;
+    pub const MAX_TEXTURE_SIZE: u32 = 0x0D33;
     pub const TEXTURE_MIN_FILTER: u32 = 0x2801;
     pub const TEXTURE_MAG_FILTER: u32 = 0x2800;
     pub const NEAREST: i32 = 0x2600;
@@ -124,6 +125,7 @@ fns!(Egl {
 fns!(Gl {
     glGetString: fn(n: GLenum) -> *const u8;
     glGetError: fn() -> GLenum;
+    glGetIntegerv: fn(what: GLenum, out: *mut GLint);
     glViewport: fn(x: GLint, y: GLint, w: GLsizei, h: GLsizei);
     glClearColor: fn(r: GLfloat, g: GLfloat, b: GLfloat, a: GLfloat);
     glClear: fn(m: GLbitfield);

@@ -59,6 +59,10 @@ struct Passed {
     clear: bool,
     /// Chosen, where a pane would be: the card is the accent itself.
     lit: bool,
+    /// It scrolls.
+    rolls: bool,
+    /// On a glass bar: content of any colour passes behind it, so its words take the one ink that reads on it.
+    bar: bool,
 }
 
 /// The solid colours that take the dark style's shade on the sky.
@@ -70,6 +74,10 @@ fn fill_on_sky(r: style::Role) -> bool {
 /// The most glass panes of one app at a time: each has a backdrop of its own to blur. A card past these is a plain
 /// card of the same tint.
 pub const MAX_PANES: u32 = 10;
+
+/// The most glass bars of one app: a top one, a bottom one, and one to spare. They count apart from the panes (a bar
+/// comes last in the tree, after a page of cards). One past these is a plain card of the tint, nearly solid.
+pub const MAX_BARS: u32 = 3;
 
 /// What an app is drawn with (D121, D125): the user's style, and the same style in the dark for what lies on the
 /// sky, which is dark in both looks. The app's page is the sky, and its cards on it are glass, with no word from the
@@ -87,6 +95,7 @@ impl Page<'_> {
     fn ink(&self, r: style::Role, at: Passed) -> style::Color {
         use style::Role;
         match r {
+            _ if at.bar => self.style.color(Role::OnSurface),
             _ if at.night => self.night.color(r),
             _ if at.carded && !at.clear => self.style.color(r),
             Role::OnSurface => self.night.color(Role::OnGlass),
@@ -169,6 +178,8 @@ pub struct Shown {
     nodes: Rc<HashMap<u32, Node>>,
     /// Whether the app draws itself in full ([`Shown::custom`]), worked out at the commit.
     custom: bool,
+    /// A glass bar is in it, worked out at the commit.
+    barred: bool,
     pub frames: HashMap<u32, render::Pixels>,
     unit: f32,
     tile: usize,
@@ -322,7 +333,8 @@ impl Tree {
         let pixels = all().any(|n| n.surface.is_some());
         // (Nothing committed yet: only the root.)
         let custom = self.shown.len() > 1 && !cards && (pixels || !words);
-        Shown { nodes: self.shown.clone(), custom, frames: HashMap::new(), unit: self.unit, tile: self.tile }
+        let barred = self.shown.values().any(|n| n.fill.as_ref().is_some_and(|f| f.role == Some(style::Role::Bar)));
+        Shown { nodes: self.shown.clone(), custom, barred, frames: HashMap::new(), unit: self.unit, tile: self.tile }
     }
 
     /// Whether node `id` exists (as edited so far).
@@ -346,10 +358,17 @@ impl Shown {
     /// The committed tree as views in the look `lk`: tokens the app named become its style's values. A tap on a
     /// node with a tag sends `tap(tag)`.
     pub fn view<M: Clone>(&self, lk: &Page, tap: &impl Fn(u32) -> M) -> View<M> {
-        self.build(0, Passed { carded: self.custom, ..Default::default() }, lk, &mut 0, tap)
+        self.build(0, Passed { carded: self.custom, ..Default::default() }, lk, &mut (0, 0), tap)
     }
 
-    fn build<M: Clone>(&self, id: u32, from: Passed, lk: &Page, panes: &mut u32, tap: &impl Fn(u32) -> M) -> View<M> {
+    fn build<M: Clone>(
+        &self,
+        id: u32,
+        from: Passed,
+        lk: &Page,
+        panes: &mut (u32, u32),
+        tap: &impl Fn(u32) -> M,
+    ) -> View<M> {
         use style::Role;
         let Some(n) = self.nodes.get(&id) else { return stack(vec![]) };
         let st = lk.style;
@@ -357,8 +376,12 @@ impl Shown {
         let role = n.fill.as_ref().and_then(|f| f.role);
         let surface = matches!(role, Some(Role::Surface | Role::SurfaceRaised)) && !n.selected;
         let pane = surface && !from.carded;
-        let glass = pane && lk.glass && *panes < MAX_PANES;
-        *panes += u32::from(glass);
+        let bar = role == Some(Role::Bar) && !n.selected;
+        // What scrolls under a bar is a plain card of the tint: panes made anew in every frame, and a bar made anew
+        // over them, are glass twice, more than a cheap phone draws in a frame (measured: V1.md, step 5 part 3).
+        let still = !(from.rolls && self.barred);
+        let glass = lk.glass && (pane && still && panes.0 < MAX_PANES || bar && panes.1 < MAX_BARS);
+        *panes = (panes.0 + u32::from(glass && pane), panes.1 + u32::from(glass && bar));
         // A raw colour that lets more than half of the sky through is no ground for dark words.
         let ground = n.fill.as_ref().is_some_and(|f| match f.role {
             Some(r) => !matches!(r, Role::Veil | Role::Glass | Role::GlassStrong | Role::Press),
@@ -379,6 +402,8 @@ impl Shown {
             },
             clear: if pane { st.dark } else { from.clear && !ground && !n.selected },
             lit: lit || from.lit && !ground,
+            rolls: from.rolls || n.scroll,
+            bar: bar || from.bar && !ground,
         };
         // Depth is bounded by MAX_DEPTH, so this recursion is too.
         let kids = n.children.iter().map(|&c| self.build(c, here, lk, panes, tap)).collect();
@@ -438,6 +463,9 @@ impl Shown {
                 _ if lit => lk.night.color(Role::Accent),
                 _ if n.selected => st.color(Role::AccentSoft),
                 _ if pane => tint,
+                Some(Role::Bar) if glass => st.color(Role::Bar),
+                // Not blurred, what is behind would mix with its words.
+                Some(Role::Bar) => style::color::alpha(st.color(Role::Bar), 0.94),
                 // A card on a card: a faint pane, not glass seen through glass.
                 Some(Role::Surface) => st.color(Role::Veil),
                 Some(r) if !from.carded => lk.night_fill(r),
@@ -445,10 +473,14 @@ impl Shown {
                 None => rgba(f.color),
             };
             v = match glass {
-                true => v.glass(tint, radius, style::GLASS[0], style::GLASS[1]),
+                true => v.glass(color, radius, style::GLASS[0], style::GLASS[1]),
                 // Glass throws no shadow, and neither does what stands in for it.
-                false => v.fill(color, radius, if surface { 0.0 } else { lift }),
+                false => v.fill(color, radius, if surface || bar { 0.0 } else { lift }),
             };
+            if bar {
+                // A finger on a bar is not on what passes under it.
+                v = v.solid();
+            }
         }
         if let Some(m) = n.spring {
             v = v.spring(st.spring(m).into());
@@ -603,6 +635,71 @@ mod tests {
             for (a, b) in v.children.iter().zip(&still.children) {
                 assert_eq!(a.fill.map(|f| (f.color, f.radius)), b.fill.map(|f| (f.color, f.radius)));
             }
+        }
+    }
+
+    /// A bar is glass wherever it is, after any number of cards; its words take the ink that reads over anything, but
+    /// a button on it keeps its own; no finger goes through it; in motion it is nearly solid.
+    #[test]
+    fn a_bar_is_glass_over_the_content_and_holds_the_finger() {
+        use appproto::Fill as F;
+        use style::{Choices, Role, Theme};
+        let mut t = Tree::default();
+        let fill = |id, r: Role| Msg::Fill(F { id, role: r as u8 + 1, ..Default::default() });
+        for id in 10..40 {
+            t.apply(node(id, 0)).unwrap();
+            t.apply(fill(id, Role::Surface)).unwrap();
+        }
+        for m in [node(1, 0), node(2, 1), node(3, 1), node(4, 3), fill(1, Role::Bar), fill(3, Role::Accent)] {
+            t.apply(m).unwrap();
+        }
+        for (id, role) in [(2, Role::OnSurfaceDim), (4, Role::OnAccent)] {
+            let l = Label { id, text: "x".into(), size: 10.0, role: role as u8 + 1, ..Default::default() };
+            t.apply(Msg::Label(l)).unwrap();
+        }
+        t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
+        let dark = Theme::default().resolve(&Choices::default(), None);
+        let light = Theme::default().resolve(&Choices { dark: false, ..Choices::default() }, None);
+        for st in [&dark, &light] {
+            let v = t.shown().view(&look(st, &dark), &|t| t);
+            let bar = v.children.last().unwrap();
+            let f = bar.fill.unwrap();
+            assert_eq!((f.color, f.glass), (st.color(Role::Bar), Some(style::GLASS)));
+            assert!(bar.solid && v.children[..30].iter().all(|c| !c.solid));
+            let ink = |v: &View<u32>| v.label.as_ref().unwrap().color;
+            assert_eq!(ink(&bar.children[0]), st.color(Role::OnSurface));
+            assert_eq!(bar.children[1].fill.unwrap().color, st.color(Role::Accent));
+            assert_eq!(ink(&bar.children[1].children[0]), st.color(Role::OnAccent));
+            let still = t.shown().view(&Page { glass: false, ..look(st, &dark) }, &|t| t);
+            let f = still.children.last().unwrap().fill.unwrap();
+            assert!(f.glass.is_none() && f.color[3] > 0.9);
+        }
+    }
+
+    /// Cards that scroll under a bar are plain see-through ones, all alike; without a bar they are glass, and so is
+    /// a card that stays where it is.
+    #[test]
+    fn cards_that_scroll_under_a_bar_are_not_glass() {
+        use appproto::Fill as F;
+        use style::{Choices, Role, Theme};
+        let st = Theme::default().resolve(&Choices::default(), None);
+        for barred in [false, true] {
+            let mut t = Tree::default();
+            let fill = |id, r: Role| Msg::Fill(F { id, role: r as u8 + 1, ..Default::default() });
+            for m in [node(1, 0), node(2, 1), node(3, 0), node(4, 0)] {
+                t.apply(m).unwrap();
+            }
+            t.apply(Msg::Layout(appproto::Layout { id: 1, scroll: true, ..Default::default() })).unwrap();
+            for m in [fill(2, Role::Surface), fill(3, Role::Surface)] {
+                t.apply(m).unwrap();
+            }
+            if barred {
+                t.apply(fill(4, Role::Bar)).unwrap();
+            }
+            t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
+            let v = t.shown().view(&look(&st, &st), &|t| t);
+            let glass = |v: &View<u32>| v.fill.unwrap().glass.is_some();
+            assert_eq!((glass(&v.children[0].children[0]), glass(&v.children[1])), (!barred, true));
         }
     }
 

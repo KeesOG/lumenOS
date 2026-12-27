@@ -1440,7 +1440,8 @@ impl Home {
         let bar = self.home_bar(dim).on_tap(Msg::Close);
         let page = column(vec![
             text(name, &self.semibold, st.text(TextRole::Display).size).color(ink).padding_each(24.0, 0.0, 24.0, 0.0),
-            body.padding_each(24.0, 0.0, 24.0, 0.0),
+            // What scrolls to its foot passes under the home bar, to the edge of the screen.
+            body.padding_each(24.0, 0.0, 24.0, 0.0).spill(st.space(Space::S) + HOME_BAR_HEIGHT),
             bar,
         ])
         .spacing(st.space(Space::S))

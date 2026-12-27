@@ -128,6 +128,10 @@ pub struct View<M> {
     /// Out of reach (a disabled control): a finger on it or on anything inside it taps, holds and presses
     /// nothing, and the touch ends there (it does not reach what is behind). Drags and scrolling still pass.
     pub disabled: bool,
+    /// A finger on it reaches nothing behind it, no tap and no scrolling ([`View::solid`]).
+    pub solid: bool,
+    /// Units a scrolling view inside it that ends at its foot goes on showing below that ([`View::spill`]).
+    pub spill: f32,
     /// The thing this view stands for (D122): a view that arrives with the id of one already there grows out of
     /// that one, and shrinks back into it when it leaves, in place of fading where it is. See [`View::morph`].
     pub morph: Option<u64>,
@@ -169,6 +173,8 @@ impl<M> View<M> {
             on_drag: None,
             across: false,
             disabled: false,
+            solid: false,
+            spill: 0.0,
             morph: None,
             scroll: false,
             lazy: None,
@@ -257,6 +263,18 @@ impl<M> View<M> {
     /// Out of reach: see [`View::disabled`] (the field). How it looks is the caller's (the style's dimming).
     pub fn disabled(mut self, yes: bool) -> Self {
         self.disabled = yes;
+        self
+    }
+    /// A finger on this view is on it alone: what lies behind (a list under a bar) gets no tap and does not scroll.
+    /// What it is in still does.
+    pub fn solid(mut self) -> Self {
+        self.solid = true;
+        self
+    }
+    /// What scrolls in it, down to its foot, is not cut off there but `units` lower (past a bar that floats over the
+    /// foot, to the screen's edge). Where things are, and how far they scroll, stays the same.
+    pub fn spill(mut self, units: f32) -> Self {
+        self.spill = units;
         self
     }
     /// Marks the view as "the thing" `id` (D122: what is tapped becomes what it opens). Give the same id to the

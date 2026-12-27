@@ -3,7 +3,7 @@
 
 use gles::Context;
 use render::gl::Gles;
-use render::{Band, Glow, Mode, Paint, Rect, Renderer, Scene, Sky, damage};
+use render::{Align, Band, Glow, Mode, Paint, Rect, Renderer, Scene, Sky, damage};
 use screen::{Screen, Want};
 
 const W: u32 = 360;
@@ -1115,4 +1115,64 @@ fn the_simpler_glass_bends_nothing_and_switching_makes_the_backdrops_again() {
     let differ = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 2).count();
     assert_eq!(differ(&lite, &flat), 0, "the simpler glass draws a bent pane as an unbent one");
     assert!(differ(&lite, &full) > 1000, "and differs from the full glass");
+}
+
+/// The renderer's answer to an app that asks for more than a texture holds: a page far longer than the screen (its
+/// card, a long text, a group of both) looks as if it were kept whole, wherever it is scrolled to.
+#[test]
+fn a_layer_longer_than_a_texture_shows_the_same_as_a_whole_one() {
+    let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let words = (0..150).map(|i| format!("Line {i} of a long page")).collect::<Vec<_>>().join("\n");
+    for grouped in [false, true] {
+        let mut s = Scene::new(Mode::Beautiful);
+        s.add([0.0; 2], [W as f32, H as f32], Paint::Backdrop { top: [0.0; 3], bottom: [0.2; 3], glows: vec![] });
+        let tall = 3000.0;
+        let card = Paint::Card { color: [0.2, 0.4, 0.8, 1.0], radius: 24.0, elevation: 0.0 };
+        let text = Paint::Text { text: words.clone(), font: inter(), size: 16.0, color: [1.0; 4], align: Align::Start };
+        let g = grouped.then(|| s.add([20.0, 0.0], [320.0, tall], Paint::Group));
+        let ids = [s.add([20.0, 0.0], [320.0, tall], card), s.add([40.0, 20.0], [280.0, tall - 40.0], text)];
+        if let Some(g) = g {
+            for id in ids {
+                s.place(id).unwrap().group = Some(g);
+            }
+        }
+        let (mut whole, mut cut) = (Gles::new(&ctx).unwrap(), Gles::new(&ctx).unwrap());
+        cut.longest(1024);
+        for y in [0.0, -100.0, -500.0, -1180.0, -2000.0, -2360.0, -2500.0, -900.0, 300.0] {
+            for (id, top) in g.iter().map(|g| (*g, 0.0)).chain([(ids[0], 0.0), (ids[1], 20.0)]) {
+                s.place(id).unwrap().at[1] = y + top;
+            }
+            let (_, a) = draw(&ctx, &mut screen, &mut whole, &s, None);
+            let (_, b) = draw(&ctx, &mut screen, &mut cut, &s, None);
+            let off = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(off <= 2, "grouped {grouped}, at {y}: {off} levels apart");
+        }
+        // Held at the size of the window, and a card of any length is drawn.
+        assert!(cut.cache_bytes() < whole.cache_bytes());
+        s.resize(ids[0], [320.0, 17_000.0]);
+        draw(&ctx, &mut screen, &mut whole, &s, None);
+    }
+}
+
+/// Letters too big to be in the glyph atlas together (an app's own sizes) are all drawn, and the frame goes on.
+#[test]
+fn a_text_too_big_for_the_atlas_is_drawn_in_rounds() {
+    let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let big =
+        |t: &str| Paint::Text { text: t.into(), font: inter(), size: 340.0, color: [1.0; 4], align: Align::Start };
+    let mut s = Scene::new(Mode::Beautiful);
+    let letters = s.add([0.0; 2], [W as f32, 8000.0], big("A\nB\nC\nD\nE\nG\nH\nK\nM\nN\nO\nQ\nR\nS\nW\nX"));
+    let small = Paint::Text { text: "small".into(), font: inter(), size: 20.0, color: [1.0; 4], align: Align::Start };
+    s.add([10.0, 300.0], [100.0, 30.0], small);
+    for line in 0..16 {
+        s.place(letters).unwrap().at[1] = -(line as f32) * 412.0;
+        let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+        assert!(ink(&shot, 200).is_some(), "line {line}");
+        // The same letters on their own, one by one, are what the rounds drew.
+        let (_, again) = draw(&ctx, &mut screen, &mut Gles::new(&ctx).unwrap(), &s, None);
+        assert!(shot == again, "line {line}");
+    }
 }

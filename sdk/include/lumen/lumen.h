@@ -91,6 +91,7 @@ int lumen_commit(lumen_app *a);
 #define LUMEN_ROLE_ON_GLASS_DIM 22
 #define LUMEN_ROLE_PRESS 23
 #define LUMEN_ROLE_VEIL 24
+#define LUMEN_ROLE_BAR 25
 /* Text styles. */
 #define LUMEN_TEXT_DISPLAY 0
 #define LUMEN_TEXT_TITLE 1

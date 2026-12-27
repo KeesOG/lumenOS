@@ -6,8 +6,26 @@ use lumenapp::kit::*;
 use lumenapp::{Event, Radius, Role, TextRole, data};
 use std::io::Read;
 
-/// The most text shown (bytes).
-const SHOW: u64 = 2048;
+/// The most text shown (bytes), and the longest piece of it given to the system as one text.
+const SHOW: u64 = 32 * 1024;
+const PIECE: usize = 1000;
+
+/// The text in pieces: its paragraphs, a long one cut between words. At most 400 (a file of empty lines).
+fn pieces(t: &str) -> Vec<&str> {
+    let mut out = vec![];
+    for mut line in t.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
+        while line.len() > PIECE {
+            let end = (0..=PIECE).rev().find(|&i| line.is_char_boundary(i)).unwrap_or(0);
+            let end = line.get(..end).and_then(|s| s.rfind(' ')).filter(|&i| i > 0).unwrap_or(end);
+            let Some((a, b)) = line.split_at_checked(end).filter(|_| end > 0) else { break };
+            out.push(a);
+            line = b.trim_start();
+        }
+        out.push(line);
+    }
+    out.truncate(400);
+    out
+}
 
 struct Reader {
     note: String,
@@ -20,24 +38,21 @@ impl App for Reader {
     type Msg = ();
 
     fn view(&self, _room: (f32, f32)) -> View<()> {
-        let body = match &self.text {
-            // On a pane of glass; a long one scrolls in it.
+        // The text scrolls in a pane of glass, under the bar at its foot. (The pane stays where it is.)
+        let page = match &self.text {
             Some(t) => {
-                let page = column(vec![text(t.as_str()).style(TextRole::BodyLarge)]).scroll().padding(18.0).grow(1.0);
-                column(vec![page]).fill(Role::Surface, Radius::Xl).grow(1.0).key(1)
+                let lines = pieces(t).into_iter().map(|p| text(p).style(TextRole::BodyLarge)).collect();
+                column(lines).spacing(12.0).padding_each(12.0, 8.0, 12.0, 0.0).key(1)
             }
-            None => spacer(),
+            None => text("Pick a file: only that one is handed to this app.").color(Role::OnSurfaceDim),
         };
-        // (The shell's --pick script taps the button: node 5 of the first screen.)
-        column(vec![
-            text("Read a file").style(TextRole::Heading),
-            text(self.note.as_str()).color(Role::OnSurfaceDim),
-            body,
-            main_button("Open a file", ()),
-        ])
-        .spacing(14.0)
-        .padding_each(0.0, 10.0, 0.0, 14.0)
-        .grow(1.0)
+        let open = main_button("Open a file", ()).size(148.0, 48.0);
+        let note = text(self.note.as_str()).style(TextRole::Label).width(Size::Grow(1.0));
+        let screen = column(vec![under_bars(None, vec![page], Some(bar(vec![note, open])))]).grow(1.0);
+        match self.text {
+            Some(_) => screen.padding(8.0).fill(Role::Surface, Radius::Xl),
+            None => screen,
+        }
     }
 
     fn update(&mut self, _: (), sys: &mut Sys) -> std::io::Result<()> {
@@ -65,7 +80,23 @@ fn main() {
     let last = data::read("last", 256).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
     let note = match last {
         Some(n) => format!("Last read: {n}"),
-        None => "Pick a file: only that one is handed to this app.".into(),
+        None => "No file yet".into(),
     };
     lumenapp::kit::main("reader", Reader { note, text: None, asks: 0 });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_is_cut_between_words_and_nothing_of_it_is_lost() {
+        let long = "één woord ".repeat(400);
+        let t = format!("first\n\n{long}\n{}", "x".repeat(2500));
+        let p = pieces(&t);
+        assert!(p.len() > 6 && p.iter().all(|p| p.len() <= PIECE && !p.is_empty()));
+        let bare = |s: &str| s.split_whitespace().collect::<String>();
+        assert_eq!(bare(&p.concat()), bare(&t));
+        assert!(pieces("\n\n").is_empty() && pieces(&"a\n".repeat(9000)).len() == 400);
+    }
 }
