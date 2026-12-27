@@ -118,6 +118,12 @@ pub struct Grant {
     pub name: String,
 }
 
+/// From the appd.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Changed {
+    pub id: String,
+}
+
 #[derive(Debug)]
 pub enum Msg {
     List(List),
@@ -137,6 +143,7 @@ pub enum Msg {
     Refused(Refused),
     UserFile(UserFile),
     Grant(Grant),
+    Changed(Changed),
 }
 
 impl Msg {
@@ -159,6 +166,7 @@ impl Msg {
             Msg::Refused(_) => 69,
             Msg::UserFile(_) => 70,
             Msg::Grant(_) => 71,
+            Msg::Changed(_) => 72,
         }
     }
 
@@ -182,6 +190,7 @@ impl Msg {
             Msg::Refused(_) => false,
             Msg::UserFile(_) => false,
             Msg::Grant(_) => false,
+            Msg::Changed(_) => false,
         }
     }
 
@@ -265,6 +274,10 @@ impl Msg {
             Msg::Grant(m) => {
                 w.fd(1, &m.file);
                 w.string(2, &m.name);
+                let _ = m;
+            }
+            Msg::Changed(m) => {
+                w.string(1, &m.id);
                 let _ = m;
             }
         }
@@ -504,6 +517,19 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Grant(m))
+            }
+            72 => {
+                let mut m = Changed::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::STRING) => m.id = r.string()?,
+                        (1, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Changed(m))
             }
             id => Err(Error::UnknownMessage(id)),
         }

@@ -36,6 +36,8 @@ All commands:
                         vendor's modules + config in .private/kabi/<device>/ (D58)
   app <name>            apps/<name> (manifest, icon) + its program (crate <name>, or sdk/examples/<name>.c) into
                         target/lum/<id>.lum, for `lum install` (D86: the icon is checked here first)
+  live <name>           D125: `app <name>`, installed through lum, again at each change of its sources; an open copy
+                        saves and the new build goes on in its window (a phone in developer mode, approved for this PC)
   lum <dir> [-o out]    A3: app directory (manifest + bin/<arch>/main + assets) into a signed `.lum` (D54): read-only
                         ext4 image + dm-verity tree + footer, signed by .private/keys/developer.key; read back
   phone add|report|list  the firmware check for one phone, with a report for an issue (`cargo xtask phone`)
@@ -105,7 +107,8 @@ fn main() -> ExitCode {
             image(&device, &limit, base.as_deref(), &extra).map(|_| ())
         }
         Some("kmod") => arg(&args, 1).and_then(|m| kmod::build(&device, &m).map(|p| println!("built {}", p.display()))),
-        Some("app") => arg(&args, 1).and_then(|n| app(&device, &n)),
+        Some("app") => arg(&args, 1).and_then(|n| app(&device, &n, "release")),
+        Some("live") => arg(&args, 1).and_then(|n| live(&device, &n)),
         Some("lum") => {
             let out = take_opt(&mut args, "-o");
             arg(&args, 1).and_then(|d| lum_file(Path::new(&d), out.map(PathBuf::from)))
@@ -391,6 +394,11 @@ fn build(device: &str, krate: &str) -> R<PathBuf> {
 }
 
 fn build_as(device: &str, krate: &str, dev: bool) -> R<PathBuf> {
+    build_in(device, krate, dev, "release")
+}
+
+/// [`build_as`] with one of the profiles in Cargo.toml.
+fn build_in(device: &str, krate: &str, dev: bool, how: &str) -> R<PathBuf> {
     let p = profile(device)?;
     // D15: one baseline build for every phone; a profile overrides only for a different architecture.
     let get = |k: &str, d: &str| p.get(k).filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| d.to_string());
@@ -403,7 +411,7 @@ fn build_as(device: &str, krate: &str, dev: bool) -> R<PathBuf> {
     }
     let target = &target;
     let mut cmd = Command::new("cargo");
-    cmd.args(["build", "--release", "-p", krate, "--target", target]);
+    cmd.args(["build", "--profile", how, "-p", krate, "--target", target]);
     if dev && DEV_CRATES.contains(&krate) {
         cmd.args(["--features", "dev"]);
     }
@@ -436,7 +444,7 @@ fn build_as(device: &str, krate: &str, dev: bool) -> R<PathBuf> {
         cmd.env(var, clang);
     }
     quiet(&format!("build-{krate}"), &mut cmd)?;
-    Ok(root().join("target").join(target).join("release").join(krate))
+    Ok(root().join("target").join(target).join(how).join(krate))
 }
 
 /// A C app (D49 (4)): only the C ABI header and liblumenc.a (which carries the Rust runtime and musl), linked
@@ -955,10 +963,10 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
 
 /// An app of this tree: `apps/<name>/` holds its manifest and icon; its program is the crate `<name>` or the C file
 /// `sdk/examples/<name>.c`. Gathered into target/app/<name>/ and packed like `xtask lum`.
-fn app(device: &str, name: &str) -> R<()> {
+fn app(device: &str, name: &str, how: &str) -> R<()> {
     let src = root().join("apps").join(name);
     let program = if root().join("crates").join(name).is_dir() {
-        build_as(device, name, false)?
+        build_in(device, name, false, how)?
     } else {
         sdk_c(device, Some(&format!("sdk/examples/{name}.c")))?
     };
@@ -976,6 +984,57 @@ fn app(device: &str, name: &str) -> R<()> {
     }
     fs::copy(&program, bin.join("main")).map_err(|e| e.to_string())?;
     lum_file(&dir, None)
+}
+
+/// The newest change under `dirs` (files or folders), and how many files there are (one removed is a change too).
+fn newest(dirs: &[PathBuf]) -> (Option<std::time::SystemTime>, usize) {
+    let mut todo = dirs.to_vec();
+    let mut at = (None, 0);
+    while let Some(p) = todo.pop() {
+        let Ok(m) = fs::metadata(&p) else { continue };
+        if m.is_dir() {
+            todo.extend(fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+        } else {
+            at = (at.0.max(m.modified().ok()), at.1 + 1);
+        }
+    }
+    at
+}
+
+/// Live reload (D125): app `name` built, packed and installed now and at each change of its sources, until stopped.
+fn live(device: &str, name: &str) -> R<()> {
+    quiet("build-lum", Command::new("cargo").args(["build", "-q", "-p", "lum"]))?;
+    let manifest =
+        fs::read(root().join("apps").join(name).join("manifest")).map_err(|e| format!("apps/{name}: {e}"))?;
+    let lum = root().join("target/lum").join(format!("{}.lum", lumfile::Manifest::parse(&manifest)?.id));
+    let from =
+        [format!("apps/{name}"), format!("crates/{name}"), format!("sdk/examples/{name}.c"), "crates/lumenapp".into()]
+            .map(|p| root().join(p));
+    let mut built = None;
+    loop {
+        let now = newest(&from);
+        if built != Some(now) {
+            built = Some(now);
+            let t = std::time::Instant::now();
+            match app(device, name, "live") {
+                Err(e) => eprintln!("{e}"),
+                Ok(()) => {
+                    let made = t.elapsed();
+                    let sent = Command::new(root().join("target/debug/lum")).arg("install").arg(&lum).status();
+                    if sent.is_ok_and(|s| s.success()) {
+                        let all = t.elapsed();
+                        println!(
+                            "built in {:.1} s, on the phone {:.2} s later",
+                            made.as_secs_f64(),
+                            (all - made).as_secs_f64()
+                        );
+                    }
+                }
+            }
+            println!("waiting for a change");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
 }
 
 /// A3 step 1: packs an app directory into a `.lum`, then reads it back as appd will (footer, signature, pages).

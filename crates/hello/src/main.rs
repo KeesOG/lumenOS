@@ -2,7 +2,7 @@
 //! a tap changes. It runs in its own sandbox; the system draws and animates what it describes.
 
 use lumenapp::kit::*;
-use lumenapp::{Card, Count, Event, Role, TextRole, data};
+use lumenapp::{Card, Count, Role, TextRole};
 
 /// What a tap on "Add" adds, by the step chosen.
 const STEPS: [u32; 3] = [1, 2, 5];
@@ -22,16 +22,6 @@ enum Msg {
 
 fn tapped(n: u32) -> String {
     if n == 1 { "Tapped once".to_string() } else { format!("Tapped {n} times") }
-}
-
-/// The count and step kept when the app was last out of sight; a first start, or a broken file: from nothing.
-fn saved() -> Hello {
-    let bytes = data::read("count", 64).ok().flatten().unwrap_or_default();
-    let text = String::from_utf8_lossy(&bytes);
-    let mut words = text.split(' ');
-    let count = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
-    let step = words.next().and_then(|w| w.parse().ok()).filter(|s| STEPS.contains(s)).unwrap_or(1);
-    Hello { count, step }
 }
 
 impl App for Hello {
@@ -76,15 +66,37 @@ impl App for Hello {
         Ok(())
     }
 
-    fn event(&mut self, e: Event, _: &mut Sys) -> std::io::Result<()> {
-        // Out of sight: what an app wants to find again is saved here (D139).
-        if let Event::Hidden = e {
-            let _ = data::write("count", format!("{} {}", self.count, self.step).as_bytes());
-        }
-        Ok(())
+    // Out of sight, or a new build takes over (D125): what an app wants to find again.
+    fn save(&self) -> Option<Vec<u8>> {
+        Some(format!("{} {}", self.count, self.step).into_bytes())
+    }
+
+    fn restore(&mut self, saved: &[u8]) {
+        let text = String::from_utf8_lossy(saved);
+        let mut words = text.split(' ');
+        self.count = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+        self.step = words.next().and_then(|w| w.parse().ok()).filter(|s| STEPS.contains(s)).unwrap_or(1);
     }
 }
 
 fn main() {
-    lumenapp::kit::main("hello", saved());
+    lumenapp::kit::main("hello", Hello { count: 0, step: 1 });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_saved_comes_back_and_broken_bytes_count_from_nothing() {
+        let back = |b: &[u8]| {
+            let mut h = Hello { count: 7, step: 5 };
+            h.restore(b);
+            (h.count, h.step)
+        };
+        assert_eq!(back(&Hello { count: 10, step: 5 }.save().unwrap()), (10, 5));
+        for bad in [&b""[..], b" ", b"-1 3", b"99999999999 2x", &[0xff, 0, 0x20, 0xfe]] {
+            assert_eq!(back(bad), (0, 1), "{bad:?}");
+        }
+    }
 }

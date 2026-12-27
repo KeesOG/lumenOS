@@ -79,3 +79,8 @@ message 71 Grant appd {
     1 file: fd
     2 name: string
 }
+# To the shell, unasked: `id` was installed, updated or removed. The shell asks for the list anew and lets a running
+# copy make place for the new one (D125).
+message 72 Changed appd {
+    1 id: string
+}

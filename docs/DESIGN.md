@@ -228,7 +228,7 @@ a report lumen-init makes; activity is not recorded yet.*
 
 **`lum` (D22, D24, D26).** One tool on the computer, one small service on the phone, an own protocol over USB
 ([LUMBRIDGE.md](LUMBRIDGE.md)): run, push, pull, logs, screenshots, taps, flashing, and the same as tools for AI
-agents. *State: built. Planned: live reload of apps, inspectors, a debugger bridge.*
+agents. *State: built, live reload of apps too. Planned: inspectors, a debugger bridge.*
 
 **`xtask`.** `check` (format, lints, tests), `image`, `install`, `app`, `virt` (the virtual phone) and the
 firmware check (`cargo run -p corpus`).

@@ -41,7 +41,20 @@ pub trait App {
     fn event(&mut self, _e: Event, _sys: &mut Sys) -> io::Result<()> {
         Ok(())
     }
+    /// What the app wants to find again when it starts anew, in bytes of its own making; none: nothing. The kit keeps
+    /// it (up to 256 KiB, in the app's own folder, as `state`) each time the app goes out of sight, and when a new
+    /// build takes its place while it is open (D125).
+    fn save(&self) -> Option<Vec<u8>> {
+        None
+    }
+    /// Takes up what an earlier run saved, before the first view. That run may have been an older build, and a file can
+    /// be broken: what does not read is left out.
+    fn restore(&mut self, _saved: &[u8]) {}
 }
+
+/// The file [`App::save`] is kept in, and the most it holds.
+const STATE: &str = "state";
+const STATE_MAX: usize = 256 * 1024;
 
 /// The system, for what is not on the screen: home card, files, own pixels.
 pub struct Sys<'a> {
@@ -817,6 +830,10 @@ impl<M: Clone> Screen<M> {
 pub fn run<A: App>(name: &str, mut a: A) -> io::Result<()> {
     let mut app = crate::App::connect(name)?;
     let mut screen = Screen::default();
+    // No folder (a run outside an installed app), or nothing saved: as it is.
+    if let Ok(Some(b)) = crate::data::read(STATE, STATE_MAX) {
+        a.restore(&b);
+    }
     loop {
         let v = a.view(app.size());
         if screen.show(&mut app, v)? > 0 {
@@ -832,7 +849,20 @@ pub fn run<A: App>(name: &str, mut a: A) -> io::Result<()> {
                     a.update(m, &mut sys)?;
                 }
             }
-            e => a.event(e, &mut sys)?,
+            e => {
+                let hidden = matches!(e, Event::Hidden);
+                a.event(e, &mut sys)?;
+                if hidden && let Some(b) = a.save() {
+                    let kept = if b.len() <= STATE_MAX {
+                        crate::data::write(STATE, &b)
+                    } else {
+                        Err(io::Error::other(format!("{} KiB is more than the kit keeps", b.len() / 1024)))
+                    };
+                    if let Err(e) = kept {
+                        eprintln!("{name}: its state is not kept: {e}");
+                    }
+                }
+            }
         }
     }
 }

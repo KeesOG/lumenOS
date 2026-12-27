@@ -77,6 +77,8 @@ pub enum Answer {
         ask: u32,
         result: Result<appd::Grant, String>,
     },
+    /// Not asked: this app was installed, updated or removed.
+    Changed(String),
 }
 
 /// A question appd has not answered in full yet, with what came so far.
@@ -190,7 +192,12 @@ impl Link {
                     break;
                 }
             };
-            // A message nobody asked for is dropped.
+            // Said by itself, between the answers: it belongs to no question.
+            if let Ad::Changed(c) = m {
+                answers.push(Answer::Changed(c.id));
+                continue;
+            }
+            // Any other message nobody asked for is dropped.
             let Some(q) = self.open.pop_front() else { continue };
             match q.take(m) {
                 Ok(a) => answers.push(a),
@@ -303,6 +310,19 @@ mod tests {
         appd.send(&Ad::Refused(appd::Refused { why: "ended".into() })).unwrap();
         let got = link.ready();
         assert!(matches!(got.as_slice(), [Answer::Held { result: Ok(()), .. }, Answer::Held { result: Err(_), .. }]));
+    }
+
+    #[test]
+    fn news_of_a_changed_app_takes_no_question_s_answer() {
+        let (mut link, appd) = link();
+        assert!(link.ask(Ask::List).is_none());
+        appd.send(&Ad::App(appd::App::default())).unwrap();
+        appd.send(&Ad::Changed(appd::Changed { id: "a.b.c".into() })).unwrap();
+        appd.send(&Ad::Listed(appd::Listed::default())).unwrap();
+        let got = link.ready();
+        assert!(
+            matches!(got.as_slice(), [Answer::Changed(id), Answer::Listed(Ok(a))] if id == "a.b.c" && a.len() == 1)
+        );
     }
 
     #[test]

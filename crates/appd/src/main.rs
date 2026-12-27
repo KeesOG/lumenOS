@@ -55,6 +55,8 @@ struct Daemon {
     freezes: u64,
     /// Makes each verity map's name unique (started from the clock: a restarted appd never meets an old name).
     serial: u64,
+    /// Apps installed, updated or removed that the shell has not been told of.
+    news: Vec<String>,
 }
 
 fn list_path() -> std::path::PathBuf {
@@ -191,6 +193,7 @@ impl Daemon {
         // A frozen copy of the old version would come back at the next open: the new one starts instead.
         self.end_where("updated", |r| r.id == id && r.frozen.is_some());
         self.mount_installed(&entry)?;
+        self.news.push(id.into());
         own_data(id, uid)?;
         Ok(p::Installed { id: id.into(), name, version: f.version, uid, key: f.key.id(), updated: old.is_some() })
     }
@@ -201,6 +204,7 @@ impl Daemon {
             image::unmount(&a.mounted);
         }
         self.list.remove(i);
+        self.news.push(id.into());
         store::save(&list_path(), &self.list).map_err(|e| format!("app list: {e}"))?;
         // Its data goes with it (D64), and so does a running copy, frozen or not: the uid may later be someone
         // else's.
@@ -427,8 +431,14 @@ fn copy(src: &File, len: u64, dest: &str) -> std::io::Result<()> {
 }
 
 fn daemon() -> Result<(), String> {
-    let mut d =
-        Daemon { list: Vec::new(), apps: HashMap::new(), running: HashMap::new(), freezes: 0, serial: lsys::now_ns() };
+    let mut d = Daemon {
+        list: Vec::new(),
+        apps: HashMap::new(),
+        running: HashMap::new(),
+        freezes: 0,
+        serial: lsys::now_ns(),
+        news: vec![],
+    };
     let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(DATA);
     match made.map_err(|e| format!("{DATA}: {e}")).and_then(|()| store::load(&list_path())) {
         Ok(l) => d.list = l,
@@ -492,8 +502,21 @@ fn daemon() -> Result<(), String> {
                         // Its apps have nobody to show them; a frozen one could not even see that and end.
                         d.end_where("its client is gone", |r| r.client == t);
                     }
+                    for id in std::mem::take(&mut d.news) {
+                        tell_shell(&clients, &id);
+                    }
                 }
             }
+        }
+    }
+}
+
+/// Says to the shell that app `id` changed, never waiting for it.
+fn tell_shell(clients: &HashMap<u64, Conn>, id: &str) {
+    let m = Msg::Changed(p::Changed { id: id.into() });
+    for c in clients.values().filter(|c| c.peer().is_ok_and(|p| p.uid == lsys::ids::SHELL)) {
+        if let Err(e) = c.send_now(&m) {
+            log(&format!("{id}: the shell does not hear that it changed: {e}"));
         }
     }
 }

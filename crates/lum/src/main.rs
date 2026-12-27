@@ -27,6 +27,8 @@ const USAGE: &str = "usage: lum [--net HOST | --tcp HOST:PORT] [--auth] <command
   push <local> <remote>   copy a file to the phone
   write <remote> <text>   write text into an existing file in place (a sysfs knob, e.g. the backlight)
   install <app.lum>       install or update an app through the phone's appd (A3, D54)
+  live <app.lum>          live reload (D125): install it now and each time the file changes; an open copy saves, and
+                          the new build goes on in its window
   setup <programs image>  send Lumen's programs image to a phone in set-up mode (D105); the phone proves it
   pull [--len N] <remote> <local>
                           copy a file from the phone (only its first N bytes with --len: partition headers)
@@ -200,22 +202,8 @@ fn main() {
             }
             s
         }
-        ["install", local] => {
-            // A3: the file goes to the phone's /tmp, appd installs from it (checking it on its own copy), then it goes.
-            let f = File::open(local).unwrap_or_else(|e| die(format!("{local}: {e}")));
-            let tmp = "/tmp/lum-install.lum";
-            let mut s = call(&mut connect(tcp.clone()), &["push", tmp, "600"], Some(Box::new(f)), &mut io::sink());
-            if s == 0 {
-                s = call(
-                    &mut connect(tcp.clone()),
-                    &["run", "/lumen/bin/appd", "install", tmp],
-                    None,
-                    &mut io::stdout(),
-                );
-                let _ = call(&mut connect(tcp), &["run", "rm", tmp], None, &mut io::sink());
-            }
-            s
-        }
+        ["install", local] => install(&tcp, local),
+        ["live", local] => live(&tcp, local),
         ["write", remote, text] => {
             let data = text.as_bytes().to_vec();
             call(&mut connect(tcp), &["write", remote], Some(Box::new(std::io::Cursor::new(data))), &mut io::stdout())
@@ -320,6 +308,42 @@ impl Read for Hold {
 }
 
 /// Back up (optional), write, read back and compare; then optionally reboot.
+/// A3: the file goes to the phone's /tmp, appd installs from it (checking it on its own copy), then it goes.
+fn install(tcp: &Option<String>, local: &str) -> i32 {
+    let f = File::open(local).unwrap_or_else(|e| die(format!("{local}: {e}")));
+    let tmp = "/tmp/lum-install.lum";
+    let mut s = call(&mut connect(tcp.clone()), &["push", tmp, "600"], Some(Box::new(f)), &mut io::sink());
+    if s == 0 {
+        let words = ["run", "/lumen/bin/appd", "install", tmp];
+        s = call(&mut connect(tcp.clone()), &words, None, &mut io::stdout());
+        let _ = call(&mut connect(tcp.clone()), &["run", "rm", tmp], None, &mut io::sink());
+    }
+    s
+}
+
+/// Installs the app file now and each time it changes, until this program is stopped.
+fn live(tcp: &Option<String>, local: &str) -> i32 {
+    let look = || std::fs::metadata(local).and_then(|m| Ok((m.modified()?, m.len()))).ok();
+    let mut sent = None;
+    let mut seen = look();
+    if seen.is_none() {
+        die(format!("{local}: no such file"));
+    }
+    loop {
+        // The same twice in a row: whoever writes it is done.
+        let now = look();
+        if now.is_some() && now == seen && now != sent {
+            let t = std::time::Instant::now();
+            if install(tcp, local) == 0 {
+                eprintln!("on the phone in {:.2} s", t.elapsed().as_secs_f64());
+            }
+            sent = now;
+        }
+        seen = now;
+        thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 fn flash(tcp: Option<String>, part: &str, img: &str, opts: &[&str]) -> i32 {
     let opt = |name: &str| opts.iter().position(|o| *o == name).and_then(|i| opts.get(i + 1)).copied();
     let data = std::fs::read(img).unwrap_or_else(|e| die(format!("{img}: {e}")));

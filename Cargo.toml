@@ -26,3 +26,10 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 debug = "line-tables-only"
+
+# `cargo xtask live` (D125): what is only tried out is built in a tenth of the time; never what is installed for good.
+[profile.live]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

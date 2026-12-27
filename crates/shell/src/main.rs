@@ -791,6 +791,9 @@ fn owned(apps: Vec<appproto::appd::App>) -> Vec<home::Own> {
     apps.into_iter().map(|a| home::Own { icon: home::read_icon(&a.icon), id: a.id, name: a.name }).collect()
 }
 
+/// How long an open app may take to save when a new build of it takes its place (D125).
+const RENEW: u64 = 500_000_000;
+
 /// How long after a change the home cards are written to their file.
 const CARDS_WRITE: u64 = 3_000_000_000;
 
@@ -824,6 +827,11 @@ struct Running {
     budget: shell::budget::Budget,
     /// Its socket is closed or broken: nothing more is read from it.
     ended: bool,
+    /// A new build of it is installed (D125): it was told to save and end, and ends at the latest at this time. Its
+    /// window stays open, with its last picture, for the new build to go on in.
+    renew: Option<u64>,
+    /// It has shown something: taps before that were on another picture.
+    drew: bool,
     /// The ask appd is asked something for, or the picker is open for: one at a time.
     waiting: Option<u32>,
 }
@@ -1758,6 +1766,9 @@ fn run(a: Args) -> Result<(), String> {
             if let Some(n) = app.iter().chain(&kept).filter_map(|r| r.life.next_in(now)).min() {
                 wait = wait.min(n as f64 / 1e9);
             }
+            if let Some(t) = app.as_ref().and_then(|r| r.renew) {
+                wait = wait.min(t.saturating_sub(now) as f64 / 1e9);
+            }
             if let Some(n) = sleep.as_ref().and_then(|p| p.sleep.next_in(now)) {
                 wait = wait.min(n as f64 / 1e9);
             }
@@ -2211,16 +2222,21 @@ fn feed(
             let got = from_app(r, got, gpu);
             take_card(ui, r);
             match got {
-                Ok(Some(shown)) => ui.with(|h| {
-                    h.remote = Some(shown);
-                    h.pulled = h.pulled.filter(|p| p.2);
-                }),
+                Ok(Some(shown)) => {
+                    r.drew = true;
+                    ui.with(|h| {
+                        h.remote = Some(shown);
+                        h.pulled = h.pulled.filter(|p| p.2);
+                    });
+                }
                 Ok(None) => {}
                 Err(why) => {
                     // A broken rule or a gone app closes its window (D49); the next frame's check stops it.
                     println!("app      {}: {why}", r.name);
                     r.ended = true;
-                    ui.with(|h| h.open = None);
+                    if r.renew.is_none() {
+                        ui.with(|h| h.open = None);
+                    }
                 }
             }
         }
@@ -2440,7 +2456,13 @@ fn tend_app(
         sources.watch(r.proc.conn(), APPS + r.started, "app socket");
     }
     if let Some(d) = appd {
-        appd_answers(ui, app, starts, sources, dims, d);
+        appd_answers(ui, (app, kept), starts, sources, dims, d);
+    }
+    // A new build waits for its place (D125): the old one is done saving, or has had its time.
+    if let Some(r) = app.take_if(|r| r.renew.is_some_and(|t| r.ended || lsys::monotonic_ns() >= t)) {
+        println!("app      {}: makes place for its new build (pid {})", r.name, r.proc.pid());
+        ui.with(|h| h.picker = None);
+        r.proc.stop(appd);
     }
     if let Some(r) = app.as_mut().filter(|r| r.deaf.get()) {
         println!("app      {}: closed, it does not take what it is sent", r.name);
@@ -2480,7 +2502,7 @@ fn tend_app(
     {
         let mut tags = vec![];
         ui.with(|h| tags = std::mem::take(&mut h.outbox));
-        for tag in tags {
+        for tag in tags.into_iter().filter(|_| r.drew) {
             let _ = r.tell(&appproto::Msg::Tapped(appproto::Tapped { tag }));
         }
     }
@@ -2584,6 +2606,8 @@ fn adopt(
         deaf: std::cell::Cell::new(false),
         budget: shell::budget::Budget::new(APP_BUDGET),
         ended: false,
+        renew: None,
+        drew: false,
         waiting: None,
         life: Default::default(),
         kept: None,
@@ -2597,7 +2621,7 @@ fn deny(r: &Running, ask: u32) {
 /// What appd answered since the last frame (FL2 (c)).
 fn appd_answers(
     ui: &mut Ui<Home>,
-    app: &mut Option<Running>,
+    (app, kept): (&mut Option<Running>, &mut Vec<Running>),
     starts: &mut u64,
     sources: &Sources,
     dims: ([f32; 2], f32),
@@ -2607,6 +2631,23 @@ fn appd_answers(
         match a {
             // Kept apart ([`Appd::keep`]): the home screen takes the list when no window is open.
             Answer::Listed(_) => {}
+            // Installed, updated or removed: the home takes the new list when it can; a copy of the old build saves
+            // and ends, and the new one goes on in its window from what it saved (D125).
+            Answer::Changed(id) => {
+                d.ask(Ask::List);
+                let old = |r: &Running| {
+                    ui.app.tiles.get(r.tile).is_some_and(|t| matches!(&t.kind, home::Kind::Installed(i) if *i == id))
+                };
+                for r in kept.iter_mut().filter(|r| old(r)) {
+                    r.ended = true;
+                }
+                if let Some(r) = app.as_mut().filter(|r| old(r) && !r.ended && r.renew.is_none()) {
+                    println!("app      {}: a new build is installed", r.name);
+                    r.renew = Some(lsys::monotonic_ns().saturating_add(RENEW));
+                    let _ = r.tell(&appproto::Msg::Hidden(appproto::Hidden {}));
+                    let _ = r.tell(&appproto::Msg::Close(appproto::Close {}));
+                }
+            }
             Answer::Started { tile, result } => {
                 let t0 = d.starting.take().map_or_else(lsys::monotonic_ns, |s| s.1);
                 let wanted = ui.app.open == Some(tile) && app.is_none();
