@@ -938,7 +938,7 @@ pub fn monotonic_ns() -> u64 {
     ts[0] as u64 * 1_000_000_000 + ts[1] as u64
 }
 
-/// In the browser (the page's own project): the page's clock, from the first question on.
+/// In the browser: the page's clock, from the first question on.
 #[cfg(not(unix))]
 pub fn monotonic_ns() -> u64 {
     static FROM: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

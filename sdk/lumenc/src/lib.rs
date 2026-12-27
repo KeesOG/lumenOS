@@ -121,7 +121,7 @@ fn handed() -> Option<Conn> {
 
 #[cfg(not(unix))]
 thread_local! {
-    /// In the browser (the page's own project) the shell puts the next app's connection here before it starts it.
+    /// In the browser the shell puts the next app's connection here before it starts it.
     pub static HANDED: std::cell::Cell<Option<Conn>> = const { std::cell::Cell::new(None) };
 }
 

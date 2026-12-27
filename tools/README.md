@@ -9,7 +9,6 @@ Build commands are in `xtask` (`cargo xtask` lists them).
 | [installer](installer) | Puts Lumen on a phone, and back |
 | [corpus](corpus) | Reads the firmware of many phones and says what Lumen would get wrong |
 | [sim](sim) | The home screen in a window on the PC |
-| [web](web) | The same in a browser, for the website |
 | [probe](probe) | Asks a phone what its hardware is |
 | [stylesheet](stylesheet) | Draws the whole style as one picture |
 | [cpuprof](cpuprof) | Shows where a phone's processor time goes |

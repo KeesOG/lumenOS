@@ -1033,8 +1033,8 @@ installed icon and name over its card; the app cannot reach or change them. Atta
 as another. Not chosen: the real name on every page beside the app's title (noise in every honest app); no own titles.
 
 **D143 · 2026-12-27 · Lumen in the browser, on its own page.** Maintainer asked for it: anyone can use Lumen at
-lumen.keesog.com. It is the shell and its apps as they are, built as WebAssembly and drawn with WebGL 2 (`the page's own project`,
-`the page`), never a copy made for the page. What a browser cannot have (kernel, sandboxes, Wi-Fi, encryption) is
+lumen.keesog.com. It is the shell and its apps as they are, built as WebAssembly and drawn with WebGL 2 (the page itself is
+a private project), never a copy made for the page. What a browser cannot have (kernel, sandboxes, Wi-Fi, encryption) is
 made up there and the page says so. **It is for trying Lumen only, and the phone comes first:** nothing made for the browser
 is ever in a phone's program or image, and nothing is made slower, larger to attack or less strict on the phone for its
 sake. A change to shared code for it is compared on the phone, before and after (programs and late frames). Not chosen: a film of the
@@ -1076,5 +1076,5 @@ its owner did, or after it ended. Not chosen: D37 alone (those drivers do not wo
 `storage`, `proto`, `base`); `vendor` is D78's edge, so a look at the folder says where Android's names may appear
 (its parts inside `init` and `sensors` stay there). `apps/<name>` holds an app whole, `sdk/` what app writers use,
 `tools/` what never reaches a phone's image. Dependencies are named once, in the root Cargo.toml. Screenshots stay with
-the maintainer; the repository has the README's two (`docs/images/`) and the website's. Not chosen: all crates flat,
+the maintainer; the repository has the README's two (`docs/images/`). The website is a private project of its own beside this one (maintainer, 2026-12-27). Not chosen: all crates flat,
 common in Rust, but 72 names without order tell a visitor nothing.

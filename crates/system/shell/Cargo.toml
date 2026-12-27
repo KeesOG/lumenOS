@@ -28,7 +28,7 @@ lumicon.workspace = true
 style.workspace = true
 ui.workspace = true
 
-# Not in the browser (the page's own project): what starts apps, and the phone's own parts.
+# Not in the browser: what starts apps, and the phone's own parts.
 [target.'cfg(unix)'.dependencies]
 dmabuf.workspace = true
 sensors.workspace = true

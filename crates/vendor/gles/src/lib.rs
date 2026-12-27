@@ -106,7 +106,7 @@ macro_rules! fns {
                 }, )* })
             }
 
-            /// In the browser (the page's own project): the page's own functions of these names, which call WebGL 2.
+            /// In the browser: the page's own functions of these names, which call WebGL 2.
             #[cfg(target_family = "wasm")]
             fn imported() -> Self {
                 #[link(wasm_import_module = "gl")]

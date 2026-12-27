@@ -50,7 +50,7 @@ proof it has to show. You remain responsible for what you send, and no assistant
 | `xtask/` | The build and test commands (`cargo xtask` lists them) |
 | [docs/](docs) | Documents; its page says which is for what |
 | `devices/` | One profile per phone model that was worked on |
-| `data/`, `kmod/`, `site/` | Fonts and cities, a kernel module, the website |
+| `data/`, `kmod/` | Fonts and cities, a kernel module |
 
 [docs/DESIGN.md](docs/DESIGN.md) explains how these fit together, [docs/STATUS.md](docs/STATUS.md) is one page
 on where things stand, and each larger piece of work has a task file in `docs/tasks/`.

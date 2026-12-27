@@ -910,7 +910,7 @@ pub fn main<A: App>(name: &str, a: A) {
     }
 }
 
-/// In the browser (the page's own project) an app's `main` only hands the app over: the page's frames move it on.
+/// In the browser an app's `main` only hands the app over: the page's frames move it on.
 #[cfg(not(unix))]
 pub fn main<A: App + 'static>(name: &str, a: A) {
     match Opened::new(name, a) {

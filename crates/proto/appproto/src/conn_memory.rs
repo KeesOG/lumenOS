@@ -1,4 +1,4 @@
-//! [`Conn`] where there are no sockets: the page that shows Lumen in a browser (the page's own project), where the shell and its
+//! [`Conn`] where there are no sockets: the page that shows Lumen in a browser, where the shell and its
 //! apps are one program on one thread. The same messages, encoded and read the same way, in two queues.
 
 use crate::Message;

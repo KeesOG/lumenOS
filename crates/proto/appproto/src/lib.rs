@@ -13,7 +13,7 @@
 pub mod appd;
 #[cfg(unix)]
 pub mod conn;
-/// In the browser (the page's own project) an app runs beside the shell in one program: a queue in memory, no socket.
+/// In the browser an app runs beside the shell in one program: a queue in memory, no socket.
 #[cfg(not(unix))]
 #[path = "conn_memory.rs"]
 pub mod conn;
