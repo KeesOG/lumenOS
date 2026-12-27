@@ -969,6 +969,9 @@ mode is on (D62, until restart; Settings says "The phone stays awake"), or the b
 bridge is open from the start (a debug phone without a PIN, D118, cannot turn developer mode on). A development
 shell sleeps as a phone in use does when started with `--sleeps` or `--wake-after` (the sleep tests, W2). A
 phone that ships with developer mode off sleeps exactly as before. Cost: the battery, on the owner's own choice.
+Seen 2026-12-27: the reference phone, unused and unplugged, ran flat in a couple of days. Checked with the screen
+off: no suspend, processor 0.25 % busy, motion sensor off, so it is this rule and nothing running wild. Put to the
+maintainer with three ways to sleep sooner: kept as it is.
 
 **D136 · 2026-12-21 · The name is LumenOS; "Lumen" is its short form.** Maintainer chose it: the repository is
 `lumenOS`, and where the project presents itself it says LumenOS (README title, CONTRIBUTING, the picture for

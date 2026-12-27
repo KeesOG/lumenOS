@@ -34,7 +34,9 @@ enum {
     LUMEN_EVENT_GRANTED = 3,
     LUMEN_EVENT_DENIED = 4,
     LUMEN_EVENT_SURFACE = 5, /* tag: the node whose surface buffers arrived */
-    LUMEN_EVENT_FRAME = 6    /* tag: the node whose last frame is on screen: draw the next */
+    LUMEN_EVENT_FRAME = 6,   /* tag: the node whose last frame is on screen: draw the next */
+    LUMEN_EVENT_HIDDEN = 7,  /* out of sight: save now; frozen a few seconds later, and may be ended there */
+    LUMEN_EVENT_SHOWN = 8    /* in sight again, as it left off */
 };
 typedef struct lumen_event {
     uint32_t kind;

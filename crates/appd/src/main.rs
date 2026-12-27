@@ -7,7 +7,7 @@
 // Apps are not trusted and talk to this daemon: no index, no unwrap.
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
 
-use appd::{APP_DATA, DATA, GRANTS, MAX_FILES, MOUNTS, SOCKET, USER_FILES, image, launch, store};
+use appd::{APP_DATA, DATA, GRANTS, MAX_FILES, MOUNTS, SOCKET, USER_FILES, image, launch, life, store};
 use appproto::appd::{self as p, Msg};
 use appproto::{Conn, Got, Listener};
 use std::collections::HashMap;
@@ -49,8 +49,10 @@ struct App {
 struct Daemon {
     list: Vec<store::Entry>,
     apps: HashMap<String, App>,
-    /// Apps appd started, by pid: their id.
-    running: HashMap<i32, String>,
+    /// Apps appd started, by pid.
+    running: HashMap<i32, life::Run>,
+    /// Counts freezes: which app was frozen longest ago.
+    freezes: u64,
     /// Makes each verity map's name unique (started from the clock: a restarted appd never meets an old name).
     serial: u64,
 }
@@ -186,6 +188,8 @@ impl Daemon {
             None => self.list.push(entry.clone()),
         }
         store::save(&list_path(), &self.list).map_err(|e| format!("app list: {e}"))?;
+        // A frozen copy of the old version would come back at the next open: the new one starts instead.
+        self.end_where("updated", |r| r.id == id && r.frozen.is_some());
         self.mount_installed(&entry)?;
         own_data(id, uid)?;
         Ok(p::Installed { id: id.into(), name, version: f.version, uid, key: f.key.id(), updated: old.is_some() })
@@ -198,7 +202,9 @@ impl Daemon {
         }
         self.list.remove(i);
         store::save(&list_path(), &self.list).map_err(|e| format!("app list: {e}"))?;
-        // Its data goes with it (D64): the uid may later be someone else's.
+        // Its data goes with it (D64), and so does a running copy, frozen or not: the uid may later be someone
+        // else's.
+        self.end_where("uninstalled", |r| r.id == id);
         let data = format!("{APP_DATA}/{id}");
         if let Err(e) = std::fs::remove_dir_all(&data)
             && e.kind() != std::io::ErrorKind::NotFound
@@ -208,7 +214,53 @@ impl Daemon {
         std::fs::remove_dir_all(format!("{DATA}/{id}")).map_err(|e| e.to_string())
     }
 
-    fn start(&mut self, id: &str) -> Result<p::Started, String> {
+    /// Ends the running apps `which` names (collected with the other ended children).
+    fn end_where(&mut self, why: &str, which: impl Fn(&life::Run) -> bool) {
+        for (pid, r) in self.running.iter_mut().filter(|(_, r)| !r.ending && which(r)) {
+            log(&format!("{}: ended, {why} (pid {pid})", r.id));
+            r.ending = true;
+            let _ = lsys::signal(*pid, lsys::SIGKILL);
+        }
+    }
+
+    /// Stops app `pid` where it is, or lets it go on (D139). Every app is one process (its filter lets it make
+    /// threads only), so a stop signal holds all of it, on every kernel, and a stopped app can still be ended.
+    fn hold(&mut self, pid: i32, freeze: bool) -> Result<(), String> {
+        let r = self.running.get_mut(&pid).filter(|r| !r.ending);
+        let r = r.ok_or_else(|| format!("pid {pid} is not an app appd started"))?;
+        lsys::signal(pid, if freeze { lsys::SIGSTOP } else { lsys::SIGCONT }).map_err(|e| format!("{}: {e}", r.id))?;
+        if !freeze {
+            r.frozen = None;
+        } else if r.frozen.is_none() {
+            self.freezes += 1;
+            r.frozen = Some(self.freezes);
+        }
+        log(&format!("{}: {} (pid {pid})", r.id, if freeze { "frozen" } else { "goes on" }));
+        // The order the kernel ends apps in when memory runs out before appd sees it.
+        for (pid, score) in life::scores(&self.running) {
+            if let Err(e) = std::fs::write(format!("/proc/{pid}/oom_score_adj"), score.to_string()) {
+                log(&format!("pid {pid}: its place in the memory order: {e}"));
+            }
+        }
+        self.make_room();
+        Ok(())
+    }
+
+    /// Memory low: ends the apps frozen longest ago until enough is free (D139). Asked when an app starts, freezes
+    /// or goes on; between those the kernel's own order ([`life::scores`]) holds.
+    fn make_room(&mut self) {
+        let Some((free, total)) = std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| life::memory(&t)) else {
+            return;
+        };
+        let held = |pid: i32| {
+            std::fs::read_to_string(format!("/proc/{pid}/status")).map_or(0, |t| life::kib(&t, "VmRSS:").unwrap_or(0))
+        };
+        let end = life::to_end(&self.running, free, total, held);
+        self.end_where(&format!("memory is low ({} MiB free)", free / 1024), |r| end.contains(&r.serial()));
+    }
+
+    fn start(&mut self, id: &str, client: u64) -> Result<p::Started, String> {
+        self.make_room();
         let a = self.apps.get(id).ok_or_else(|| format!("{id} is not installed"))?;
         let program = format!("{}/bin/{}/main", a.mounted.dir, std::env::consts::ARCH);
         let t = lsys::now_ns();
@@ -216,7 +268,7 @@ impl Daemon {
         let files = launch::Files { image: &a.mounted.dir, data: &data };
         let r = launch::start_in(&program, Some(files), a.uid, false).map_err(|e| format!("{id}: {e}"))?;
         log(&format!("{id}: started (pid {}, uid {}) in {:.1} ms", r.pid, a.uid, lsys::ms(lsys::now_ns() - t)));
-        self.running.insert(r.pid, id.to_string());
+        self.running.insert(r.pid, life::Run { id: id.to_string(), client, frozen: None, ending: false });
         Ok(p::Started { id: id.into(), pid: r.pid, conn: Some(r.conn.into_fd()) })
     }
 
@@ -243,7 +295,11 @@ impl Daemon {
     /// The user picked `name` for app `pid` (D64: the pick is the grant): opened read-only here, logged, handed back.
     fn pick(&self, pid: i32, name: &str) -> Result<p::Grant, String> {
         use std::os::unix::fs::OpenOptionsExt;
-        let id = self.running.get(&pid).ok_or_else(|| format!("pid {pid} is not an app appd started"))?;
+        let id = self
+            .running
+            .get(&pid)
+            .map(|r| r.id.as_str())
+            .ok_or_else(|| format!("pid {pid} is not an app appd started"))?;
         if !appd::plain_name(name) {
             return Err(format!("{name:?} is not a plain file name"));
         }
@@ -273,7 +329,7 @@ impl Daemon {
     }
 
     /// One request: its answers (List: one App each, then Listed).
-    fn answer(&mut self, m: Msg) -> Vec<Msg> {
+    fn answer(&mut self, m: Msg, client: u64) -> Vec<Msg> {
         let refused = |why: String| vec![Msg::Refused(p::Refused { why })];
         match m {
             Msg::List(_) => {
@@ -320,7 +376,7 @@ impl Daemon {
                 }
                 Err(e) => refused(e),
             },
-            Msg::Start(s) => match self.start(&s.id) {
+            Msg::Start(s) => match self.start(&s.id, client) {
                 Ok(st) => vec![Msg::Started(st)],
                 Err(e) => {
                     log(&format!("start refused: {e}"));
@@ -333,6 +389,12 @@ impl Daemon {
                     vec![Msg::Done(p::Done {})]
                 } else {
                     refused(format!("pid {} is not an app appd started", s.pid))
+                }
+            }
+            Msg::Freeze(p::Freeze { pid }) | Msg::Thaw(p::Thaw { pid }) => {
+                match self.hold(pid, matches!(m, Msg::Freeze(_))) {
+                    Ok(()) => vec![Msg::Done(p::Done {})],
+                    Err(e) => refused(e),
                 }
             }
             Msg::Files(_) => self.files().unwrap_or_else(refused),
@@ -365,7 +427,8 @@ fn copy(src: &File, len: u64, dest: &str) -> std::io::Result<()> {
 }
 
 fn daemon() -> Result<(), String> {
-    let mut d = Daemon { list: Vec::new(), apps: HashMap::new(), running: HashMap::new(), serial: lsys::now_ns() };
+    let mut d =
+        Daemon { list: Vec::new(), apps: HashMap::new(), running: HashMap::new(), freezes: 0, serial: lsys::now_ns() };
     let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(DATA);
     match made.map_err(|e| format!("{DATA}: {e}")).and_then(|()| store::load(&list_path())) {
         Ok(l) => d.list = l,
@@ -417,15 +480,17 @@ fn daemon() -> Result<(), String> {
                 }
                 1 => {
                     for (pid, status) in children.reap() {
-                        if let Some(id) = d.running.remove(&pid) {
-                            log(&format!("{id}: ended (pid {pid}, status {status:#x})"));
+                        if let Some(r) = d.running.remove(&pid) {
+                            log(&format!("{}: ended (pid {pid}, status {status:#x})", r.id));
                         }
                     }
                 }
                 t => {
-                    let keep = clients.get(&t).is_some_and(|c| serve(&mut d, c));
+                    let keep = clients.get(&t).is_some_and(|c| serve(&mut d, c, t));
                     if !keep && let Some(c) = clients.remove(&t) {
                         let _ = poller.remove(&c);
+                        // Its apps have nobody to show them; a frozen one could not even see that and end.
+                        d.end_where("its client is gone", |r| r.client == t);
                     }
                 }
             }
@@ -434,7 +499,7 @@ fn daemon() -> Result<(), String> {
 }
 
 /// Answers what a client has sent; false when it is gone or broke the protocol.
-fn serve(d: &mut Daemon, c: &Conn) -> bool {
+fn serve(d: &mut Daemon, c: &Conn, client: u64) -> bool {
     loop {
         let m = match c.recv_as::<Msg>(false) {
             Ok(Got::Msg(m)) => m,
@@ -447,7 +512,7 @@ fn serve(d: &mut Daemon, c: &Conn) -> bool {
         };
         let Ok(peer) = c.peer() else { return false };
         let answers = if appd::may(peer.uid, Some(lsys::ids::SHELL), &m) {
-            d.answer(m)
+            d.answer(m, client)
         } else {
             log(&format!("uid {} (pid {}) may not ask that", peer.uid, peer.pid));
             vec![Msg::Refused(p::Refused { why: "not allowed".into() })]

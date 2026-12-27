@@ -4,6 +4,7 @@
 
 pub mod image;
 pub mod launch;
+pub mod life;
 pub mod store;
 
 use appproto::appd::Msg;
@@ -40,7 +41,7 @@ pub const APP_DATA: &str = "/data/app-data";
 pub fn may(uid: u32, shell_uid: Option<u32>, m: &Msg) -> bool {
     match m {
         Msg::Install(_) | Msg::Uninstall(_) => uid == 0,
-        Msg::List(_) | Msg::Start(_) | Msg::Stop(_) | Msg::Files(_) | Msg::Pick(_) => {
+        Msg::List(_) | Msg::Start(_) | Msg::Stop(_) | Msg::Files(_) | Msg::Pick(_) | Msg::Freeze(_) | Msg::Thaw(_) => {
             uid == 0 || Some(uid) == shell_uid
         }
         _ => false, // appd's own answers
@@ -63,6 +64,9 @@ mod tests {
         }
         assert!(!may(0, None, &Msg::Done(Done {})));
         // An app cannot pick for itself: only the shell (the user's hand) can.
+        assert!(
+            may(8050, Some(8050), &Msg::Thaw(Thaw { pid: 1 })) && !may(8101, Some(8050), &Msg::Thaw(Thaw { pid: 1 }))
+        );
         let pick = Msg::Pick(Pick { pid: 1, name: "x".into() });
         assert!(may(8050, Some(8050), &pick) && !may(8101, Some(8050), &pick));
     }

@@ -61,7 +61,7 @@ fn run() -> std::io::Result<()> {
                 app.set_text(note, "Nothing was picked.", 15.0)?;
                 app.commit()?;
             }
-            Event::Tapped(_) | Event::Surface(_) | Event::Frame(_) => {}
+            Event::Tapped(_) | Event::Surface(_) | Event::Frame(_) | Event::Hidden | Event::Shown => {}
             Event::Close => return Ok(()),
         }
     }

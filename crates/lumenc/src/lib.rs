@@ -100,6 +100,10 @@ pub const EVENT_DENIED: u32 = 4;
 pub const EVENT_SURFACE: u32 = 5;
 /// A presented frame is on screen (`tag`: the node): draw the next.
 pub const EVENT_FRAME: u32 = 6;
+/// The app is out of sight: save now (it is frozen a few seconds later, and may end there; D139).
+pub const EVENT_HIDDEN: u32 = 7;
+/// The app is in sight again.
+pub const EVENT_SHOWN: u32 = 8;
 
 /// [`lumen_ask`]'s kinds (schema/app.schema `Ask`).
 pub const ASK_FILE: u8 = 1;
@@ -439,6 +443,8 @@ pub unsafe extern "C" fn lumen_wait(a: *mut LumenApp, e: *mut Event) -> i32 {
                 a.granted = g.name;
                 *e = Event { kind: EVENT_GRANTED, tag: g.ask, fd: std::os::fd::IntoRawFd::into_raw_fd(file) };
             }
+            Ok(Got::Msg(Msg::Hidden(_))) => *e = Event { kind: EVENT_HIDDEN, tag: 0, fd: -1 },
+            Ok(Got::Msg(Msg::Shown(_))) => *e = Event { kind: EVENT_SHOWN, tag: 0, fd: -1 },
             Ok(Got::Msg(Msg::Denied(d))) => *e = Event { kind: EVENT_DENIED, tag: d.ask, fd: -1 },
             Ok(Got::Msg(Msg::Buffers(b))) => {
                 let Some((pitch, len)) = buffer_size(b.width, b.height, b.pitch) else { continue };

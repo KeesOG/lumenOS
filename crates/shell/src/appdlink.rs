@@ -18,13 +18,34 @@ pub enum Ask {
     /// The installed apps.
     List,
     /// Start the app `id` for the tile `tile`.
-    Start { tile: usize, id: String },
+    Start {
+        tile: usize,
+        id: String,
+    },
     /// End the app with this pid.
-    Stop { pid: i32 },
+    Stop {
+        pid: i32,
+    },
+    /// Stop the app with this pid where it is, or let it go on (D139).
+    Freeze {
+        pid: i32,
+    },
+    Thaw {
+        pid: i32,
+    },
     /// The user's files, for the picker of running app `app`'s ask `ask` (D64).
-    Files { app: u64, ask: u32, why: String },
+    Files {
+        app: u64,
+        ask: u32,
+        why: String,
+    },
     /// Hand the file `name` to the app (appd opens and logs it).
-    Pick { app: u64, ask: u32, pid: i32, name: String },
+    Pick {
+        app: u64,
+        ask: u32,
+        pid: i32,
+        name: String,
+    },
 }
 
 /// appd's answer to an [`Ask`], with what the shell needs to place it.
@@ -37,6 +58,11 @@ pub enum Answer {
         result: Result<(i32, Conn), String>,
     },
     Stopped {
+        pid: i32,
+        result: Result<(), String>,
+    },
+    /// Frozen, or going on.
+    Held {
         pid: i32,
         result: Result<(), String>,
     },
@@ -59,6 +85,7 @@ enum Open {
     List(Vec<appd::App>),
     Start { tile: usize },
     Stop { pid: i32 },
+    Hold { pid: i32 },
     Files { app: u64, ask: u32, why: String, files: Vec<(String, u64)> },
     Pick { app: u64, ask: u32 },
 }
@@ -70,6 +97,7 @@ impl Open {
             Open::List(_) => Answer::Listed(Err(e)),
             Open::Start { tile } => Answer::Started { tile, result: Err(e) },
             Open::Stop { pid } => Answer::Stopped { pid, result: Err(e) },
+            Open::Hold { pid } => Answer::Held { pid, result: Err(e) },
             Open::Files { app, ask, why, .. } => Answer::Files { app, ask, why, result: Err(e) },
             Open::Pick { app, ask } => Answer::Picked { app, ask, result: Err(e) },
         }
@@ -93,6 +121,7 @@ impl Open {
             }
             // Any answer but a refusal: the app is ended.
             (Open::Stop { pid }, _) => Ok(Answer::Stopped { pid, result: Ok(()) }),
+            (Open::Hold { pid }, Ad::Done(_)) => Ok(Answer::Held { pid, result: Ok(()) }),
             (Open::Files { app, ask, why, mut files }, Ad::UserFile(f)) => {
                 files.push((f.name, f.size));
                 Err(Open::Files { app, ask, why, files })
@@ -126,6 +155,8 @@ impl Link {
             Ask::List => (Ad::List(appd::List {}), Open::List(vec![])),
             Ask::Start { tile, id } => (Ad::Start(appd::Start { id }), Open::Start { tile }),
             Ask::Stop { pid } => (Ad::Stop(appd::Stop { pid }), Open::Stop { pid }),
+            Ask::Freeze { pid } => (Ad::Freeze(appd::Freeze { pid }), Open::Hold { pid }),
+            Ask::Thaw { pid } => (Ad::Thaw(appd::Thaw { pid }), Open::Hold { pid }),
             Ask::Files { app, ask, why } => (Ad::Files(appd::Files {}), Open::Files { app, ask, why, files: vec![] }),
             Ask::Pick { app, ask, pid, name } => (Ad::Pick(appd::Pick { pid, name }), Open::Pick { app, ask }),
         };
@@ -260,6 +291,18 @@ mod tests {
         assert!(
             matches!(link.finish().as_slice(), [Answer::Picked { app: 7, ask: 2, result: Ok(g) }] if g.name == "a.txt")
         );
+    }
+
+    #[test]
+    fn a_freeze_and_a_thaw_are_answered_each() {
+        let (mut link, appd) = link();
+        assert!(link.ask(Ask::Freeze { pid: 5 }).is_none() && link.ask(Ask::Thaw { pid: 5 }).is_none());
+        assert!(matches!(asked(&appd), Ad::Freeze(f) if f.pid == 5));
+        assert!(matches!(asked(&appd), Ad::Thaw(t) if t.pid == 5));
+        appd.send(&Ad::Done(appd::Done {})).unwrap();
+        appd.send(&Ad::Refused(appd::Refused { why: "ended".into() })).unwrap();
+        let got = link.ready();
+        assert!(matches!(got.as_slice(), [Answer::Held { result: Ok(()), .. }, Answer::Held { result: Err(_), .. }]));
     }
 
     #[test]

@@ -396,6 +396,9 @@ pub fn unmount(target: &str) -> io::Result<()> {
 
 pub const SIGKILL: i32 = 9;
 pub const SIGTERM: i32 = 15;
+pub const SIGCONT: i32 = 18;
+/// Stops a process until SIGCONT; it cannot catch or refuse it.
+pub const SIGSTOP: i32 = 19;
 
 /// kill(2).
 pub fn signal(pid: i32, sig: i32) -> io::Result<()> {

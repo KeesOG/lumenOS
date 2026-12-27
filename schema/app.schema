@@ -148,3 +148,10 @@ message 70 Released system {
     2 buffer: u8
     3 fence: fd
 }
+# The app is out of sight (D139): save now. A few seconds later it is frozen, and it may be ended while frozen with
+# no further word; it then starts again from what it saved.
+message 71 Hidden system {
+}
+# The app is in sight again, as it left off.
+message 72 Shown system {
+}

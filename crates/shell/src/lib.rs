@@ -6,6 +6,7 @@ pub mod budget;
 pub mod frames;
 pub mod home;
 pub mod keyboard;
+pub mod life;
 pub mod quick;
 /// Starting an app in its sandbox: appd's (D50 (2)); the shell uses it itself only for `--app` dev runs and the PC.
 pub use appd::launch;

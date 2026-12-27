@@ -1,6 +1,6 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-21 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D137
+**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D139
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
@@ -13,13 +13,13 @@
   search, library), quick settings (D131), living type (step 2), one space begun (step 3: windows and Settings
   grow out of their tiles), feel (step 6: motor; LED class), sky and accent by the sun, city picked in Settings (D138).
 ## Next, in order
-1. **X1 done** (docs/tasks/X1.md): the felt lag was latency. Touch to glass 36.5 → 28–32 ms, 0 late frames in
-   37 gesture runs; the quick panel is ready before the pull (D133); glass keeps its lit edge in a fade. Next: V1.
+1. **X1 done** (docs/tasks/X1.md): touch to glass 36.5 → 28–32 ms, 0 late frames in 37 gesture runs. Next: V1.
 2. V1 step 1 built (glass, rim, shadows by one light, tier by fence-measured GPU time, tilt host shot); glass in
-   apps comes with the SDK (step 5). Next: life cycle (D139) → switcher, cards, SDK; step 8.
+   apps comes with the SDK (step 5). Life cycle (D139) part 1 on the phone: apps stay open, told when hidden,
+   frozen after 5 s, back at once. Next: the switcher (its part 3), cards, SDK; step 8.
 3. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
-   ARP) for 8+ min, until the power key; `wifid events` records it. A phone being debugged stays awake (D135).
+   ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.
 4. H1 Phone health: checked start read from the bootloader (weak: unlocked) and the maker's patch level shown
    (12-20, reference phone). Next: `lum health`; its home tile becomes a card (D123).
 5. D134: NEON glyphs 2.3x, icons 1.4x, light 1.3x, sky 1.2x: `crates/*/src/neon/*.S`, tested as arm64, audited.

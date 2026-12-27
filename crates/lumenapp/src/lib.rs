@@ -59,6 +59,11 @@ pub enum Event {
     Surface(Node),
     /// The surface's last frame is on screen: draw the next (once per screen frame).
     Frame(Node),
+    /// The app is out of sight: save now. A few seconds later it is frozen (no code of it runs), and it may be ended
+    /// there without another word; it then starts again from what it saved (D139).
+    Hidden,
+    /// The app is in sight again, as it left off.
+    Shown,
 }
 
 /// A buffer of a surface to draw one frame into: RGBA8 premultiplied, rows top first, `width * 4` bytes each.
@@ -208,6 +213,8 @@ impl App {
             lumenc::EVENT_GRANTED | lumenc::EVENT_DENIED => Event::Denied(e.tag),
             lumenc::EVENT_SURFACE => Event::Surface(Node(e.tag)),
             lumenc::EVENT_FRAME => Event::Frame(Node(e.tag)),
+            lumenc::EVENT_HIDDEN => Event::Hidden,
+            lumenc::EVENT_SHOWN => Event::Shown,
             _ => Event::Close,
         })
     }

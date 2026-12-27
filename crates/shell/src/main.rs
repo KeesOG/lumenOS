@@ -386,13 +386,14 @@ const INPUT: u64 = 1;
 const POWER: u64 = 2;
 const WIFI: u64 = 3;
 const SHOTS: u64 = 4;
-const APP: u64 = 5;
 const APPD: u64 = 6;
 /// The sensor service's light (D130), and its directory (the socket appearing: the service started again).
 const LIGHT: u64 = 7;
 const LIGHT_DIR: u64 = 8;
 /// Questions to init and the Wi-Fi service: this and up.
 const ASKS: u64 = 16;
+/// Apps' sockets: this and the app's start number (far above any question's token).
+const APPS: u64 = 1 << 48;
 
 /// Who a question's answer is for.
 enum Asked {
@@ -602,7 +603,6 @@ impl Sources {
                         }
                     }
                 }
-                APP => out.push_back(Wake::AppSocket),
                 LIGHT => self.light(out),
                 LIGHT_DIR => {
                     use std::io::Read;
@@ -612,6 +612,7 @@ impl Sources {
                     }
                 }
                 APPD => out.push_back(Wake::Appd),
+                t if t >= APPS => out.push_back(Wake::AppSocket(t - APPS)),
                 t => self.asked(t, out),
             }
         }
@@ -674,8 +675,8 @@ enum Wake {
     Light([f32; 2]),
     /// The sensor service made its socket (it started).
     LightSocket,
-    /// The running app's socket is readable.
-    AppSocket,
+    /// The socket of the app with this start number is readable.
+    AppSocket(u64),
 }
 
 /// A running app: one the shell started itself (`--app`, dev), or one appd started for it (installed, A3).
@@ -699,7 +700,20 @@ impl Proc {
         }
     }
 
-    /// Closes the app's window: an own child is ended and collected (its status); appd is asked to end its app.
+    /// Stops the app where it is, or lets it go on (D139): an own child here, appd's by appd.
+    fn hold(&self, freeze: bool, appd: Option<&Appd>) {
+        match (self, appd) {
+            (Proc::Own(r), _) => {
+                let _ = lsys::signal(r.pid, if freeze { lsys::SIGSTOP } else { lsys::SIGCONT });
+            }
+            (Proc::Appd { pid, .. }, Some(d)) => {
+                d.ask(if freeze { Ask::Freeze { pid: *pid } } else { Ask::Thaw { pid: *pid } });
+            }
+            (Proc::Appd { .. }, None) => {}
+        }
+    }
+
+    /// Ends the app: an own child is ended and collected (its status); appd is asked to end its app.
     fn stop(self, appd: Option<&Appd>) -> Option<i32> {
         match self {
             Proc::Own(r) => shell::launch::stop(r),
@@ -773,8 +787,12 @@ fn owned(apps: Vec<appproto::appd::App>) -> Vec<home::Own> {
     apps.into_iter().map(|a| home::Own { icon: home::read_icon(&a.icon), id: a.id, name: a.name }).collect()
 }
 
-/// The app whose window is open.
+/// A running app: the one whose window is open, or one kept out of sight (D139).
 struct Running {
+    /// In sight, hidden or frozen.
+    life: shell::life::Life,
+    /// What it showed when its window closed, with what it changed since: shown at once when it opens again.
+    kept: Option<shell::remote::Shown>,
     proc: Proc,
     tree: shell::remote::Tree,
     tile: usize,
@@ -797,11 +815,34 @@ struct Running {
     budget: shell::budget::Budget,
     /// Its socket is closed or broken: nothing more is read from it.
     ended: bool,
-    /// appd is asked something for it, or its picker is open: one ask at a time.
-    waiting: bool,
+    /// The ask appd is asked something for, or the picker is open for: one at a time.
+    waiting: Option<u32>,
 }
 
 impl Running {
+    /// Moves its life on (D139): tells it, and has it frozen or let go on, as [`shell::life::Life`] says.
+    fn live(&mut self, seen: bool, now: u64, appd: Option<&Appd>) {
+        use shell::life::Do;
+        match self.life.seen(seen, now) {
+            None => {}
+            Some(Do::Hide) => {
+                println!("app      {}: hidden (pid {})", self.name, self.proc.pid());
+                let _ = self.tell(&appproto::Msg::Hidden(appproto::Hidden {}));
+            }
+            Some(Do::Freeze) => {
+                println!("app      {}: frozen (pid {})", self.name, self.proc.pid());
+                self.proc.hold(true, appd);
+            }
+            Some(Do::Show { thaw }) => {
+                if thaw {
+                    self.proc.hold(false, appd);
+                }
+                println!("app      {}: shown again (pid {})", self.name, self.proc.pid());
+                let _ = self.tell(&appproto::Msg::Shown(appproto::Shown {}));
+            }
+        }
+    }
+
     /// Tells the app something without ever waiting for it: an app that lets its queue fill is closed, the
     /// shell's one thread goes on (FL2).
     fn tell(&self, m: &impl appproto::Message) -> Result<(), String> {
@@ -1225,6 +1266,8 @@ fn run(a: Args) -> Result<(), String> {
     let (seen_tx, seen_rx) = channel::<()>();
     let mut seen_rx = Some(seen_rx);
     let mut app: Option<Running> = None;
+    // Open apps out of sight (D139), the one left longest ago first.
+    let mut kept: Vec<Running> = vec![];
     let mut gpu = Surfacer { ctx: &ctx, alloc: None, graveyard: Default::default() };
     // Centres of the running app's first nodes (pixels), for the app script.
     let nodes: NodeCentres = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
@@ -1312,9 +1355,9 @@ fn run(a: Args) -> Result<(), String> {
             }
         }
         if ticked && !a.host && a.battery.is_none() {
-            feed(&mut ui, Wake::Power, &seen_tx, &mut app, &mut gpu);
+            feed(&mut ui, Wake::Power, &seen_tx, &mut app, &mut kept, &mut gpu);
             if a.wifi.is_none() {
-                feed(&mut ui, Wake::Wifi, &seen_tx, &mut app, &mut gpu);
+                feed(&mut ui, Wake::Wifi, &seen_tx, &mut app, &mut kept, &mut gpu);
             }
         }
         // A try's countdown (task I8): the notice changes once a second, nothing else is drawn for it.
@@ -1645,6 +1688,10 @@ fn run(a: Args) -> Result<(), String> {
             if let Some(s) = a.seconds {
                 wait = wait.min(s - secs);
             }
+            // An app out of sight is frozen when its time to save is over.
+            if let Some(n) = app.iter().chain(&kept).filter_map(|r| r.life.next_in(now)).min() {
+                wait = wait.min(n as f64 / 1e9);
+            }
             if let Some(n) = sleep.as_ref().and_then(|p| p.sleep.next_in(now)) {
                 wait = wait.min(n as f64 / 1e9);
             }
@@ -1681,7 +1728,7 @@ fn run(a: Args) -> Result<(), String> {
         // on would spin. Under a millisecond left: it starts (the wait counts in milliseconds).
         while let Some(at) = hold_until.take() {
             let left = at.saturating_sub(lsys::monotonic_ns());
-            if left < 1_000_000 || woke.iter().any(|w| matches!(w, Wake::AppSocket | Wake::Appd)) {
+            if left < 1_000_000 || woke.iter().any(|w| matches!(w, Wake::AppSocket(_) | Wake::Appd)) {
                 break;
             }
             hold_until = Some(at);
@@ -1715,9 +1762,9 @@ fn run(a: Args) -> Result<(), String> {
                     }
                     continue;
                 }
-                Wake::AppSocket => {
+                Wake::AppSocket(n) => {
                     // Its messages, as far as this frame's budget goes (FL2 (b)); handled next, in order.
-                    if let Some(r) = app.as_mut().filter(|r| !r.ended) {
+                    if let Some(r) = app.iter_mut().chain(&mut kept).find(|r| r.started == n && !r.ended) {
                         let mut got = vec![];
                         while !r.budget.spent() && !r.ended {
                             match r.proc.conn().recv(false) {
@@ -1766,7 +1813,7 @@ fn run(a: Args) -> Result<(), String> {
                         }
                     }
                 }
-                Some(e) => feed(&mut ui, e, &seen_tx, &mut app, &mut gpu),
+                Some(e) => feed(&mut ui, e, &seen_tx, &mut app, &mut kept, &mut gpu),
                 None => {}
             }
         }
@@ -1792,6 +1839,7 @@ fn run(a: Args) -> Result<(), String> {
         if let Some(d) = &appd
             && ui.app.open.is_none()
             && app.is_none()
+            && kept.is_empty()
             && let Some(listed) = d.listed.take()
         {
             match listed {
@@ -1804,9 +1852,19 @@ fn run(a: Args) -> Result<(), String> {
                 Err(e) => println!("appd     no list of installed apps: {e}"),
             }
         }
-        tend_app(&mut ui, &mut app, &mut starts, &sources, a.host, ([w / unit, h / unit], unit), appd.as_ref());
+        let in_sight = !sleep.as_ref().is_some_and(Power::off) && ui.app.lock.is_none();
+        tend_kept(&mut app, &mut kept, &sources, appd.as_ref(), in_sight);
+        tend_app(
+            &mut ui,
+            (&mut app, &mut kept),
+            &mut starts,
+            &sources,
+            a.host,
+            ([w / unit, h / unit], unit),
+            appd.as_ref(),
+        );
     }
-    if let Some(r) = app.take() {
+    for r in app.take().into_iter().chain(kept) {
         r.proc.stop(appd.as_ref());
     }
     // The last stop reaches appd before the shell ends.
@@ -2011,7 +2069,14 @@ const IN_CREATE: u32 = 0x100;
 const LIGHT_DIR_PATH: &str = "/dev/lumen/sensors";
 const LIGHT_SOCKET: &str = "/dev/lumen/sensors/light";
 
-fn feed(ui: &mut Ui<Home>, e: Wake, script_seen: &Sender<()>, app: &mut Option<Running>, gpu: &mut Surfacer) {
+fn feed(
+    ui: &mut Ui<Home>,
+    e: Wake,
+    script_seen: &Sender<()>,
+    app: &mut Option<Running>,
+    kept: &mut [Running],
+    gpu: &mut Surfacer,
+) {
     match e {
         Wake::Input(input::Event::Added { name, .. }) if name == SCRIPT_TOUCH => {
             let _ = script_seen.send(());
@@ -2021,7 +2086,7 @@ fn feed(ui: &mut Ui<Home>, e: Wake, script_seen: &Sender<()>, app: &mut Option<R
         | Wake::Slept(..)
         | Wake::Shot(_)
         | Wake::Appd
-        | Wake::AppSocket
+        | Wake::AppSocket(_)
         | Wake::Light(_)
         | Wake::LightSocket => {}
         Wake::Power => {
@@ -2039,6 +2104,20 @@ fn feed(ui: &mut Ui<Home>, e: Wake, script_seen: &Sender<()>, app: &mut Option<R
         Wake::WifiAnswer(ask, r) => ui.with(|h| wifi_answer(h, &ask, r)),
         Wake::PinAnswer(f, r) => ui.with(|h| h.pin_answer(f, r)),
         Wake::App(n, got) => {
+            if let Some(i) = kept.iter().position(|r| r.started == n) {
+                // Out of sight: what it shows is kept for when it opens again; one that ended is let go
+                // ([`tend_kept`]) and starts anew then.
+                let Some(r) = kept.get_mut(i) else { return };
+                match from_app(r, got, gpu) {
+                    Ok(Some(shown)) => r.kept = Some(shown),
+                    Ok(None) => {}
+                    Err(why) => {
+                        println!("app      {}: {why} (out of sight)", r.name);
+                        r.ended = true;
+                    }
+                }
+                return;
+            }
             let Some(r) = app.as_mut().filter(|r| r.started == n) else { return };
             match from_app(r, got, gpu) {
                 Ok(Some(shown)) => ui.with(|h| h.remote = Some(shown)),
@@ -2046,6 +2125,7 @@ fn feed(ui: &mut Ui<Home>, e: Wake, script_seen: &Sender<()>, app: &mut Option<R
                 Err(why) => {
                     // A broken rule or a gone app closes its window (D49); the next frame's check stops it.
                     println!("app      {}: {why}", r.name);
+                    r.ended = true;
                     ui.with(|h| h.open = None);
                 }
             }
@@ -2202,10 +2282,40 @@ fn from_app(r: &mut Running, got: appproto::Got, gpu: &mut Surfacer) -> Result<O
     }
 }
 
-/// Starts the app of the open tile, stops one whose window closed, and hands taps to the running one.
+/// The life of every open app (D139): each is told when it goes out of sight and when it is back, and frozen in
+/// between; one out of sight that ended or stopped reading is let go.
+fn tend_kept(
+    app: &mut Option<Running>,
+    kept: &mut Vec<Running>,
+    sources: &Sources,
+    appd: Option<&Appd>,
+    in_sight: bool,
+) {
+    let now = lsys::monotonic_ns();
+    for r in kept.iter_mut() {
+        if r.budget.refill() && !r.ended {
+            sources.watch(r.proc.conn(), APPS + r.started, "app socket");
+        }
+        // Nobody can answer a picker for an app that is not in sight.
+        if let Some((ask, _)) = r.asked.take() {
+            deny(r, ask);
+        }
+        r.live(false, now, appd);
+    }
+    for r in kept.extract_if(.., |r| r.ended || r.deaf.get()) {
+        let pid = r.proc.pid();
+        println!("app      {}: let go out of sight (pid {pid})", r.name);
+        r.proc.stop(appd);
+    }
+    if let Some(r) = app {
+        r.live(in_sight, now, appd);
+    }
+}
+
+/// Starts the app of the open tile, keeps one whose window closed (D139), and hands taps to the running one.
 fn tend_app(
     ui: &mut Ui<Home>,
-    app: &mut Option<Running>,
+    (app, kept): (&mut Option<Running>, &mut Vec<Running>),
     starts: &mut u64,
     sources: &Sources,
     host: bool,
@@ -2217,28 +2327,42 @@ fn tend_app(
         && r.budget.refill()
         && !r.ended
     {
-        sources.watch(r.proc.conn(), APP, "app socket");
+        sources.watch(r.proc.conn(), APPS + r.started, "app socket");
     }
     if let Some(d) = appd {
         appd_answers(ui, app, starts, sources, dims, d);
     }
-    if let Some(r) = app.as_ref().filter(|r| r.deaf.get()) {
+    if let Some(r) = app.as_mut().filter(|r| r.deaf.get()) {
         println!("app      {}: closed, it does not take what it is sent", r.name);
+        r.ended = true;
         ui.with(|h| h.open = None);
     }
     let open = ui.app.open;
-    // Its window closed: the app is ended once the window has left the screen (D122: it shrinks back into its
-    // tile, showing the app's last picture; and ending a process, the kernel freeing its graphics memory, held
-    // a frame of that motion back on the reference phone). At once when another window takes its place.
+    // Its window closed: the app is out of sight once the window has left the screen (D122: it shrinks back into
+    // its tile, showing the app's last picture), at once when another window takes its place. It is kept (D139);
+    // one that ended or broke a rule is let go.
     let gone = open.is_some() || !ui.leaving();
-    if let Some(r) = app.take_if(|r| open != Some(r.tile) && gone) {
+    if let Some(mut r) = app.take_if(|r| open != Some(r.tile) && gone) {
         let pid = r.proc.pid();
         if r.presents > 0 {
             println!("app      {}: {} surface frames presented", r.name, r.presents);
         }
-        let status = r.proc.stop(appd);
         ui.with(|h| h.picker = None);
-        println!("app      {}: stopped (pid {pid}, status {status:?})", r.name);
+        if r.ended {
+            let status = r.proc.stop(appd);
+            println!("app      {}: stopped (pid {pid}, status {status:?})", r.name);
+        } else {
+            if let Some((ask, _)) = r.asked.take() {
+                deny(&r, ask);
+            }
+            r.picking = None;
+            if let Some(ask) = r.waiting.take() {
+                deny(&r, ask);
+            }
+            r.kept = ui.app.remote.clone();
+            r.live(false, lsys::monotonic_ns(), appd);
+            kept.push(r);
+        }
         ui.with(|h| h.remote = None);
     }
     if let Some(r) = app.as_ref()
@@ -2254,6 +2378,15 @@ fn tend_app(
         answer_asks(ui, r, appd);
     }
     let Some(tile) = open.filter(|_| app.is_none()) else { return };
+    // Open already, out of sight: it goes on where it was, its last picture there from the first frame.
+    if let Some(i) = kept.iter().position(|r| r.tile == tile) {
+        let mut r = kept.remove(i);
+        r.live(true, lsys::monotonic_ns(), appd);
+        let shown = r.kept.take();
+        ui.with(|h| h.remote = shown);
+        *app = Some(r);
+        return;
+    }
     let Some(t) = ui.app.tiles.get(tile).cloned() else { return };
     let t0 = lsys::monotonic_ns();
     let started = match &t.kind {
@@ -2315,7 +2448,7 @@ fn adopt(
     *starts += 1;
     let n = *starts;
     // Its socket is read by the frame loop, as far as each frame's budget goes (FL2 (b), FL3).
-    sources.watch(proc.conn(), APP, "app socket");
+    sources.watch(proc.conn(), APPS + n, "app socket");
     let by = if uid == 0 { "by appd".to_string() } else { format!("uid {uid}") };
     println!(
         "app      {}: started {:?} (pid {}, {by}) in {:.1} ms",
@@ -2340,7 +2473,9 @@ fn adopt(
         deaf: std::cell::Cell::new(false),
         budget: shell::budget::Budget::new(APP_BUDGET),
         ended: false,
-        waiting: false,
+        waiting: None,
+        life: Default::default(),
+        kept: None,
     });
 }
 
@@ -2393,9 +2528,14 @@ fn appd_answers(
                     println!("appd     stop {pid}: {e}");
                 }
             }
+            Answer::Held { pid, result } => {
+                if let Err(e) = result {
+                    println!("appd     hold {pid}: {e}");
+                }
+            }
             Answer::Files { app: n, ask, why, result } => {
-                // An answer for an app that is gone is dropped.
-                let Some(r) = app.as_mut().filter(|r| r.started == n) else { continue };
+                // An answer for an app that is gone, or for an ask that ended when it was hidden, is dropped.
+                let Some(r) = app.as_mut().filter(|r| r.started == n && r.waiting == Some(ask)) else { continue };
                 match result {
                     Ok(files) => {
                         r.picking = Some((ask, files.clone()));
@@ -2403,15 +2543,15 @@ fn appd_answers(
                     }
                     Err(e) => {
                         println!("app      {}: no picker: {e}", r.name);
-                        r.waiting = false;
+                        r.waiting = None;
                         deny(r, ask);
                     }
                 }
             }
             Answer::Picked { app: n, ask, result } => {
-                // For an app that is gone the granted file is closed here, unused.
-                let Some(r) = app.as_mut().filter(|r| r.started == n) else { continue };
-                r.waiting = false;
+                // For an app that is gone, or an ask that ended, the granted file is closed here, unused.
+                let Some(r) = app.as_mut().filter(|r| r.started == n && r.waiting == Some(ask)) else { continue };
+                r.waiting = None;
                 match result {
                     Ok(g) => {
                         println!("app      {}: granted {:?}", r.name, g.name);
@@ -2439,8 +2579,8 @@ fn answer_asks(ui: &mut Ui<Home>, r: &mut Running, appd: Option<&Appd>) {
         match appd {
             // One ask at a time: an app that asks again while appd is asked or its picker is open is refused
             // (it cannot make the shell queue questions without bound).
-            Some(d) if !r.waiting => {
-                r.waiting = true;
+            Some(d) if r.waiting.is_none() => {
+                r.waiting = Some(ask);
                 d.ask(Ask::Files { app: r.started, ask, why });
             }
             _ => deny(r, ask),
@@ -2454,7 +2594,7 @@ fn answer_asks(ui: &mut Ui<Home>, r: &mut Running, appd: Option<&Appd>) {
         (Some(name), Some(d)) => d.ask(Ask::Pick { app: r.started, ask, pid: r.proc.pid(), name }),
         _ => {
             println!("app      {}: not granted (cancelled)", r.name);
-            r.waiting = false;
+            r.waiting = None;
             deny(r, ask);
         }
     }

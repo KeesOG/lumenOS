@@ -46,6 +46,18 @@ pub struct Pick {
     pub name: String,
 }
 
+/// From the client.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Freeze {
+    pub pid: i32,
+}
+
+/// From the client.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Thaw {
+    pub pid: i32,
+}
+
 /// From the appd.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct App {
@@ -115,6 +127,8 @@ pub enum Msg {
     Uninstall(Uninstall),
     Files(Files),
     Pick(Pick),
+    Freeze(Freeze),
+    Thaw(Thaw),
     App(App),
     Listed(Listed),
     Started(Started),
@@ -135,6 +149,8 @@ impl Msg {
             Msg::Uninstall(_) => 5,
             Msg::Files(_) => 6,
             Msg::Pick(_) => 7,
+            Msg::Freeze(_) => 8,
+            Msg::Thaw(_) => 9,
             Msg::App(_) => 64,
             Msg::Listed(_) => 65,
             Msg::Started(_) => 66,
@@ -156,6 +172,8 @@ impl Msg {
             Msg::Uninstall(_) => true,
             Msg::Files(_) => true,
             Msg::Pick(_) => true,
+            Msg::Freeze(_) => true,
+            Msg::Thaw(_) => true,
             Msg::App(_) => false,
             Msg::Listed(_) => false,
             Msg::Started(_) => false,
@@ -195,6 +213,14 @@ impl Msg {
             Msg::Pick(m) => {
                 w.i32(1, m.pid);
                 w.string(2, &m.name);
+                let _ = m;
+            }
+            Msg::Freeze(m) => {
+                w.i32(1, m.pid);
+                let _ = m;
+            }
+            Msg::Thaw(m) => {
+                w.i32(1, m.pid);
                 let _ = m;
             }
             Msg::App(m) => {
@@ -337,6 +363,32 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Pick(m))
+            }
+            8 => {
+                let mut m = Freeze::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::I32) => m.pid = r.i32()?,
+                        (1, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Freeze(m))
+            }
+            9 => {
+                let mut m = Thaw::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::I32) => m.pid = r.i32()?,
+                        (1, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Thaw(m))
             }
             64 => {
                 let mut m = App::default();

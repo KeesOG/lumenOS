@@ -62,7 +62,9 @@ int main(void) {
     button(a, col, "Reset", 2);
     lumen_commit(a);
     lumen_event e;
-    while (lumen_wait(a, &e) == 0 && e.kind == LUMEN_EVENT_TAPPED) {
+    while (lumen_wait(a, &e) == 0 && e.kind != LUMEN_EVENT_CLOSE) {
+        if (e.kind != LUMEN_EVENT_TAPPED)
+            continue; /* the count is saved at every tap: nothing left to save when hidden */
         n = e.tag == 1 ? n + 1 : 0;
         unsigned char out[4] = {(unsigned char)n, (unsigned char)(n >> 8), (unsigned char)(n >> 16),
                                 (unsigned char)(n >> 24)};

@@ -173,6 +173,16 @@ pub struct Released {
     pub fence: Option<std::os::fd::OwnedFd>,
 }
 
+/// From the system.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Hidden {
+}
+
+/// From the system.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Shown {
+}
+
 #[derive(Debug)]
 pub enum Msg {
     Hello(Hello),
@@ -195,6 +205,8 @@ pub enum Msg {
     Denied(Denied),
     Buffers(Buffers),
     Released(Released),
+    Hidden(Hidden),
+    Shown(Shown),
 }
 
 impl Msg {
@@ -220,6 +232,8 @@ impl Msg {
             Msg::Denied(_) => 68,
             Msg::Buffers(_) => 69,
             Msg::Released(_) => 70,
+            Msg::Hidden(_) => 71,
+            Msg::Shown(_) => 72,
         }
     }
 
@@ -246,6 +260,8 @@ impl Msg {
             Msg::Denied(_) => false,
             Msg::Buffers(_) => false,
             Msg::Released(_) => false,
+            Msg::Hidden(_) => false,
+            Msg::Shown(_) => false,
         }
     }
 
@@ -378,6 +394,12 @@ impl Msg {
                 w.u32(1, m.id);
                 w.u8(2, m.buffer);
                 w.fd(3, &m.fence);
+                let _ = m;
+            }
+            Msg::Hidden(m) => {
+                let _ = m;
+            }
+            Msg::Shown(m) => {
                 let _ = m;
             }
         }
@@ -695,6 +717,28 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Released(m))
+            }
+            71 => {
+                let mut m = Hidden::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Hidden(m))
+            }
+            72 => {
+                let mut m = Shown::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Shown(m))
             }
             id => Err(Error::UnknownMessage(id)),
         }

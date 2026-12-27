@@ -146,4 +146,10 @@
 #define LUMEN_RELEASED_BUFFER 2 /* u8 */
 #define LUMEN_RELEASED_FENCE 3 /* fd */
 
+/* Hidden (from the system) */
+#define LUMEN_MSG_HIDDEN 71
+
+/* Shown (from the system) */
+#define LUMEN_MSG_SHOWN 72
+
 #endif

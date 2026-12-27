@@ -33,6 +33,14 @@ message 7 Pick client {
     1 pid: i32
     2 name: string
 }
+# The app `pid` (one this client started) is out of sight and has had its time to save: it gets no processor time
+# until Thaw, and the longest frozen is ended first when memory runs low (D139).
+message 8 Freeze client {
+    1 pid: i32
+}
+message 9 Thaw client {
+    1 pid: i32
+}
 
 # ---- from appd ----
 message 64 App appd {
