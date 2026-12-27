@@ -1,13 +1,66 @@
 [workspace]
 resolver = "3"
-members = ["xtask", "crates/*"]
+members = ["xtask", "apps/*", "crates/*/*", "sdk/lumenapp", "sdk/lumenc", "tools/*"]
 # Kernel modules: no_std objects for the phone's own kernel, built by `cargo xtask kmod` (not host crates).
-exclude = ["kmod/hacc"]
+exclude = ["kmod/hacc", "apps/counter"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+
+# Where each part lies, named once: a crate says `name.workspace = true`.
+[workspace.dependencies]
+apex = { path = "crates/vendor/apex" }
+appd = { path = "crates/system/appd" }
+appproto = { path = "crates/proto/appproto" }
+avb = { path = "crates/storage/avb" }
+battery = { path = "crates/hardware/battery" }
+binder = { path = "crates/vendor/binder" }
+bootimg = { path = "crates/storage/bootimg" }
+broken = { path = "crates/base/broken" }
+composer = { path = "crates/vendor/composer" }
+corpus = { path = "tools/corpus" }
+crypto = { path = "crates/base/crypto" }
+display = { path = "crates/hardware/display" }
+dm = { path = "crates/storage/dm" }
+dmabuf = { path = "crates/hardware/dmabuf" }
+ext4fmt = { path = "crates/storage/ext4fmt" }
+fastboot = { path = "tools/fastboot" }
+gles = { path = "crates/vendor/gles" }
+glow = { path = "crates/graphics/glow" }
+health = { path = "crates/base/health" }
+imgsig = { path = "crates/storage/imgsig" }
+input = { path = "crates/hardware/input" }
+lp = { path = "crates/storage/lp" }
+lsys = { path = "crates/base/lsys" }
+lumenapp = { path = "sdk/lumenapp" }
+lumenc = { path = "sdk/lumenc" }
+lumfile = { path = "crates/storage/lumfile" }
+lumicon = { path = "crates/graphics/lumicon" }
+lumlink = { path = "tools/lumlink" }
+lumproto = { path = "crates/proto/lumproto" }
+modlist = { path = "crates/hardware/modlist" }
+nl80211 = { path = "crates/hardware/nl80211" }
+pinkey = { path = "crates/base/pinkey" }
+pinproto = { path = "crates/proto/pinproto" }
+place = { path = "crates/graphics/place" }
+pngw = { path = "crates/graphics/pngw" }
+power = { path = "crates/hardware/power" }
+props = { path = "crates/vendor/props" }
+render = { path = "crates/graphics/render" }
+screen = { path = "crates/hardware/screen" }
+sensors = { path = "crates/system/sensors" }
+shell = { path = "crates/system/shell" }
+shotproto = { path = "crates/proto/shotproto" }
+style = { path = "crates/graphics/style" }
+text = { path = "crates/graphics/text" }
+ui = { path = "crates/graphics/ui" }
+usbhost = { path = "tools/usbhost" }
+vendorrc = { path = "crates/vendor/vendorrc" }
+vintf = { path = "crates/vendor/vintf" }
+wifihal = { path = "crates/vendor/wifihal" }
+wifiproto = { path = "crates/proto/wifiproto" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

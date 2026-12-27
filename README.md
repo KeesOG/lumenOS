@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" width="860" alt="LumenOS on the test phone: home screen, Calculator, quick settings and the Phone app">
+  <img src="docs/images/hero.png" width="860" alt="LumenOS on the test phone: home screen, Calculator, quick settings and the Phone app">
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@
 - **It is meant to last.** The goal is one system for phones of every maker, also after the maker stops updating them.
 
 <p align="center">
-  <img src="docs/screenshots/parts.png" width="860" alt="An example notes app: a sheet, a menu on a held note, a list under glass bars; and the open apps">
+  <img src="docs/images/parts.png" width="860" alt="An example notes app: a sheet, a menu on a held note, a list under glass bars; and the open apps">
 </p>
 
 ## What works today
@@ -65,7 +65,7 @@ cargo xtask home     # click and drag as a finger would
 one. You can [check your model](docs/PHONES.md) without touching your phone.
 
 **Do Android apps run?** No, on purpose: they would bring Android's weak spots along. Lumen has its own apps, and
-[anyone can write one](crates/lumenapp/examples/parts.rs).
+[anyone can write one](sdk/lumenapp/examples/parts.rs).
 
 **Who makes it?** Most of the code is written by AI under [strict rules](CLAUDE.md), and the design choices are a person's.
 The [security audit](docs/AUDIT.md) is public, open problems included.

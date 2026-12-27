@@ -22,9 +22,9 @@ one; propose a new one in an issue instead.
 | Test their phone's model | Follow [docs/PHONES.md](docs/PHONES.md): `cargo xtask phone add <name> <factory-image.zip>`, read the report with them, help them open the issue. Reads files on the PC only. |
 | Fix a `GAP` from that report | PHONES.md, section 3: the reader named on the line, a test from a small excerpt, the check over every phone they have. |
 | Ask a phone what it is | `cargo xtask phone ask`, phone in fastboot mode. Reads only. |
-| See Lumen | `cargo xtask home` (a window); `cargo xtask virt` (virtual phone, after `crates/corpus/virt-fetch.sh <corpus folder>`). |
+| See Lumen | `cargo xtask home` (a window); `cargo xtask virt` (virtual phone, after `tools/corpus/virt-fetch.sh <corpus folder>`). |
 | A job to do | `gh issue list --label "good first issue"`, the task files in `docs/tasks/`, the open items in `docs/AUDIT.md`. |
-| Write an app | Start from `crates/hello`; `cargo xtask app <name>` packages it. |
+| Write an app | Start from `apps/hello`; `cargo xtask app <name>` packages it. |
 
 ## Rules that matter most
 

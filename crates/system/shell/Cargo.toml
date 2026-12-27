@@ -1,0 +1,41 @@
+[package]
+name = "shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's shell (M1): the home screen on the UI toolkit (D32), driven by touch (D27), drawn by the G2 renderer (D30)."
+
+[features]
+# AUDIT S29: the options that script the shell, start it on a PC, show one screen, start a program as an app or
+# fake the battery and Wi-Fi are for development. A release shell is started by init with no options and takes none.
+dev = []
+
+[dependencies]
+appproto.workspace = true
+battery.workspace = true
+gles.workspace = true
+input.workspace = true
+lsys.workspace = true
+pngw.workspace = true
+render.workspace = true
+text.workspace = true
+wifiproto.workspace = true
+health.workspace = true
+pinproto.workspace = true
+place.workspace = true
+lumicon.workspace = true
+style.workspace = true
+ui.workspace = true
+
+# Not in the browser (the page's own project): what starts apps, and the phone's own parts.
+[target.'cfg(unix)'.dependencies]
+dmabuf.workspace = true
+sensors.workspace = true
+screen.workspace = true
+power.workspace = true
+appd.workspace = true
+shotproto.workspace = true
+
+[lints]
+workspace = true

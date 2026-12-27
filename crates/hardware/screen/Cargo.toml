@@ -1,0 +1,17 @@
+[package]
+name = "screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Where a GPU program draws its frames: composer (zero copy) → fbdev with a dma-buf target → fbdev with readback (D17), picked by what the phone answers."
+
+[dependencies]
+lsys.workspace = true
+gles.workspace = true
+display.workspace = true
+dmabuf.workspace = true
+composer.workspace = true
+
+[lints]
+workspace = true

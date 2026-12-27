@@ -1,0 +1,18 @@
+[package]
+name = "lsys"
+description = "The few calls to the kernel and the C library that Rust's standard library lacks, with safe wrappers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "children"
+harness = false
+
+[[test]]
+name = "sandbox"
+harness = false

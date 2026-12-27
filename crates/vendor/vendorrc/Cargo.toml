@@ -1,0 +1,18 @@
+[package]
+name = "vendorrc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "What the vendor partitions say about running its hardware: init scripts, ueventd rules, ids."
+
+[dependencies]
+apex.workspace = true
+lsys.workspace = true
+props.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+broken.workspace = true

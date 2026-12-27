@@ -1,0 +1,19 @@
+[package]
+name = "stylesheet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Dev tool: draws the system style (D110) as a picture: both modes, three accents, every token. The proof of K1 step 1; not shipped."
+
+[dependencies]
+gles.workspace = true
+pngw.workspace = true
+render.workspace = true
+screen.workspace = true
+style.workspace = true
+text.workspace = true
+ui.workspace = true
+
+[lints]
+workspace = true

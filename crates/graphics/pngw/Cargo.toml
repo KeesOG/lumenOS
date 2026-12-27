@@ -1,0 +1,10 @@
+[package]
+name = "pngw"
+description = "A small PNG writer for screenshots and test pictures."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true

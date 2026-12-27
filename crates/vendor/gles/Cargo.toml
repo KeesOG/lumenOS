@@ -1,0 +1,13 @@
+[package]
+name = "gles"
+description = "Finds and loads the maker's graphics driver (EGL and OpenGL ES 3), and speaks to it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+lsys.workspace = true
+
+[lints]
+workspace = true

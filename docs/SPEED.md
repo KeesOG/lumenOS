@@ -125,7 +125,7 @@ Still open: SHA-2 and Argon2 (5, 6), text layout and SipHash (7), `bootreason=ke
 restart. The glyph pass in assembly (candidate B) is no longer needed for a frame to be on time.
 
 ## 5. Second audit, 2026-12-27
-Tool: `cpuprof` (dev only) samples every process and the kernel on the phone while it is used; `tools/cpuprof.py`
+Tool: `cpuprof` (dev only) samples every process and the kernel on the phone while it is used; `tools/cpuprof/names.py`
 names the functions. Numbers: BENCH.md, "Second speed audit". Reference phone only.
 
 **Where the time goes in use** (apps opened and closed, switcher, Settings): shell 45 %, the maker's composer 25 %,

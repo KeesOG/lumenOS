@@ -1,4 +1,4 @@
-/* Lumen app SDK: the C ABI (D49 (4)). Implemented by crates/lumenc (liblumenc.a). Every SDK is built on this.
+/* Lumen app SDK: the C ABI (D49 (4)). Implemented by sdk/lumenc (liblumenc.a). Every SDK is built on this.
  * Rules: pass the lumen_app from lumen_connect (NULL is refused); 0 / a node id on success, -1 / 0 on failure;
  * strings are pointer + length, UTF-8, no NUL needed; only the app itself is freed (lumen_free).
  * Units are 1/160 inch. Colours are 0xRRGGBBAA. The system lays out, animates and hit-tests: the app sends only
@@ -16,7 +16,7 @@ extern "C" {
 
 typedef struct lumen_app lumen_app;
 
-/* Axis, cross, main and size kinds: the codes of schema/app.schema. */
+/* Axis, cross, main and size kinds: the codes of crates/proto/appproto/schema/app.schema. */
 enum { LUMEN_COLUMN = 0, LUMEN_ROW = 1, LUMEN_STACK = 2 };
 enum { LUMEN_START = 0, LUMEN_CENTER = 1, LUMEN_END = 2, LUMEN_STRETCH = 3, LUMEN_BETWEEN = 3 };
 enum { LUMEN_AUTO = 0, LUMEN_FIXED = 1, LUMEN_GROW = 2 };
@@ -81,7 +81,7 @@ int lumen_set_look(lumen_app *a, uint32_t id, float opacity, float scale);
 int lumen_commit(lumen_app *a);
 
 /* The system style (D110). An app names a token; the system gives the value of the user's style and restyles
- * the node when the user changes it. The numbers are the tokens' places in crates/style (a test holds them). */
+ * the node when the user changes it. The numbers are the tokens' places in crates/graphics/style (a test holds them). */
 /* Colour roles. */
 #define LUMEN_ROLE_BACKGROUND 0
 #define LUMEN_ROLE_SURFACE 1

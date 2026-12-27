@@ -51,7 +51,8 @@ Read DESIGN.md, ROADMAP.md or `devices/<id>/HARDWARE.md` only when the task need
 - **Honest status.** Docs say what is built and proven, never what is planned as if it were there. "Works on all
   phones" is claimed only for what ran beyond the reference phone (a second phone, the vendor corpus or a virtual
   phone: AUDIT.md U1); until then write "proven on the reference phone, generic path untested on: …".
-- **Proof or it isn't done.** A test, a device log, a benchmark in docs/BENCH.md or a screenshot in docs/screenshots/.
+- **Proof or it isn't done.** A test, a device log, a benchmark in docs/BENCH.md or a screenshot in
+  `.private/screenshots/` (screenshots never go into the repository, but the two the README shows: `docs/images/`).
 - **Audit after every task (D141).** Before its commit, go through what the task changed and what it touches, four times:
   **speed** (measure on the phone, rewrite what is slow; hot loops in assembly wherever it gains, D129),
   **code flow** (follow the paths once: simpler, no double work, no dead ends), **security** (as an attacker, D90),
@@ -72,6 +73,11 @@ Release builds abort on a panic: a panic in a daemon ends it, a panic in `lumen-
 - Open CRITICAL items in docs/AUDIT.md come before any new feature.
 - Before picking the next task, look at the open items in docs/AUDIT.md; items marked DECISION are asked to the
   maintainer as a prompt first. When unsure whether a step is inside an agreed design: ask, don't guess.
+
+## Where things go (D148)
+- `crates/<group>/<part>`: what runs on the phone. Groups: `system` (programs), `graphics`, `hardware`, `vendor` (D78's
+  edge), `storage`, `proto`, `base`. `apps/<name>`: an app whole (code, icon, manifest). `sdk/`: for app writers.
+  `tools/`: PC and measuring programs. New part: its line in the root Cargo.toml and in the folder's README.
 
 ## Commands (quiet; full logs in .private/logs/)
 - `cargo xtask check`: fmt + clippy + tests. Must print `check: ok` before every commit.

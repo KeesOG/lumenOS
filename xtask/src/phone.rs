@@ -80,7 +80,7 @@ fn describe(phone: &Path, source: &str) -> R<()> {
 }
 
 fn script(name: &str, args: &[&str]) -> R<()> {
-    let path = root().join("crates/corpus").join(name);
+    let path = root().join("tools/corpus").join(name);
     let status = Command::new("bash").arg(&path).args(args).status().map_err(|e| format!("{name}: {e}"))?;
     if status.success() { Ok(()) } else { Err(format!("{name} failed: `./setup.sh` lists the tools it needs")) }
 }

@@ -75,7 +75,7 @@ loggers and crash collectors never run; no Android process at all (D63).
   group list file Android's init writes).
 
 ## 7. Phones we do not have: Lineage's repositories as the corpus (D99)
-`crates/corpus/lineage-fetch.py` makes a corpus folder per maintained LineageOS device (378 codenames in
+`tools/corpus/lineage-fetch.py` makes a corpus folder per maintained LineageOS device (378 codenames in
 Lineage's own list) from its device trees and the maker's files Lineage tracks: start scripts, device rules,
 storage tables, HAL lists, HAL programs. `cargo run -p corpus` then runs Lumen's readers over each. These are
 source trees placed by rule of thumb, not installed images: no SELinux policy (Lineage builds it), so that

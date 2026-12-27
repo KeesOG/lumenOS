@@ -34,7 +34,7 @@ back about 20 s after a restart). Over USB: watch `lsusb` for `1d6b:0104` to go 
 (`phone_reboot`): never sit out the test image's timer. Way back if all fails: Vol Up + Power, fastboot.
 
 ## Looking
-- Screenshot: `phone_screenshot` / `lum shot docs/screenshots/<name>.png` (proof goes in docs/screenshots/).
+- Screenshot: `phone_screenshot` / `lum shot .private/screenshots/<name>.png` (proof stays there, never in the repository).
   Check layout, touch targets of at least 48 px, motion.
 - Logs: `phone_logs` / `lum run dmesg`. The kernel ring holds only about 25 s when idle (a maker's audio-clock
   line floods it): read right after the event.
@@ -52,5 +52,5 @@ back about 20 s after a restart). Over USB: watch `lsusb` for `1d6b:0104` to go 
 - Write the phone's address, Wi-Fi names or anything personal into the repo or a screenshot.
 
 ## When a tool is missing
-If a check needs something `lum` or its MCP server cannot do, add it to `crates/lum` (CLI in `main.rs`, tool
+If a check needs something `lum` or its MCP server cannot do, add it to `tools/lum` (CLI in `main.rs`, tool
 in `mcp.rs`) as part of the task, and add the line here.

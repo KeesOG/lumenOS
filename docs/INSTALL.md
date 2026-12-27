@@ -13,7 +13,7 @@ the Rust targets.
 | Tests and the home screen in a window | Rust, a C linker |
 | Building for a phone | The Android NDK (only its compiler and linker are used; `ANDROID_NDK_HOME` or `~/Android/Sdk/ndk`), `zstd` |
 | The firmware check | `unzip`, `simg2img`, `debugfs`, erofs-utils (`fsck.erofs`), `lz4`, `gzip`, `curl` |
-| The virtual phone | `qemu-system-aarch64`, `sfdisk`, `mke2fs`, and the parts `crates/corpus/virt-fetch.sh` fetches |
+| The virtual phone | `qemu-system-aarch64`, `sfdisk`, `mke2fs`, and the parts `tools/corpus/virt-fetch.sh` fetches |
 
 ## 2. Try it on the PC
 
@@ -29,7 +29,7 @@ ramdisk of Google's own virtual device in a `vendor_boot` image, Lumen's ramdisk
 
 ```
 mkdir -p ~/lumen-corpus && ln -s ~/lumen-corpus .private/corpus   # any folder outside the repo
-crates/corpus/virt-fetch.sh ~/lumen-corpus                         # about 70 MB from Google's kernel prebuilts
+tools/corpus/virt-fetch.sh ~/lumen-corpus                         # about 70 MB from Google's kernel prebuilts
 cargo xtask virt
 ```
 

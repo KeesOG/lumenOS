@@ -52,6 +52,14 @@ pub fn finding(line: &str) -> Option<String> {
 pub fn scan(root: &Path) -> Result<Vec<String>, String> {
     let out = Command::new("git").arg("-C").arg(root).args(["ls-files", "-z"]).output().map_err(|e| e.to_string())?;
     let mut found = Vec::new();
+    // Screenshots stay with the maintainer (D148): a picture belongs to the README, the website or GitHub's page.
+    let places = ["docs/images/", "the page/", ".github/"];
+    for file in String::from_utf8_lossy(&out.stdout).split('\0') {
+        let picture = [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|e| file.to_ascii_lowercase().ends_with(e));
+        if picture && !places.iter().any(|p| file.starts_with(p)) && root.join(file).exists() {
+            found.push(format!("{file}: a picture; screenshots go into .private/screenshots"));
+        }
+    }
     for file in String::from_utf8_lossy(&out.stdout).split('\0').filter(|f| !f.is_empty()) {
         // Files that are not text (pictures, fonts) and files that are gone from the work tree are passed over.
         let Ok(text) = std::fs::read_to_string(root.join(file)) else { continue };

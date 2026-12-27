@@ -760,7 +760,7 @@ CLAUDE.md said otherwise; it now names this. Not chosen: never writing it (a pho
 there until another system clears the command).
 
 **D110 · 2026-12-19 · The app kit: the system's style is data, apps name roles, parts are SDK code (builds D88,
-D89).** (1) One style for the whole system (`crates/style`): typed tokens (colour roles, type scale, spacing,
+D89).** (1) One style for the whole system (`crates/graphics/style`): typed tokens (colour roles, type scale, spacing,
 radii, elevation, springs) and modifiers the user sets (dark/light, accent, contrast, text size, roundness,
 motion); the shell, the PIN screen and every app resolve the same ones. (2) In the app protocol a colour, text
 style or spring is a role the system resolves (restyled live, no message to the app) or a raw value: ready-made
@@ -1070,3 +1070,11 @@ started, as its script's user. A name that a script declares stays that service'
 a driver that was taken over. Drivers that share a domain could take each other's names; so the one that serves a name
 keeps it while it runs (Android lets it be replaced). Left: such a driver can take a name of its own domain before
 its owner did, or after it ended. Not chosen: D37 alone (those drivers do not work).
+
+**D148 · 2026-12-27 · One place for each kind of thing (asked for by the maintainer: a neat project, for GitHub).**
+`crates/<group>/<part>` holds what runs on the phone, in seven groups (`system`, `graphics`, `hardware`, `vendor`,
+`storage`, `proto`, `base`); `vendor` is D78's edge, so a look at the folder says where Android's names may appear
+(its parts inside `init` and `sensors` stay there). `apps/<name>` holds an app whole, `sdk/` what app writers use,
+`tools/` what never reaches a phone's image. Dependencies are named once, in the root Cargo.toml. Screenshots stay with
+the maintainer; the repository has the README's two (`docs/images/`) and the website's. Not chosen: all crates flat,
+common in Rust, but 72 names without order tell a visitor nothing.

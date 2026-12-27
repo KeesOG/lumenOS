@@ -19,8 +19,8 @@ Start here (no phone needed):
 All commands:
   check                 generated code up to date + fmt + clippy + host tests + the virtual phone where its
                         parts were fetched (prints `check: ok`)
-  gen                   write the app protocol's Rust and C from schema/app.schema (D40, D49)
-  sdk-c [file.c]        build a C app (default sdk/examples/counter.c) against sdk/include + liblumenc.a, static
+  gen                   write the app protocol's Rust and C from crates/proto/appproto/schema/app.schema (D40, D49)
+  sdk-c [file.c]        build a C app (default apps/counter/counter.c) against sdk/include + liblumenc.a, static
   build <crate>         cross-build a binary for the device (release)
   repro                 build the programs of a release from a copy of the source at another path and compare
                         them byte for byte with the build here (S18: anyone can rebuild what is signed)
@@ -34,7 +34,7 @@ All commands:
                         (--release: D42, no bridge and no /tmp/lumen; refused if any part still has them)
   kmod <name>           build kmod/<name> into a module for the phone's own kernel, its ABI read from the
                         vendor's modules + config in .private/kabi/<device>/ (D58)
-  app <name>            apps/<name> (manifest, icon) + its program (crate <name>, or sdk/examples/<name>.c) into
+  app <name>            apps/<name> (manifest, icon, its program in Rust or <name>.c) into
                         target/lum/<id>.lum, for `lum install` (D86: the icon is checked here first)
   live <name>           D125: `app <name>`, installed through lum, again at each change of its sources; an open copy
                         saves and the new build goes on in its window (a phone in developer mode, approved for this PC)
@@ -195,7 +195,9 @@ fn generate(write: bool) -> R<()> {
             fs::write(&path, text).map_err(|e| format!("{rel}: {e}"))?;
             println!("wrote {rel}");
         } else if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-            return Err(format!("{rel} is not what schema/app.schema gives: run `cargo xtask gen`"));
+            return Err(format!(
+                "{rel} is not what crates/proto/appproto/schema/app.schema gives: run `cargo xtask gen`"
+            ));
         }
     }
     Ok(())
@@ -239,7 +241,7 @@ fn check() -> R<()> {
     let me = env::current_exe().map_err(|e| e.to_string())?;
     let phone = virt::parts_present();
     if !phone {
-        println!("check: the virtual phone was not run (its parts are not here: crates/corpus/virt-fetch.sh)");
+        println!("check: the virtual phone was not run (its parts are not here: tools/corpus/virt-fetch.sh)");
     }
     let mut browser = Command::new("cargo");
     std::thread::scope(|s| {
@@ -458,7 +460,7 @@ fn build_in(device: &str, krate: &str, dev: bool, how: &str) -> R<PathBuf> {
 /// static with the NDK's clang and lld against musl's start files, freestanding (no libc headers): an app's root is
 /// empty, so it can load nothing.
 fn sdk_c(device: &str, source: Option<&str>) -> R<PathBuf> {
-    let src = root().join(source.unwrap_or("sdk/examples/counter.c"));
+    let src = root().join(source.unwrap_or("apps/counter/counter.c"));
     let lib = build_as(device, "lumenc", false)?.with_file_name("liblumenc.a");
     let target =
         lib.parent().and_then(Path::parent).and_then(Path::file_name).and_then(|t| t.to_str()).ok_or("target")?;
@@ -969,13 +971,13 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
 }
 
 /// An app of this tree: `apps/<name>/` holds its manifest and icon; its program is the crate `<name>` or the C file
-/// `sdk/examples/<name>.c`. Gathered into target/app/<name>/ and packed like `xtask lum`.
+/// `apps/<name>/<name>.c`. Gathered into target/app/<name>/ and packed like `xtask lum`.
 fn app(device: &str, name: &str, how: &str) -> R<()> {
     let src = root().join("apps").join(name);
-    let program = if root().join("crates").join(name).is_dir() {
+    let program = if src.join("Cargo.toml").exists() {
         build_in(device, name, false, how)?
     } else {
-        sdk_c(device, Some(&format!("sdk/examples/{name}.c")))?
+        sdk_c(device, Some(&format!("apps/{name}/{name}.c")))?
     };
     if let Ok(icon) = fs::read(src.join("icon")) {
         lumicon::Icon::parse(&icon).map_err(|e| format!("{}/icon: {e}", src.display()))?;
@@ -1014,9 +1016,7 @@ fn live(device: &str, name: &str) -> R<()> {
     let manifest =
         fs::read(root().join("apps").join(name).join("manifest")).map_err(|e| format!("apps/{name}: {e}"))?;
     let lum = root().join("target/lum").join(format!("{}.lum", lumfile::Manifest::parse(&manifest)?.id));
-    let from =
-        [format!("apps/{name}"), format!("crates/{name}"), format!("sdk/examples/{name}.c"), "crates/lumenapp".into()]
-            .map(|p| root().join(p));
+    let from = [format!("apps/{name}"), "sdk/lumenapp".into()].map(|p| root().join(p));
     let mut built = None;
     loop {
         let now = newest(&from);

@@ -1,3 +1,3 @@
-# GitHub counts languages by file type: our hand-written NEON loops are in crates/*/src/neon/*.S. Everything is
+# GitHub counts languages by file type: our hand-written NEON loops are in crates/*/*/src/neon/*.S. Everything is
 # counted; GitHub names a language from 1% on and folds the smaller ones into "Other".
 *.S linguist-language=Assembly

@@ -257,7 +257,7 @@ pub fn run(device: &str) -> R<()> {
         }
     }
     if swapped == 0 {
-        return Err(format!("no signed generic modules in {}/gki (crates/corpus/virt-fetch.sh)", parts.display()));
+        return Err(format!("no signed generic modules in {}/gki (tools/corpus/virt-fetch.sh)", parts.display()));
     }
     // LZ4 as most GKI phones pack it; `LUMEN_VIRT_VENDOR=gzip` for a phone whose ramdisks are gzip (corpus:
     // Fairphone 5).

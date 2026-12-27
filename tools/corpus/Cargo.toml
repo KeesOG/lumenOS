@@ -1,0 +1,20 @@
+[package]
+name = "corpus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Dev tool (D91): runs every vendor-edge reader over the unpacked firmware of many phones and says what each would get."
+
+[dependencies]
+apex.workspace = true
+avb.workspace = true
+bootimg.workspace = true
+gles.workspace = true
+lp.workspace = true
+modlist.workspace = true
+vendorrc.workspace = true
+vintf.workspace = true
+
+[lints]
+workspace = true

@@ -59,7 +59,7 @@ phones have no fastboot mode.
 ## 3. Fix a gap (optional, and a fine job for an AI assistant)
 
 A `GAP` line names the reader that failed. The readers are small crates: `bootimg`, `vendorrc`, `vintf`,
-`modlist`, `lp`, `avb`, `props`; the check itself is `crates/corpus`.
+`modlist`, `lp`, `avb`, `props`; the check itself is `tools/corpus`.
 
 1. Make the reader understand what this maker ships. No model names in the code: read the difference from the
    file itself.

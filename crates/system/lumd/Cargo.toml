@@ -1,0 +1,30 @@
+[package]
+name = "lumd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen bridge daemon (D22): shell, files, logs, screenshots, input injection, reboot over USB FunctionFS or TCP."
+
+[features]
+# D42: the open (unauthenticated) bridge of dev images. Without it lumd lets in only approved hosts (D62).
+dev = []
+
+[[bin]]
+name = "lumd"
+path = "src/main.rs"
+
+[dependencies]
+lsys.workspace = true
+props.workspace = true
+power.workspace = true
+lumproto.workspace = true
+display.workspace = true
+pngw.workspace = true
+shotproto.workspace = true
+input.workspace = true
+avb.workspace = true
+crypto.workspace = true
+
+[lints]
+workspace = true

@@ -28,7 +28,7 @@ EGL_ANDROID_image_native_buffer present) that the composer HAL / KMS scans out.
 | Device | readback mode | draw | readback | copy→fb | present | frame | fps |
 |---|---|---|---|---|---|---|---|
 | s25clone native Lumen | sync glReadPixels | 0.30 | 33.10 | 2.62 | 14.27 | 50.36 | 20.0 |
-Proof: docs/screenshots/g1-native.png. Slower than under Android (30.2 fps): readback 33 vs 21 ms, present 14 vs
+Proof: g1-native.png. Slower than under Android (30.2 fps): readback 33 vs 21 ms, present 14 vs
 9 ms. Cause not measured yet; the CPU sat at 900 MHz of 2001 MHz (governor `interactive`, nothing boosts it: under
 Android the power HAL did). Not chased: G1.2 (zero copy) removes readback entirely, and a CPU/GPU frequency policy
 is Lumen's own job (to plan). Firmware requests for absent `rgx.fw.22.87*` variants aborted in < 1 ms.
@@ -54,7 +54,7 @@ DEVICE layer; GPU done-fence handed to the composer, the caller paced by the pre
 | demo | 300 | 0.41 | 16.39 | 0 | 16.83 (33.92) | 48.4 | 299/300 | 0 |
 | clear | 600 | - | 16.58 | 0 | 16.79 (17.14) | 59.6 | 599/600 | 0 |
 No CPU copy and no fbdev flip any more (G1.2 A spent 2.9 ms copy + 8–12 ms flip). Demo still GPU fill-bound
-(G2 renderer work); the display path holds vsync. Frame: docs/screenshots/g1-2-composer.png (last presented buffer).
+(G2 renderer work); the display path holds vsync. Frame: g1-2-composer.png (last presented buffer).
 
 ## G2 groundwork: where the demo's GPU time goes (2026-12-13, s25clone, GPU 188 MHz, composer path, 300 frames)
 | Scene | what is drawn each frame | frame p50 (p95) | fps |
@@ -65,7 +65,7 @@ No CPU copy and no fbdev flip any more (G1.2 A spent 2.9 ms copy + 8–12 ms fli
 | cached | background drawn once into a texture, copied each frame + the 18 cards | 16.79 (17.13) | 59.4 |
 Each half fits a frame alone, both together do not: the budget at 188 MHz is about two rich full-screen passes.
 A texture copy instead of re-shading the background brings the same picture to vsync (1 late frame in 300:
-little headroom left). Screenshot: docs/screenshots/g2-cached-bg.png. `g1demo --scene bg|cards|cached`.
+little headroom left). Screenshot: g2-cached-bg.png. `g1demo --scene bg|cards|cached`.
 | g2 (renderer, D30) | backdrop + 18 cards from cached layers, cards moved by placement | 16.80 (17.10), max 17.38 | 59.2 |
 | g2 minimal | same, D23 Minimal | 16.80 (17.13), max 17.32 | 59.3 |
 600 frames each, 19 layer paints in total. No frame over 17.4 ms: no dropped frame.
@@ -254,7 +254,7 @@ composed at 1/4 size, then two blur passes). GPU time per sky step with `--finis
 | living glass | 8.9–9.2 ms | p50 16.54 ms, 1 over 20 ms (the first) + the screenshot's |
 
 One pane costs 2.5 ms a step while the sky moves; when the sky rests the backdrop is kept and the pane costs what
-any composed layer does. Proof: `docs/screenshots/v1-glass-phone.png`, the frosted notice with its lit rim, taken in the
+any composed layer does. Proof: `v1-glass-phone.png`, the frosted notice with its lit rim, taken in the
 shell on the phone (cropped below the status bar). Open: more panes at once and the cheaper tier chosen by measured
 GPU time (V1 step 1).
 

@@ -1,0 +1,21 @@
+[package]
+name = "sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The simulator (D12, dev-only): Lumen's shell in a desktop window, the same code as on the phone; the mouse is a finger. Window glue uses crates (allowed for dev tools, D14); nothing here ships."
+
+[dependencies]
+gles.workspace = true
+input.workspace = true
+lsys.workspace = true
+render.workspace = true
+screen.workspace = true
+shell.workspace = true
+ui.workspace = true
+softbuffer = "0.4"
+winit = "0.30"
+
+[lints]
+workspace = true

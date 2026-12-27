@@ -1,6 +1,6 @@
-//! `cargo xtask gen` (D40, D49 (2)): the app protocol's messages from `schema/app.schema`, as Rust
-//! (crates/appproto/src/msgs.rs) and as a C header (sdk/include/lumen/app.h); appd's (D50 (2)) from
-//! `schema/appd.schema` as Rust (crates/appproto/src/appd.rs). `check` fails when any is stale.
+//! `cargo xtask gen` (D40, D49 (2)): the app protocol's messages from `crates/proto/appproto/schema/app.schema`, as Rust
+//! (crates/proto/appproto/src/msgs.rs) and as a C header (sdk/include/lumen/app.h); appd's (D50 (2)) from
+//! `crates/proto/appproto/schema/appd.schema` as Rust (crates/proto/appproto/src/appd.rs). `check` fails when any is stale.
 
 pub struct Field {
     pub n: u16,
@@ -217,12 +217,12 @@ pub fn outputs(root: &std::path::Path) -> Result<Vec<(std::path::PathBuf, String
         let text = std::fs::read_to_string(root.join(src)).map_err(|e| format!("{src}: {e}"))?;
         parse(&text)
     };
-    let (app, appd) = ("schema/app.schema", "schema/appd.schema");
+    let (app, appd) = ("crates/proto/appproto/schema/app.schema", "crates/proto/appproto/schema/appd.schema");
     let (a, d) = (read(app)?, read(appd)?);
     Ok(vec![
-        (root.join("crates/appproto/src/msgs.rs"), rust(&a, app)),
+        (root.join("crates/proto/appproto/src/msgs.rs"), rust(&a, app)),
         (root.join("sdk/include/lumen/app.h"), c_header(&a, app)),
-        (root.join("crates/appproto/src/appd.rs"), rust(&d, appd)),
+        (root.join("crates/proto/appproto/src/appd.rs"), rust(&d, appd)),
     ])
 }
 

@@ -16,10 +16,11 @@ phone, QEMU only for the virtual phone.
 
 ## What to work on
 
-- **A phone model**: the most useful help, safe, and it needs no phone. [docs/PHONES.md](docs/PHONES.md)
+- **Check your phone's model**: find out how far Lumen would get on it. You download the software its maker publishes
+  and a tool on your PC reads it; your phone is not touched. This helps the most: [how to do it](docs/PHONES.md).
 - **A prepared job**: issues marked [good first issue](https://github.com/KeesOG/lumenOS/labels/good%20first%20issue)
   are small and explained; [help wanted](https://github.com/KeesOG/lumenOS/labels/help%20wanted) are bigger.
-- **An app**: start from [crates/hello](crates/hello) and tell us where the SDK was hard.
+- **An app**: start from [apps/hello](apps/hello) and tell us where the SDK was hard.
 - **Security**: read [docs/AUDIT.md](docs/AUDIT.md), try to break something, report in private
   ([SECURITY.md](SECURITY.md)).
 - **Anything you tripped over**: a wrong sentence in a doc, an unclear error message. Those are real fixes.
@@ -40,16 +41,16 @@ proof it has to show. You remain responsible for what you send, and no assistant
 
 ## Where things are
 
-| Area | Crates |
+| Folder | What is in it |
 |---|---|
-| First process, storage, PIN, services | `init`, `lsys`, `pinkey`, `crypto`, `dm`, `ext4fmt`, `power`, `battery` |
-| Graphics and screens | `shell`, `render`, `ui` (toolkit), `text`, `glow`, `display`, `screen`, `input`, `sim` (window on the PC) |
-| Apps | `appd`, `lumenapp` (Rust SDK), `lumenc` (C interface), `appproto`, `lumfile`, `lumicon`; apps `hello`, `calculator`, `phone`, `messages`, `reader`, `bounce` |
-| The maker's side (the vendor edge) | `binder`, `sm`, `hwsm`, `vendorrc`, `props`, `vintf`, `apex`, `composer`, `gles`, `wifihal` |
-| Boot images and phone layouts | `bootimg`, `avb`, `lp`, `imgsig`, `modlist`, `corpus` (the firmware check) |
-| Wi-Fi | `wifid`, `wifiproto` |
-| Developer link | `lum` (on the PC), `lumd` (on the phone), `lumproto`, `probe` |
-| Build and test tool | `xtask` (`cargo xtask` lists its commands) |
+| [crates/](crates) | What runs on the phone, in seven groups; its page has one line for each part |
+| [apps/](apps) | The apps, each with its code, icon and manifest |
+| [sdk/](sdk) | What app writers use: Rust and C |
+| [tools/](tools) | Programs for the PC: `lum`, the installer, the firmware check, the home screen in a window |
+| `xtask/` | The build and test commands (`cargo xtask` lists them) |
+| [docs/](docs) | Documents; its page says which is for what |
+| `devices/` | One profile per phone model that was worked on |
+| `data/`, `kmod/`, `site/` | Fonts and cities, a kernel module, the website |
 
 [docs/DESIGN.md](docs/DESIGN.md) explains how these fit together, [docs/STATUS.md](docs/STATUS.md) is one page
 on where things stand, and each larger piece of work has a task file in `docs/tasks/`.

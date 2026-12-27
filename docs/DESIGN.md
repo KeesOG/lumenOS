@@ -127,7 +127,7 @@ font. *State: simple scripts only; a full shaper is a later step.*
 **Toolkit (D32).** Declarative: a screen is a function from state to a tree of views, laid out with rows,
 columns and stacks. Changes animate by themselves with springs run by the compositor.
 
-**Style (D110).** One style for the whole system, as data (`crates/style`): typed tokens (colour roles, a type
+**Style (D110).** One style for the whole system, as data (`crates/graphics/style`): typed tokens (colour roles, a type
 scale, spacing, radii, elevation, spring tokens) and the user's choices (dark or light, accent, contrast, text
 size, roundness, motion). Colours are made from two tints through OKLCH with every text pair at its WCAG contrast
 by construction; a theme file (Lumen's own line format, read strictly) changes parts, and a colour of its own
