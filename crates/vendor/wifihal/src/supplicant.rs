@@ -1,15 +1,15 @@
 //! The vendor's supplicant (hostap's `wpa_supplicant`, a vendor HAL process, D63, D76), started the Android way and
 //! described in Lumen's terms: where its control socket is, which configuration it starts an interface with.
 //!
-//! Android starts it on demand for its HIDL interface; Lumen asks the hwbinder manager for that interface the same
-//! way, which makes init start the script's service (with the control socket its `socket` line asks for). Lumen
-//! then speaks hostap's own control protocol on that socket (D76), not HIDL.
+//! Android starts it on demand for its interface (AIDL since Android 13, HIDL before); Lumen asks that interface's
+//! manager for it the same way, which makes init start the script's service (with the control socket its `socket` line asks for). Lumen
+//! then speaks hostap's own control protocol on that socket (D76), not the interface.
 use std::path::PathBuf;
 use std::time::Duration;
 
 use binder::hidl::ServiceManager;
 
-use vendorrc::wifi::SUPPLICANT as ISUPPLICANT;
+use vendorrc::wifi::{SUPPLICANT as ISUPPLICANT, SUPPLICANT_AIDL};
 /// AOSP's supplicant HAL: the vendor's template configuration and the overlay it adds on top.
 const TEMPLATE: &str = "/vendor/etc/wifi/wpa_supplicant.conf";
 const OVERLAY: &str = "/vendor/etc/wifi/wpa_supplicant_overlay.conf";
@@ -49,10 +49,15 @@ impl Supplicant {
         let Some(svc) = vendorrc::wifi::supplicant(&scripts) else { return Ok(None) };
         let control = vendorrc::wifi::global_control(&svc.argv)
             .ok_or_else(|| format!("{}: no global control socket", svc.name))?;
-        let sm = ServiceManager::open().map_err(|e| format!("hwbinder: {e}"))?;
-        sm.wait_for(ISUPPLICANT, "default", START_TIME)
-            .map_err(|e| format!("{ISUPPLICANT}: {e}"))?
-            .ok_or_else(|| format!("{}: did not start", svc.name))?;
+        let started = if svc.serves(&format!("aidl/{SUPPLICANT_AIDL}")) {
+            crate::declared(SUPPLICANT_AIDL, START_TIME)?.is_some()
+        } else {
+            let sm = ServiceManager::open().map_err(|e| format!("hwbinder: {e}"))?;
+            sm.wait_for(ISUPPLICANT, "default", START_TIME).map_err(|e| format!("{ISUPPLICANT}: {e}"))?.is_some()
+        };
+        if !started {
+            return Err(format!("{}: did not start", svc.name));
+        }
         let template = std::fs::read_to_string(TEMPLATE).map_err(|e| format!("{TEMPLATE}: {e}"))?;
         let overlay = std::fs::read_to_string(OVERLAY).unwrap_or_default();
         let mut text = String::new();

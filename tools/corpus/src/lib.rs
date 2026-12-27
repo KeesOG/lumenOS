@@ -631,6 +631,25 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
         r.put("loaders", state, text);
     }
 
+    // The supplicant Lumen starts, by which interface, and who may command it (V7).
+    // (Qualcomm's scripts have a second one for its 60 GHz radio, which is not the one for joining networks.)
+    let runs = |s: &&vendorrc::Service| {
+        s.argv.first().is_some_and(|a| a.ends_with("/wpa_supplicant")) && !s.argv.iter().any(|a| a == "-iwigig0")
+    };
+    let shipped = scripts.services.iter().filter(runs).count();
+    match vendorrc::wifi::supplicant(&scripts) {
+        Some(svc) => {
+            let kind = if svc.serves(&format!("aidl/{}", vendorrc::wifi::SUPPLICANT_AIDL)) { "AIDL" } else { "HIDL" };
+            let reached = vendorrc::wifi::global_control(&svc.argv).is_some()
+                && vendorrc::wifi::control_group(&scripts, &names).is_some();
+            let (state, how) =
+                if reached { (State::Ok, "reached") } else { (State::Gap, "control socket not reached") };
+            r.put("supplicant", state, format!("{}: {kind}, {how}", svc.name));
+        }
+        None if shipped > 0 => r.put("supplicant", State::Gap, format!("{shipped} in the scripts, none by interface")),
+        None => {}
+    }
+
     let (rules, warn) = vendorrc::ueventd::Rules::load_in(root);
     let state = if warn.is_empty() { State::Ok } else { State::Gap };
     r.put(

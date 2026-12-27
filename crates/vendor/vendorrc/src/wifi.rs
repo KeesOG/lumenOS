@@ -1,6 +1,6 @@
 //! Vendor edge (D78): where the vendor's Wi-Fi supplicant takes commands, read from the script that starts it.
 //!
-//! Android starts the supplicant for its HIDL interface ([`SUPPLICANT`]); its command line names the global control
+//! Android starts the supplicant for its interface ([`SUPPLICANT`], or [`SUPPLICANT_AIDL`] since 13); its command line names the global control
 //! socket (`-g@android:<name>`: a socket the script's `socket` line asks init to make), and that line's group is who
 //! may use it. Lumen's Wi-Fi service is given that group, so it reaches the socket the vendor's way.
 use std::path::PathBuf;
@@ -9,10 +9,12 @@ use crate::{Names, SOCKET_DIR, Scripts, Service};
 
 /// The interface Android's Wi-Fi stack starts the supplicant through.
 pub const SUPPLICANT: &str = "android.hardware.wifi.supplicant@1.0::ISupplicant";
+/// The same since Android 13, as the service manager names it.
+pub const SUPPLICANT_AIDL: &str = "android.hardware.wifi.supplicant.ISupplicant/default";
 
 /// The vendor service that serves the supplicant.
 pub fn supplicant(scripts: &Scripts) -> Option<&Service> {
-    scripts.serving(&format!("{SUPPLICANT}/default"))
+    scripts.serving(&format!("aidl/{SUPPLICANT_AIDL}")).or_else(|| scripts.serving(&format!("{SUPPLICANT}/default")))
 }
 
 /// The global control socket from a supplicant command line: `-g<path>`, or `-g@android:<name>` (a socket init
@@ -60,6 +62,24 @@ mod tests {
 
     fn v(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn the_supplicant_of_either_kind() {
+        let of = |interface: &str| {
+            let mut s = Scripts::default();
+            let text = format!(
+                "service other /vendor/bin/x\nservice wpa /vendor/bin/hw/wpa_supplicant -g@android:wpa_wlan0\n \
+                 {interface}\n socket wpa_wlan0 dgram 660 wifi wifi\n disabled\n"
+            );
+            s.parse("/vendor/etc/init/x.rc", &text);
+            (supplicant(&s).map(|s| s.name.clone()), control_group(&s, &Names::android()))
+        };
+        let found = (Some("wpa".to_string()), Names::android().id("wifi"));
+        assert!(found.1.is_some());
+        assert_eq!(of("interface aidl android.hardware.wifi.supplicant.ISupplicant/default"), found);
+        assert_eq!(of("interface android.hardware.wifi.supplicant@1.0::ISupplicant default"), found);
+        assert_eq!(of("interface aidl vendor.x.ISupplicant/default"), (None, None));
     }
 
     #[test]

@@ -739,7 +739,7 @@ AOSP = android.googlesource.com/platform, LOS = github.com/LineageOS.
 | V4 | `init` `kmods.rs` | `system_dlkm` is never loaded; Wi-Fi modules need `rfkill` from it (Pixel 9). | 94 name it | Fixed: loaded first (no phone with one has run it) |
 | V5 | `init` modules | Modules named only by scripts or `init.insmod.*.cfg` are not loaded (touch, sound, Wi-Fi). | 210 | Fixed: `vendorrc::modules` reads the makers' `modprobe` lines and loader scripts, `init` does them itself; `system_dlkm` lists found in the kernel-named folder (V4). Corpus: 4,758 such lines on 311 phones done, no script it holds left unread. The reference phone starts as before (same modules); no phone that needs this has run it. Open, LOW: 16k-page folder, `modules.audio.*.blocklist`, `wait`, Samsung's `wifi` argument, `modprobe -r` |
 | V6 | `wifid` | The first wireless interface by name was taken: `p2p0` before `wlan0`. | 276 name `p2p0` | Fixed: the maker's `wifi.interface`, else `wlan0`. AOSP `hardware/interfaces` `wifi_chip.cpp` (10, main) |
-| V7 | `wifihal`, `vendorrc::wifi` | Wi-Fi drivers and supplicants with AIDL only are not spoken to. | 5 of 15 | Open, HIGH. AOSP `compatibility_matrix.8.xml` |
+| V7 | `wifihal`, `vendorrc::wifi` | Wi-Fi drivers and supplicants with AIDL only are not spoken to. | 5 of 15 | Fixed: the chip and the supplicant are each asked by the interface the phone declares, AIDL first. AOSP `wifi/aidl` `IWifi.aidl` (14 and main, the same methods), `default/wifi.cpp`. Corpus: the supplicant found and its control socket reached on all 15 phones whose scripts have one (6 AIDL, 9 HIDL). The reference phone (HIDL) joins as before; no AIDL phone has run it. Pixels keep the chip's driver in an APEX: V15 |
 | V8 | `vendorrc::fstab` | The chips' firmware partitions (`/vendor/firmware_mnt`, `/vendor/dsp`, `/efs`, `/persist`) were not mounted; `noload` was given to every filesystem; `slotselect` was ignored. | 286; 108; 29 | Fixed: all places of the maker's own, read-only, each filesystem's own options, the slot's partition. LOS `fstab.qcom` of OnePlus, Xiaomi, Motorola; Google crosshatch |
 | V9 | `init` | Qualcomm's helpers (`rmt_storage`, `tftp_server`, `pd-mapper`) never start: Wi-Fi of chips whose radio runs on the modem. | 258 to 282 ship them | DECISION: it means running the modem (DRIVERS §8) |
 | V10 | `init` | The secure world's daemon (`qseecomd`, `tzdaemon`) is not started for the key store. | up to 351 | Open, HIGH. Google crosshatch `init.hardware.rc` line 77 |
@@ -780,6 +780,10 @@ event but not in a chain Lumen's own set began, so the maker's service waiting f
 **Security:** only lines of the maker's scripts reach it, a loader can become only module loads, sets and writes such a
 script may ask for itself, and texts and lists have a size limit. **Better ways:** none found. `cargo xtask check` runs its
 PC and arm64 halves side by side.
+
+Audit of V7 (D141). **Speed:** a phone before Android 11 is not asked anything more: its manager has no such question.
+**Code flow:** one way in for both kinds, the methods' numbers in one table each. **Security:** the driver's answer goes
+through the same checked reader, only a declared name is waited for. **Better ways:** none found.
 
 ## Audit of the project's structure, 2026-12-27
 
