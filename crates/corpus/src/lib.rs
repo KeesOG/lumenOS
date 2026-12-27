@@ -645,6 +645,32 @@ fn tree(r: &mut Report, root: &Path, hardware: &[String]) {
         ),
     );
 
+    // Who serves the AIDL drivers the manifest declares: by a script's `interface` line, else by the policy (B61).
+    let (mut by_script, mut by_policy, mut nobody) = (0usize, vec![], vec![]);
+    for e in m.entries.iter().filter(|e| e.format == vintf::Format::Aidl) {
+        let name = format!("{}.{}/{}", e.package, e.interface, e.instance);
+        if scripts.serving(&format!("aidl/{name}")).is_some() {
+            by_script = by_script.saturating_add(1);
+            continue;
+        }
+        let found = p.servers(vendorrc::sepolicy::Manager::System, &name, &scripts);
+        let found: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
+        if found.is_empty() { nobody.push(name) } else { by_policy.push(format!("{name}={}", found.join("+"))) }
+    }
+    // (Android's own services are declared too, and are nobody's here; a phone without its policy says nothing.)
+    if p.complete() && !m.entries.is_empty() {
+        r.put(
+            "aidl",
+            State::Ok,
+            format!(
+                "{by_script} by script, {} by policy [{}]; nobody serves [{}]",
+                by_policy.len(),
+                by_policy.join(" "),
+                nobody.join(" ")
+            ),
+        );
+    }
+
     // The vendor's halves of kernel drivers (D113), told by its own policy: who may write the thermal tree.
     if p.complete() {
         let mut feeds: Vec<String> = scripts

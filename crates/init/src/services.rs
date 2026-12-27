@@ -599,6 +599,8 @@ struct Svc {
     domain: Option<String>,
     /// The process that has registered a service with a manager: a daemon, whatever its script calls it.
     serves: Option<i32>,
+    /// The names that process registered, each with the manager's index.
+    names: Vec<(usize, String)>,
 }
 
 /// The longest a maker's jobs hold back the clients of its drivers, from the moment the system is up. Android's init
@@ -757,6 +759,7 @@ impl Supervisor {
                 exe: None,
                 domain: None,
                 serves: None,
+                names: vec![],
             });
         }
         Supervisor {
@@ -1172,6 +1175,7 @@ impl Supervisor {
             exe: None,
             domain: None,
             serves: None,
+            names: vec![],
         });
         self.start(self.svcs.len() - 1, poller);
     }
@@ -1362,7 +1366,7 @@ impl Supervisor {
             self.want(iface, i, poller);
         } else if let ["owner", id, pid, uid, name] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
             let verdict = match (pid.parse(), uid.parse()) {
-                (Ok(pid), Ok(uid)) => self.may_register(pid, uid, name),
+                (Ok(pid), Ok(uid)) => self.may_register(i, pid, uid, name),
                 _ => Err("a malformed question".to_string()),
             };
             let Some(svc) = self.svcs.get_mut(i) else { return };
@@ -1386,18 +1390,29 @@ impl Supervisor {
                     }
                 }
             }
-            // A daemon now: it may have been taken for the last step of the boot.
-            if let Some(s) = self.svcs.iter_mut().find(|s| serves.is_some() && s.pid == serves && s.serves != serves) {
-                s.serves = serves;
-                self.settled(poller);
+            if let Some(s) = self.svcs.iter_mut().find(|s| serves.is_some() && s.pid == serves) {
+                let first = s.serves != serves;
+                if first {
+                    (s.serves, s.names) = (serves, vec![]);
+                }
+                if !s.names.iter().any(|(m, n)| *m == i && n == name) {
+                    s.names.push((i, (*name).to_string()));
+                }
+                // A daemon now: it may have been taken for the last step of the boot.
+                if first {
+                    self.settled(poller);
+                }
             }
         }
     }
 
-    /// D37, D46: `name` may be registered by `pid` running as `uid` only if `pid` is a vendor service init started,
-    /// running as the user its script names (any user if that is root), and its script declares `name` (`interface` lines or its binary's
-    /// registrations). Read once from init's own table: init records a pid before it reads the next line.
-    fn may_register(&self, pid: i32, uid: u32, name: &str) -> Result<(), String> {
+    /// D37, D46: `name` may be registered with the manager at `by` by `pid` running as `uid` only if `pid` is a
+    /// vendor service init started, running as the user its script names (any user if that is root), and the name is
+    /// its own: its script declares it (`interface` lines or its binary's registrations), or no script does and the
+    /// vendor's policy lets its domain register it, which is all Android asks (most AIDL drivers have no such line).
+    /// Read from init's own
+    /// table: init records a pid before it reads the next line.
+    fn may_register(&self, by: usize, pid: i32, uid: u32, name: &str) -> Result<(), String> {
         let svc = self
             .svcs
             .iter()
@@ -1412,18 +1427,67 @@ impl Supervisor {
         if uid != want && want != 0 {
             return Err(format!("{} runs as uid {uid}, its script names {user} ({want})", svc.name));
         }
-        if !sv.serves(name) {
-            return Err(format!("the script of {} does not declare it", svc.name));
+        if sv.serves(name) {
+            return Ok(());
         }
-        Ok(())
+        // (A name another service's script declares stays that one's, whatever the policy would allow.)
+        let Some(manager) = self.binder_manager(by).filter(|_| scripts.serving(name).is_none()) else {
+            return Err(format!("the script of {} does not declare it", svc.name));
+        };
+        match (&self.rules, &svc.domain) {
+            // Several drivers may share a domain: one that was taken over does not get the name of one that runs.
+            // (Android's manager replaces it. A driver that ended is reaped here before it is started again.)
+            (Some(r), Some(d)) if r.may_add(manager, d, name) => {
+                let holds = |s: &&Svc| {
+                    s.pid.is_some()
+                        && s.pid != Some(pid)
+                        && s.serves == s.pid
+                        && s.names.iter().any(|(m, n)| *m == by && n == name)
+                };
+                match self.svcs.iter().find(holds) {
+                    Some(s) => Err(format!("{} serves it and still runs", s.name)),
+                    None => Ok(()),
+                }
+            }
+            (_, d) => {
+                let d = d.as_deref().unwrap_or("no domain");
+                Err(format!("the script of {} does not declare it, nor does the policy let it ({d})", svc.name))
+            }
+        }
     }
 
-    /// A manager asks for the vendor service that serves `iface`.
+    /// Which binder service manager the one at `by` is; None for HIDL's.
+    fn binder_manager(&self, by: usize) -> Option<vendorrc::sepolicy::Manager> {
+        match self.svcs.get(by)?.name.as_str() {
+            "servicemanager" => Some(vendorrc::sepolicy::Manager::System),
+            "vndservicemanager" => Some(vendorrc::sepolicy::Manager::Vendor),
+            _ => None,
+        }
+    }
+
+    /// A manager asks for the vendor service that serves `iface`: the one whose script says so, else those the
+    /// vendor's policy lets register it.
     fn want(&mut self, iface: &str, by: usize, poller: &Poller) {
         let Some((scripts, _)) = &self.vendor else { return };
-        let Some(sv) = scripts.serving(iface) else {
-            return log(&format!("{iface}: no vendor service serves it"));
+        let names: Vec<String> = match (scripts.serving(iface), self.binder_manager(by), &self.rules) {
+            (Some(sv), ..) => vec![sv.name.clone()],
+            (None, Some(m), Some(r)) => {
+                let name = iface.strip_prefix("aidl/").unwrap_or(iface);
+                r.servers(m, name, scripts).iter().map(|s| s.name.clone()).collect()
+            }
+            _ => vec![],
         };
+        if names.is_empty() {
+            return log(&format!("{iface}: no vendor service serves it"));
+        }
+        for name in names {
+            self.want_service(&name, iface, by, poller);
+        }
+    }
+
+    /// Starts the vendor service `name`, which serves `iface`, for the manager at `by`, unless it runs.
+    fn want_service(&mut self, name: &str, iface: &str, by: usize, poller: &Poller) {
+        let Some(sv) = self.vendor.as_ref().and_then(|(s, _)| s.service(name)) else { return };
         // Among the maker's services only: a script that names its service as one of Lumen's own does not get
         // Lumen's program started (or held back) in its place.
         let theirs = |s: &Svc| !matches!(s.origin, Origin::Own { .. }) && s.name == sv.name;
@@ -1446,6 +1510,7 @@ impl Supervisor {
                     exe: None,
                     domain: None,
                     serves: None,
+                    names: vec![],
                 });
                 self.svcs.len() - 1
             }
@@ -1701,6 +1766,7 @@ mod tests {
             exe: None,
             domain: None,
             serves: None,
+            names: vec![],
         });
         // Started as the test's own child (a vendor command switches user, which needs root).
         let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
@@ -1752,6 +1818,7 @@ mod tests {
             exe: exe_of(me),
             domain: domain.map(str::to_string),
             serves: None,
+            names: vec![],
         };
         let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let kid = child.id() as i32;
@@ -1821,6 +1888,7 @@ mod tests {
             exe: None,
             domain: None,
             serves: None,
+            names: vec![],
         });
         s.settled(&poller);
         assert!(s.svcs[wifi].pid.is_none(), "no manager ready yet");
@@ -1880,6 +1948,7 @@ mod tests {
                 exe: None,
                 domain: None,
                 serves: None,
+                names: vec![],
             });
             s.line(hw, "ready", &poller);
             assert!(s.svcs[wifi].pid.is_none(), "a job, as far as is known");
@@ -1984,20 +2053,116 @@ mod tests {
                 exe: None,
                 domain: None,
                 serves: None,
+                names: vec![],
             });
         }
+        let at = s.svcs.iter().position(|x| x.name == "servicemanager").unwrap();
         let alloc = "android.hardware.graphics.allocator@2.0::IAllocator/default";
-        assert_eq!(s.may_register(100, 1000, alloc), Ok(()));
-        assert_eq!(s.may_register(200, 0, "android.hardware.light.ILights/default"), Ok(()));
+        assert_eq!(s.may_register(at, 100, 1000, alloc), Ok(()));
+        assert_eq!(s.may_register(at, 200, 0, "android.hardware.light.ILights/default"), Ok(()));
         // Started as root, it may have become another user itself.
-        assert_eq!(s.may_register(200, 1010, "android.hardware.light.ILights/default"), Ok(()));
+        assert_eq!(s.may_register(at, 200, 1010, "android.hardware.light.ILights/default"), Ok(()));
         let no = |r: Result<(), String>| r.unwrap_err();
-        assert_eq!(no(s.may_register(100, 0, alloc)), "vendor.gralloc runs as uid 0, its script names system (1000)");
-        assert_eq!(no(s.may_register(200, 0, alloc)), "the script of vendor.light does not declare it");
-        assert_eq!(no(s.may_register(300, 1000, alloc)), "pid 300 is no vendor service init started");
+        assert_eq!(
+            no(s.may_register(at, 100, 0, alloc)),
+            "vendor.gralloc runs as uid 0, its script names system (1000)"
+        );
+        assert_eq!(no(s.may_register(at, 200, 0, alloc)), "the script of vendor.light does not declare it");
+        assert_eq!(no(s.may_register(at, 300, 1000, alloc)), "pid 300 is no vendor service init started");
         // Lumen's own services are no vendor services: they register nothing.
         s.svcs[0].pid = Some(400);
-        assert_eq!(no(s.may_register(400, 0, alloc)), "pid 400 is no vendor service init started");
+        assert_eq!(no(s.may_register(at, 400, 0, alloc)), "pid 400 is no vendor service init started");
+    }
+
+    /// Most AIDL drivers have no `interface` line (B61): the vendor's policy says whose the name is, for each of the
+    /// two binder managers its own names, and who is started for it.
+    #[test]
+    fn a_name_no_script_declares_goes_by_the_vendors_policy() {
+        let mut scripts = vendorrc::Scripts::default();
+        scripts.parse(
+            "/vendor/etc/init/hal.rc",
+            "service vendor.keys-a /vendor/bin/hw/keys-a\n    class early_hal\n    user root\n\
+             service vendor.keys-b /vendor/bin/hw/keys-b\n    class hal\n    user root\n\
+             service vendor.keys-off /vendor/bin/hw/keys-b\n    class hal\n    user root\n    disabled\n\
+             service vendor.light /vendor/bin/hw/light\n    class hal\n    user root\n    \
+             interface aidl a.ILights/default\n",
+        );
+        let mut rules = vendorrc::sepolicy::Rules::default();
+        rules.policy.read(
+            "(type init)(type keys_exec)(type keys)(type light_exec)(type light)(type keys_service)(type light_service)\
+             (type any_service)(typetransition init keys_exec process keys)(typetransition init light_exec process light)\
+             (typeattribute keys_server)(typeattributeset keys_server (keys))\
+             (allow keys_server keys_service (service_manager (add find)))\
+             (allow keys_server light_service (service_manager (add find)))\
+             (allow light keys_service (service_manager (find)))",
+        );
+        rules
+            .files
+            .read("/vendor/bin/hw/keys-[ab] u:object_r:keys_exec:s0\n/vendor/bin/hw/light u:object_r:light_exec:s0\n");
+        rules.services.read(
+            "# names\na.IKeys/default u:object_r:keys_service:s0\na.ILights/default u:object_r:light_service:s0\n\
+             * u:object_r:any_service:s0\n",
+        );
+        rules.vendor_services.read("keys.internal u:object_r:keys_service:s0\n");
+        let conf: HashMap<String, String> =
+            ["lumd", "hwservicemanager", "servicemanager", "vndservicemanager", "appd", "wifid", "sensors", "shell"]
+                .map(|n| (n.into(), String::new()))
+                .into();
+        let mut s = Supervisor::new(&conf, 16);
+        let manager = |name: &str| Svc {
+            name: name.into(),
+            origin: Origin::Vendor { by: 0 },
+            restart: true,
+            pid: None,
+            started: Instant::now(),
+            wanted: true,
+            asked: false,
+            ends: VecDeque::new(),
+            due: None,
+            waits: 0,
+            out: None,
+            inp: None,
+            exe: None,
+            domain: None,
+            serves: None,
+            names: vec![],
+        };
+        s.svcs = ["servicemanager", "vndservicemanager", "hwservicemanager"].map(manager).into();
+        (s.vendor, s.rules) = (Some((scripts, vendorrc::Names::default())), Some(rules));
+        for (name, pid, domain) in [("vendor.keys-a", 100, "keys"), ("vendor.light", 200, "light")] {
+            s.svcs.push(Svc { pid: Some(pid), domain: Some(domain.into()), ..manager(name) });
+        }
+        let (sm, vnd, hw) = (0, 1, 2);
+        assert_eq!(s.may_register(sm, 100, 0, "a.IKeys/default"), Ok(()));
+        assert_eq!(s.may_register(vnd, 100, 0, "keys.internal"), Ok(()));
+        let no = |by, pid, name: &str| assert!(s.may_register(by, pid, 0, name).is_err(), "{by} {pid} {name}");
+        no(sm, 100, "keys.internal"); // the other manager's name
+        no(vnd, 100, "a.IKeys/default");
+        no(hw, 100, "a.IKeys/default"); // HIDL's manager has none of them
+        no(sm, 200, "a.IKeys/default"); // may find it, not be it
+        no(sm, 100, "a.IUnknown/default"); // `*` is nobody's
+        no(sm, 100, "a.ILights/default"); // the policy would let it, but it is declared by its owner
+        assert_eq!(s.may_register(sm, 200, 0, "a.ILights/default"), Ok(()));
+
+        // Of two that may, the one that serves it keeps it while it runs.
+        let poller = Poller::new().unwrap();
+        s.svcs.push(Svc { pid: Some(300), domain: Some("keys".into()), ..manager("vendor.keys-b") });
+        s.line(sm, "owner 1 100 0 a.IKeys/default", &poller);
+        assert_eq!(s.may_register(sm, 100, 0, "a.IKeys/default"), Ok(()), "again by itself");
+        assert_eq!(s.may_register(sm, 300, 0, "a.IKeys/default"), Err("vendor.keys-a serves it and still runs".into()));
+        s.svcs[3].pid = Some(101); // started again: the name is free for either
+        assert_eq!(s.may_register(sm, 300, 0, "a.IKeys/default"), Ok(()));
+        assert_eq!(s.may_register(sm, 101, 0, "a.IKeys/default"), Ok(()));
+        (s.svcs[3].pid, s.svcs[3].serves) = (Some(100), None);
+        s.svcs.pop();
+
+        // Asked for: all a normal boot would start for it, not the one kept off; the one that runs is left alone.
+        s.want("aidl/a.IKeys/default", sm, &poller);
+        let names = |s: &Supervisor| s.svcs.iter().skip(3).map(|x| x.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&s), ["vendor.keys-a", "vendor.light", "vendor.keys-b"]);
+        assert_eq!(s.svcs[3].pid, Some(100));
+        s.want("aidl/a.IUnknown/default", sm, &poller);
+        assert_eq!(names(&s).len(), 3);
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub struct Policy {
     aliases: HashMap<String, String>,
     /// `allow source target (property_service (set …)))`.
     sets: Vec<(String, String)>,
+    /// `allow source target (service_manager (… add …))`: who may register binder services of which type.
+    adds: Vec<(String, String)>,
     /// `typetransition source target process domain`.
     transitions: Vec<(String, String, String)>,
     /// `allow source target (file (… write …))`: who may write files of which type.
@@ -270,6 +272,8 @@ impl Policy {
                     self.sets.push((name(0)?, name(1)?));
                 } else if class == Some("file") && has("write") {
                     self.writes.push((name(0)?, name(1)?));
+                } else if class == Some("service_manager") && has("add") {
+                    self.adds.push((name(0)?, name(1)?));
                 } else if class == Some("chr_file") && has("write") {
                     self.node_writes.push((name(0)?, name(1)?));
                 } else if matches!(class, Some("capability" | "capability2")) {
@@ -379,6 +383,12 @@ impl Policy {
             return None;
         }
         Some(self.caps.iter().filter(|(s, _)| self.is(domain, s, 0)).fold(0, |m, (_, c)| m | c))
+    }
+
+    /// Who may register binder services of type `ty`: the domains and attributes the rules name.
+    pub fn adders(&self, ty: &str) -> Vec<&str> {
+        let ty = self.resolve(ty);
+        self.adds.iter().filter(|(_, t)| self.is(ty, t, 0)).map(|(s, _)| s.as_str()).collect()
     }
 
     /// Whether `domain` may write device nodes of type `ty`.
@@ -613,6 +623,52 @@ impl Props {
     }
 }
 
+/// Which binder service manager is asked: the phone's (`/dev/binder`) or the vendor's own (`/dev/vndbinder`), each
+/// with names of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Manager {
+    System,
+    Vendor,
+}
+
+/// `service_contexts`: the type of each binder service's name. Android matches a name whole; `*` is every other
+/// name's, a type nobody may register.
+#[derive(Debug, Default)]
+pub struct Services {
+    types: HashMap<String, String>,
+    pub bad: usize,
+}
+
+impl Services {
+    /// Adds one `service_contexts` file: `name context` per line. A name read before keeps its first entry (the
+    /// platform's before the vendor's).
+    pub fn read(&mut self, text: &str) {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let mut w = line.split_whitespace();
+            match (w.next(), w.next().and_then(context_type)) {
+                (Some("*"), Some(_)) => {}
+                (Some(name), Some(ty)) => {
+                    self.types.entry(name.to_string()).or_insert_with(|| ty.to_string());
+                }
+                _ => self.bad = self.bad.saturating_add(1),
+            }
+        }
+    }
+
+    /// The type of the service `name`; None when no line names it.
+    pub fn of(&self, name: &str) -> Option<&str> {
+        self.types.get(name).map(String::as_str)
+    }
+
+    pub fn len(&self) -> usize {
+        self.types.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty()
+    }
+}
+
 /// Why a set is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -630,12 +686,15 @@ const SHELLS: &[&str] = &["vendor_shell_exec", "shell_exec", "vendor_toolbox_exe
 /// The attribute Android's policy gives every domain that serves a HAL.
 const HAL_SERVERS: &str = "halserverdomain";
 
-/// The three, read from the partitions.
+/// All of it, read from the partitions.
 #[derive(Debug, Default)]
 pub struct Rules {
     pub policy: Policy,
     pub files: Files,
     pub props: Props,
+    /// The names of the phone's binder services, and those of the vendor's own manager.
+    pub services: Services,
+    pub vendor_services: Services,
     /// Files that were expected and not read (absent or not text).
     pub missing: Vec<String>,
 }
@@ -668,6 +727,9 @@ fn context_files(root: &Path, kind: &str) -> Vec<std::path::PathBuf> {
         .map(|p| root.join(format!("{}_{kind}", p.trim_start_matches('/'))))
         .collect()
 }
+
+/// The names of the vendor's own manager (`vndservice_contexts`), of the vendor's and the odm's.
+const VENDOR_NAMES: [&str; 2] = ["vendor/etc/selinux/vndservice_contexts", "odm/etc/selinux/vndservice_contexts"];
 
 /// Largest policy file read (the platform's CIL is a few MB).
 const MAX_FILE: u64 = 64 << 20;
@@ -708,6 +770,12 @@ impl Rules {
             if let Some(t) = read_text(&f) {
                 r.props.read(&t);
             }
+        }
+        for t in context_files(root, "service_contexts").iter().filter_map(|f| read_text(f)) {
+            r.services.read(&t);
+        }
+        for t in VENDOR_NAMES.iter().filter_map(|f| read_text(&root.join(f))) {
+            r.vendor_services.read(&t);
         }
         r
     }
@@ -785,6 +853,40 @@ impl Rules {
     fn transition(&self, from: &str, path: &str) -> Option<String> {
         let exec = self.files.label(path)?;
         self.policy.transition(from, exec).map(str::to_string)
+    }
+
+    /// The domains and attributes that may register the binder service `name` with `manager`; empty when the phone
+    /// does not know the name. It is what Android's own manager goes by: a script's `interface` line only says what
+    /// to start for a name nobody registered, and most drivers have none.
+    fn adders(&self, manager: Manager, name: &str) -> Vec<&str> {
+        let names = match manager {
+            Manager::System => &self.services,
+            Manager::Vendor => &self.vendor_services,
+        };
+        names.of(name).map(|ty| self.policy.adders(ty)).unwrap_or_default()
+    }
+
+    /// Whether a process of `domain` may register the binder service `name` with `manager`.
+    pub fn may_add(&self, manager: Manager, domain: &str, name: &str) -> bool {
+        self.policy.is_any(domain, &self.adders(manager, name))
+    }
+
+    /// The services of `scripts` whose program may register the binder service `name` with `manager`: for a name
+    /// that no script gives an `interface` line. Of several, those a normal boot starts: Android starts each of
+    /// them, and nothing the phone ships says which of them it is (the key stores of two chips share a domain). One
+    /// that is kept off is given only when it is the only one.
+    pub fn servers<'a>(&self, manager: Manager, name: &str, scripts: &'a crate::Scripts) -> Vec<&'a crate::Service> {
+        let adders = self.adders(manager, name);
+        if adders.is_empty() {
+            return vec![];
+        }
+        let may = |s: &&crate::Service| {
+            let domain = s.argv.first().and_then(|p| self.domain_of_start(p, s.seclabel.as_deref()));
+            domain.is_some_and(|d| self.policy.is_any(&d, &adders))
+        };
+        let found: Vec<&crate::Service> = scripts.services.iter().filter(may).collect();
+        let boots = |s: &crate::Service| !s.disabled && s.classes.iter().any(|c| BOOT_CLASSES.contains(&c.as_str()));
+        if found.len() < 2 { found } else { found.into_iter().filter(|s| boots(s)).collect() }
     }
 
     /// Whether a process of `domain` may set `name` to `value`: Err says why not.

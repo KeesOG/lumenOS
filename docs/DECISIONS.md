@@ -1061,3 +1061,12 @@ the VNDK from its APEX, else its folders in `/system`; a vendor that declares no
 libraries and the phone's LLNDK list. A part that is missing is said in the log and does not stop the rest. Attacker weighed
 (D90): a package is trusted as far as the partition it lies on (D29). Not chosen: a set of these libraries inside Lumen
 (foreign code to ship and to patch for each Android version). For later, one library at a time: replacements of our own.
+
+**D147 · 2026-12-27 · A name no script declares goes by the vendor's own policy (extends D37).** Most newer drivers
+(AIDL, and the vendor's internal services) have no `interface` line: 189 of the 195 phones of the corpus with such
+drivers. Such a name may be registered by a driver whose domain the vendor's SELinux policy lets `add` its type
+(`service_contexts`, `vndservice_contexts`), the check Android's own manager makes, still only by a process init
+started, as its script's user. A name that a script declares stays that service's alone (D37). Attacker weighed (D90):
+a driver that was taken over. Drivers that share a domain could take each other's names; so the one that serves a name
+keeps it while it runs (Android lets it be replaced). Left: such a driver can take a name of its own domain before
+its owner did, or after it ended. Not chosen: D37 alone (those drivers do not work).
