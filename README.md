@@ -11,6 +11,7 @@
 
 <p align="center">
   <b><a href="https://lumen.keesog.com">Use it in your browser</a></b> ·
+  <b><a href="https://lumen.keesog.com/code.html">See how it all connects</a></b> ·
   <a href="#what-works-today">What works</a> ·
   <a href="#try-it">Try it</a> ·
   <a href="#questions">Questions</a>

@@ -12,6 +12,10 @@ Build commands are in `xtask` (`cargo xtask` lists them).
 | [web](web) | The same in a browser, for the website |
 | [probe](probe) | Asks a phone what its hardware is |
 | [stylesheet](stylesheet) | Draws the whole style as one picture |
-| [cpuprof](cpuprof), [systrace](systrace) | Where processor time goes; which kernel calls a program makes |
-| [speedbench](speedbench), [scenebench](scenebench) | Speed measurements |
-| [fastboot](fastboot), [usbhost](usbhost), [lumlink](lumlink) | Parts of the tools above: the bootloader's protocol, USB, the link to a phone |
+| [cpuprof](cpuprof) | Shows where a phone's processor time goes |
+| [systrace](systrace) | Shows which kernel calls a program makes |
+| [speedbench](speedbench) | Times the heavy parts of Lumen on a phone |
+| [scenebench](scenebench) | Times the renderer's bookkeeping |
+| [fastboot](fastboot) | Speaks to a phone's bootloader, for the installer |
+| [usbhost](usbhost) | Finds a phone on USB, for `lum` and the installer |
+| [lumlink](lumlink) | The PC's end of the link to a phone |
