@@ -23,6 +23,8 @@ pub struct Recogniser {
     dragging: bool,
     /// Recent (time ns, x, y) for the velocity.
     trail: Vec<(u64, f32, f32)>,
+    /// How far the drag given last was from where the finger went down: what follows the finger is shown there.
+    given: (f32, f32),
 }
 
 /// Longest press that still counts as a tap.
@@ -32,11 +34,24 @@ const VELOCITY_NS: u64 = 80_000_000;
 
 impl Recogniser {
     pub fn new(slop: f32) -> Recogniser {
-        Recogniser { slop, down: None, dragging: false, trail: vec![] }
+        Recogniser { slop, down: None, dragging: false, trail: vec![], given: (0.0, 0.0) }
     }
 
     pub fn slop(&self) -> f32 {
         self.slop
+    }
+
+    /// The last move before the fingers change, which no frame showed: a drag that is on counts it in its velocity only.
+    /// What it moves was shown a little behind the finger and goes on from there: put where the finger was, it would jump
+    /// just as it is let go. Anything else takes it as a move (a short flick may only now be a drag).
+    pub fn unshown(&mut self, time_ns: u64, points: &[input::Point]) -> Vec<Gesture> {
+        match self.down.filter(|_| self.dragging).and_then(|(id, ..)| points.iter().find(|p| p.id == id)) {
+            Some(p) => {
+                self.trail.push((time_ns, p.x, p.y));
+                vec![]
+            }
+            None => self.touch(time_ns, points),
+        }
     }
 
     /// Every finger down now (empty: all lifted) at `time_ns`; the gestures this makes.
@@ -58,18 +73,19 @@ impl Recogniser {
                     let (dx, dy) = (p.x - x0, p.y - y0);
                     if !self.dragging && dx.hypot(dy) > self.slop {
                         self.dragging = true;
+                        self.given = (dx, dy);
                         out.push(Gesture::Drag { phase: Phase::Start, dx, dy, vx: 0.0, vy: 0.0 });
                     } else if self.dragging {
                         let (vx, vy) = self.velocity(time_ns);
+                        self.given = (dx, dy);
                         out.push(Gesture::Drag { phase: Phase::Move, dx, dy, vx, vy });
                     }
                 }
                 None => {
-                    // The trail holds the last move at least; else the finger lifted where it went down.
-                    let &(_, x, y) = self.trail.last().unwrap_or(&(t0, x0, y0));
                     if self.dragging {
                         let (vx, vy) = self.velocity(time_ns);
-                        out.push(Gesture::Drag { phase: Phase::End, dx: x - x0, dy: y - y0, vx, vy });
+                        let (dx, dy) = self.given;
+                        out.push(Gesture::Drag { phase: Phase::End, dx, dy, vx, vy });
                     } else if time_ns.saturating_sub(t0) <= TAP_NS {
                         out.push(Gesture::Tap { x: x0, y: y0 });
                     } else {
@@ -135,6 +151,26 @@ mod tests {
         let [Gesture::Drag { phase: Phase::End, dx, vx, vy, .. }] = end[..] else { panic!("{end:?}") };
         assert_eq!(dx, 160.0);
         assert!(vx > 800.0 && vy == 0.0);
+    }
+
+    #[test]
+    fn a_move_no_frame_showed_counts_in_the_velocity_and_moves_nothing() {
+        let mut r = Recogniser::new(10.0);
+        r.touch(0, &at(0.0, 0.0));
+        for i in 1..=10u64 {
+            r.touch(i * 8 * MS, &at(i as f32 * 8.0, 0.0));
+        }
+        assert!(r.unshown(96 * MS, &at(120.0, 0.0)).is_empty());
+        let end = r.touch(97 * MS, &[]);
+        let [Gesture::Drag { phase: Phase::End, dx, vx, .. }] = end[..] else { panic!("{end:?}") };
+        assert_eq!(dx, 80.0, "let go where it was shown");
+        assert!(vx > 1200.0, "{vx}");
+        // A flick so short that no frame showed it past the slop is a drag all the same, and no tap.
+        r.touch(1000 * MS, &at(0.0, 0.0));
+        let start = r.unshown(1030 * MS, &at(60.0, 0.0));
+        assert!(matches!(start[..], [Gesture::Drag { phase: Phase::Start, .. }]), "{start:?}");
+        let end = r.touch(1031 * MS, &[]);
+        assert!(matches!(end[..], [Gesture::Drag { phase: Phase::End, dx: 60.0, .. }]), "{end:?}");
     }
 
     #[test]

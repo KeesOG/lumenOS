@@ -485,6 +485,26 @@ period sooner after its start than in a stream, and the clock counted from the s
 is seen from (`Pacer::after_next`, `Presenter::flying`), and the `frames` line counts steps off. Host tests only: not yet
 seen with a real finger; two such steps are still there in the start-up light, cause not found.
 
+### A panel that reports in fits (2026-12-29, reference phone; D151)
+After the two fixes above every frame was on time and of the right moment (10 s and more of a real finger: worst step 0.5 ms
+off), and swiping still did not look even. The table above took the panel's reports for the finger, and they are not: at 350 to
+1000 px/s it reports a finger moving evenly as 1, 1, 7, 11 pixels, over and over, and the screen showed 12, 7, 16, 8 a frame.
+Now each step is judged against the finger's smoothed path (Gauss, 16 ms), at the best-fitting delay, 8 phases between panel
+and screen, four recordings of real use; the last was made after the filter and its numbers were fixed:
+
+| | 1st | 2nd | 3rd | 4th (unseen) | behind the finger |
+|---|---|---|---|---|---|
+| step off, rms, before | 2.95 px | 3.18 px | 3.52 px | 3.77 px | 4–6 ms |
+| step off, rms, now | 1.12 px | 1.45 px | 1.56 px | 1.50 px | 15 ms |
+
+The smoothed path favours a filter that smooths; that it looks smooth on the phone is the maintainer's word. How a panel is
+known: change of step over travel 0.14–0.31 on the 4th recording, 0.05–0.20 for the same paths made even at 8.3 ms, 0.00–0.03
+at 4.2 ms (single gestures; summed over 100 reports or more they part at 0.13). A panel at 60 Hz can be taken for one in fits: it is
+then followed like one. No second panel was tried. On the phone in the same use: 0 late, 13 steps a period off in some 4,300
+frames, near pauses: open. Audit (D141): speed: a mean over some 6 reports a frame, less than the line fits it replaces.
+Flow: one filter where there were two; a lift no longer moves what was shown. Security: reports with broken times or numbers
+are left out, the store is bounded. Better ways: those 13 steps.
+
 ### NEON, fourth pass: app icons (D129, `lumicon`, `speedbench` on the phone)
 | | Rust | NEON | gain |
 |---|---|---|---|

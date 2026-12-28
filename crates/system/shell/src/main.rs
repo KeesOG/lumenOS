@@ -1511,7 +1511,8 @@ fn run(a: Args) -> Result<(), String> {
         if let Some((t, points)) = resample.frame(picture.touch) {
             ui.touch(t, &points);
         }
-        let mut changed = ui.frame(picture.at);
+        // (A finger that came to rest a moment ago is still being caught up with: no report asks for those frames.)
+        let mut changed = ui.frame(picture.at) | resample.moving();
         if let Some(m) = ui.take_feel()
             && let Some(p) = ui.app().style.pulse(m)
         {
@@ -1787,9 +1788,10 @@ fn run(a: Args) -> Result<(), String> {
             }
             if let Some(line) = run.end() {
                 println!(
-                    "{line}; pace: {}; finger every {:.1} ms; caches {:.1} MiB",
+                    "{line}; pace: {}; finger every {:.1} ms{}; caches {:.1} MiB",
                     pacer.describe(),
                     resample.every_ns() as f64 / 1e6,
+                    if resample.fits() { ", in fits" } else { "" },
                     r.cache_bytes() as f64 / (1024.0 * 1024.0)
                 );
             }
@@ -1978,7 +1980,7 @@ fn run(a: Args) -> Result<(), String> {
                         resample.push(time_ns, points);
                     } else {
                         if let Some((t, last)) = resample.flush() {
-                            ui.touch(t, &last);
+                            ui.touch_unshown(t, &last);
                         }
                         ui.touch(time_ns, &points);
                         if !points.is_empty() {

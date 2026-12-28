@@ -644,7 +644,19 @@ impl<A: App> Ui<A> {
     /// Fingers down now at `time_ns` (CLOCK_MONOTONIC, as frames).
     pub fn touch(&mut self, time_ns: u64, points: &[input::Point]) {
         self.now = self.now.max(time_ns as f64 / 1e9);
-        for g in self.gestures.touch(time_ns, points) {
+        let made = self.gestures.touch(time_ns, points);
+        self.gestured(made);
+    }
+
+    /// Where the fingers were last before they change, when no frame showed it: what a drag moves stays where it is seen
+    /// and goes on from there at the finger's speed.
+    pub fn touch_unshown(&mut self, time_ns: u64, points: &[input::Point]) {
+        let made = self.gestures.unshown(time_ns, points);
+        self.gestured(made);
+    }
+
+    fn gestured(&mut self, made: Vec<Gesture>) {
+        for g in made {
             match g {
                 Gesture::Down { x, y } => {
                     let items = &self.items;
