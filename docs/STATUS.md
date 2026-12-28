@@ -1,10 +1,10 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-27 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D150
+**Updated:** 2026-12-28 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D150
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
-- 0 late frames of 4,219 in the last run: apps, home, switcher (docs/SPEED.md part 6).
+- 0 late frames of 4,219 (SPEED.md part 6); motion in even steps since 12-28 (BENCH.md). Late apps: uncounted.
 - Corpus: 393 phones (378 Lineage) read; 396 gaps, 378 of them no full policy. No second phone has run it.
 ## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md)
 - Glass and one light for every app, one-space navigation with morphs, home cards + library, living type,

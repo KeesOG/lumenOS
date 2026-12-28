@@ -117,9 +117,103 @@ impl Pacer {
     }
 }
 
+/// The time a frame's picture is of. A frame starts at any moment of its period (held back or not, after a long wait or
+/// a short one); motion worked out for that moment moves in uneven steps though every frame is shown on time. The
+/// picture is of the vsync the frame is sent on instead: a period after the one before it, whenever it was started.
+#[derive(Debug, Default)]
+pub struct Clock {
+    last: Picture,
+}
+
+/// What time a frame's picture is of, and where the fingers are taken in it: about the frame's start (nothing newer is
+/// known), in steps as even as the picture's own.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Picture {
+    pub at: u64,
+    pub touch: u64,
+}
+
+/// How much a picture's lead on its frame's start may change from one frame to the next ([`Picture::touch`]).
+const LEAD_STEP_NS: u64 = 1_000_000;
+
+impl Clock {
+    /// The picture of the frame starting at `now`, `to_vsync` before the display's next vsync (None: the display does
+    /// not tell, the frame's own start then). Never before the last one drawn. Asking changes nothing: a loop also
+    /// wakes for what draws no frame, and a picture nobody saw is no step ([`Clock::drawn`]).
+    pub fn frame(&self, now: u64, to_vsync: Option<u64>, period: u64) -> Picture {
+        let last = self.last.at;
+        let Some(to) = to_vsync.filter(|_| period > 0) else {
+            let at = last.max(now);
+            return Picture { at, touch: at };
+        };
+        let next = now.saturating_add(to);
+        let (due, half) = (last.saturating_add(period), period / 2);
+        if next > due.saturating_add(half) {
+            // The first after a pause, or a vsync was missed.
+            return Picture { at: next, touch: now };
+        }
+        // The vsync nearest to a period on (two frames may start within one: the second is shown one later). An eighth of
+        // the difference is taken at a time: the display's own times vary a little, the period is a round number.
+        let near = if next.saturating_add(half) < due { next.saturating_add(period) } else { next };
+        let at = if near >= due { due + (near - due) / 8 } else { due - (due - near).min(half) / 8 };
+        let was = last.saturating_sub(self.last.touch);
+        let lead = at.saturating_sub(now).clamp(was.saturating_sub(LEAD_STEP_NS), was.saturating_add(LEAD_STEP_NS));
+        Picture { at, touch: at.saturating_sub(lead) }
+    }
+
+    /// The frame with this picture was sent.
+    pub fn drawn(&mut self, p: Picture) {
+        self.last = p;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_a_period_after_the_one_before_it_whenever_it_starts() {
+        let mut c = Clock::default();
+        // Vsyncs every 16.5 ms where the display says 16.67; starts anywhere from 0.2 to 14 ms after one.
+        let real = 16_500_000u64;
+        let (mut last, mut touch) = (0, 0);
+        for i in 0..200u64 {
+            let into = [200_000, 9 * MS, 12 * MS, 14 * MS][(i % 4) as usize];
+            // (The loop looks twice in some periods: only what is drawn is a step.)
+            if i % 3 == 0 {
+                c.frame(1000 * MS + i * real + into / 2, Some(real - into / 2), P);
+            }
+            let p = c.frame(1000 * MS + i * real + into, Some(real - into), P);
+            c.drawn(p);
+            let at = p.at;
+            if i > 40 {
+                assert!((at - last).abs_diff(real) < 60_000, "frame {i}: {}", at - last);
+                assert!((p.touch - touch).abs_diff(real) <= LEAD_STEP_NS + 60_000);
+            }
+            (last, touch) = (at, p.touch);
+        }
+        // A missed vsync: the picture is two periods on.
+        let at = c.frame(last + real + MS, Some(real - MS), P).at;
+        assert!((at - last).abs_diff(2 * real) < 2 * MS);
+    }
+
+    #[test]
+    fn two_starts_in_one_period_are_two_pictures() {
+        let mut c = Clock::default();
+        let mut draw = |now, to, period| {
+            let p = c.frame(now, to, period);
+            c.drawn(p);
+            p.at
+        };
+        assert_eq!(draw(1003 * MS, Some(P - 3 * MS), P), 1000 * MS + P);
+        assert_eq!(draw(1006 * MS, Some(P - 6 * MS), P), 1000 * MS + 2 * P);
+        // And so it stays, a period on each time.
+        assert_eq!(draw(1000 * MS + P, Some(P), P), 1000 * MS + 3 * P);
+        assert_eq!(draw(5000 * MS, Some(MS), P), 5001 * MS, "after a pause: the next vsync");
+        // A display that does not tell: the start, never back.
+        assert_eq!(draw(5000 * MS, None, 0), 5001 * MS);
+        assert_eq!(c.frame(6000 * MS, None, 0), Picture { at: 6000 * MS, touch: 6000 * MS });
+    }
 
     const MS: u64 = 1_000_000;
     const P: u64 = 16_666_667;

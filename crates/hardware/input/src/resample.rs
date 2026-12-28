@@ -24,6 +24,8 @@ pub struct Resampler {
     given: u64,
     /// Those positions lay past the newest sample.
     ahead: bool,
+    /// How far apart the panel's reports are (ns, a running mean; 0 before the second).
+    every: u64,
     /// Evens out what the panel reports unevenly, before a frame takes its position from it.
     steady: Steady,
 }
@@ -38,6 +40,12 @@ impl Resampler {
     /// to the toolkit as it is, after [`Resampler::flush`]).
     pub fn push(&mut self, time_ns: u64, mut points: Vec<Point>) {
         self.steady.feed(time_ns, &mut points);
+        // (A finger that rested sends nothing: that gap says nothing about the panel.)
+        if let Some(gap) =
+            self.last.as_ref().map(|(t, _)| time_ns.saturating_sub(*t)).filter(|g| (1..REST_NS).contains(g))
+        {
+            self.every = if self.every == 0 { gap } else { (self.every * 7 + gap) / 8 };
+        }
         self.prev = self.last.take();
         self.last = Some((time_ns, points));
     }
@@ -46,7 +54,18 @@ impl Resampler {
     pub fn start(&mut self, time_ns: u64, points: Vec<Point>) {
         let mut steady = std::mem::take(&mut self.steady);
         steady.start(time_ns, &points);
-        *self = Resampler { last: Some((time_ns, points)), given: time_ns, steady, ..Resampler::default() };
+        *self = Resampler {
+            last: Some((time_ns, points)),
+            given: time_ns,
+            steady,
+            every: self.every,
+            ..Resampler::default()
+        };
+    }
+
+    /// How far apart the panel's reports are (ns); 0 while not known.
+    pub fn every_ns(&self) -> u64 {
+        self.every
     }
 
     /// The fingers at the frame that starts at `frame_ns`, and the time they are there: None when they are
@@ -57,14 +76,23 @@ impl Resampler {
         // Along the line of the two newest samples, a little past the newest at most; a finger that sent
         // nothing for a while rests on its newest sample.
         let line = self.prev.as_ref().filter(|(t0, _)| *t0 < t1 && frame_ns.saturating_sub(t1) < REST_NS);
-        let target = if line.is_some() { frame_ns.clamp(t1, t1.saturating_add(MAX_PREDICTION_NS)) } else { t1 };
+        // A panel that reports further apart than a guess may reach is followed that much later: else the newest report is
+        // too old for some frames and not for others, and a finger moving evenly shows as uneven steps.
+        let behind = self.every.min(REST_NS / 2).saturating_sub(MAX_PREDICTION_NS);
+        let target = match line {
+            // (Never before what a frame has had already.)
+            Some((t0, _)) => {
+                frame_ns.saturating_sub(behind).max(self.given).clamp(*t0, t1.saturating_add(MAX_PREDICTION_NS))
+            }
+            None => t1,
+        };
         let rests = line.is_none() && self.ahead;
         if target == self.given && !rests {
             return None;
         }
         let at = match line {
             Some((t0, p0)) => {
-                let a = ((target - t0) as f64 / (t1 - t0) as f64) as f32;
+                let a = (target.saturating_sub(*t0) as f64 / t1.saturating_sub(*t0).max(1) as f64) as f32;
                 p1.iter()
                     .map(|q| match p0.iter().find(|o| o.id == q.id) {
                         Some(o) => Point { x: o.x + (q.x - o.x) * a, y: o.y + (q.y - o.y) * a, ..*q },
@@ -88,6 +116,7 @@ impl Resampler {
         // The screen's size of a unit stays.
         self.steady = std::mem::take(&mut was.steady);
         self.steady.start(0, &[]);
+        self.every = was.every;
         // Pending: the newest sample was not what the last frame got.
         was.last.filter(|(t, _)| was.given != *t)
     }
@@ -146,13 +175,33 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_panel_moves_evenly_too() {
+        // 10 px per ms, reported at 58 Hz, shown at 60: every frame's step is a frame's length, once the rate is known.
+        let mut r = Resampler::default();
+        r.start(0, pt(0.0));
+        let (mut next, mut was) = (17_200_000, None);
+        for frame in (16_667_000..1_500_000_000u64).step_by(16_667_000) {
+            while next <= frame {
+                r.push(next, pt(next as f32 / 1e5));
+                next += 17_200_000;
+            }
+            let Some((_, p)) = r.frame(frame) else { continue };
+            if let Some(w) = was.filter(|_| frame > 400_000_000) {
+                let step: f32 = p[0].x - w;
+                assert!((step - 166.67).abs() < 14.0, "frame at {frame}: {step}");
+            }
+            was = Some(p[0].x);
+        }
+    }
+
+    #[test]
     fn a_guess_never_goes_back_before_the_newest_sample() {
         let mut r = Resampler::default();
         r.start(100 * MS, pt(0.0));
         r.push(108 * MS, pt(80.0));
-        // A frame whose time was taken before the newest sample came: the sample itself.
-        assert_eq!(r.frame(105 * MS), Some((108 * MS, pt(80.0))));
-        assert!(r.frame(106 * MS).is_none());
+        // A frame whose time is before the newest sample: between the two, and never back after that.
+        assert_eq!(r.frame(104 * MS), Some((104 * MS, pt(40.0))));
+        assert!(r.frame(103 * MS).is_none());
     }
 
     #[test]

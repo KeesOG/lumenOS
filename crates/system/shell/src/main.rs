@@ -1314,6 +1314,8 @@ fn run(a: Args) -> Result<(), String> {
     resample.set_unit(unit);
     let mut pacer = screen::pace::Pacer::default();
     pacer.reset();
+    // What time each frame's picture is of: even steps, whenever the frame starts.
+    let mut clock = screen::pace::Clock::default();
     // A frame held back by the pacer starts at this time (monotonic ns).
     let mut hold_until: Option<u64> = None;
     let mut was_following = false;
@@ -1503,10 +1505,11 @@ fn run(a: Args) -> Result<(), String> {
             }
         }
         // The fingers where they are at this frame's time, between or a little past the panel's own samples.
-        if let Some((t, points)) = resample.frame(now) {
+        let picture = clock.frame(now, screen.to_next_vsync(), screen.period_ns().unwrap_or(0));
+        if let Some((t, points)) = resample.frame(picture.touch) {
             ui.touch(t, &points);
         }
-        let mut changed = ui.frame(now);
+        let mut changed = ui.frame(picture.at);
         if let Some(m) = ui.take_feel()
             && let Some(p) = ui.app().style.pulse(m)
         {
@@ -1603,6 +1606,7 @@ fn run(a: Args) -> Result<(), String> {
                     draws.push(((t1 - t0) as f64 / 1e6, st.painted, st.composed, ui.app.open.is_some()));
                 }
                 screen.present(&ctx)?;
+                clock.drawn(picture);
                 // D121: the glass the GPU has room for, from the GPU time of frames that drew glass.
                 let frame_gpu = screen.gpu_ns();
                 if let (Some(gpu), Some(period)) = (frame_gpu, screen.period_ns())
@@ -1634,6 +1638,8 @@ fn run(a: Args) -> Result<(), String> {
                         painted: st.painted,
                         glass: frame_glass,
                         held: held_ns,
+                        at: picture.at,
+                        started: now,
                     },
                     screen.period_ns().unwrap_or(0),
                 );
@@ -1779,8 +1785,9 @@ fn run(a: Args) -> Result<(), String> {
             }
             if let Some(line) = run.end() {
                 println!(
-                    "{line}; pace: {}; caches {:.1} MiB",
+                    "{line}; pace: {}; finger every {:.1} ms; caches {:.1} MiB",
                     pacer.describe(),
+                    resample.every_ns() as f64 / 1e6,
                     r.cache_bytes() as f64 / (1024.0 * 1024.0)
                 );
             }

@@ -21,6 +21,9 @@ pub struct Frame {
     pub glass: Option<(u64, u64)>,
     /// How long the frame was held back before it started (the pacer's wait).
     pub held: u64,
+    /// The time its picture is of ([`screen::pace::Clock`]), and when it started.
+    pub at: u64,
+    pub started: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -72,6 +75,12 @@ pub struct Run {
     /// When the frame before the last reached the glass, and how long the glass showed each frame.
     glass_before: Option<u64>,
     glass_gap: Part,
+    /// How far a step of the picture's time was from how long the glass showed it: 0 is even motion. And what it would
+    /// be with the frames' starts for that time.
+    uneven: Part,
+    uneven_starts: Part,
+    /// (picture's time, start) of the last two frames.
+    times: [Option<(u64, u64)>; 2],
     /// The last frames (gap, held, processor, present wait, GPU; ns), and those up to the run's first late one.
     recent: [[u64; 5]; KEPT],
     first_late: Option<(u32, [[u64; 5]; KEPT])>,
@@ -123,11 +132,16 @@ impl Run {
             let shown_for = self.glass_before.map(|b| on.saturating_sub(b));
             if let Some(g) = shown_for {
                 self.glass_gap.add(g);
+                if let [Some(a), Some(b)] = self.times {
+                    self.uneven.add(b.0.saturating_sub(a.0).abs_diff(g));
+                    self.uneven_starts.add(b.1.saturating_sub(a.1).abs_diff(g));
+                }
             }
             late = shown_for.is_some_and(|g| g > period.saturating_add(period / 2)) && !self.before_after_still;
             self.late = self.late.saturating_sub(u32::from(gap_late)).saturating_add(u32::from(late));
             self.glass_before = Some(on);
         }
+        self.times = [self.times[1], Some((f.at, f.started))];
         self.before_after_still = std::mem::take(&mut self.after_still);
         self.recent.rotate_left(1);
         if let Some(slot) = self.recent.last_mut() {
@@ -183,7 +197,7 @@ impl Run {
             let still = if r.still > 0 { format!(", {} still", r.still) } else { String::new() };
             format!(
                 "frames   {} in {ms:.0} ms, {} late{still}; ms mean/max: gap {}{pause}, held {}, toolkit {}, draw {}, present {}, gpu {}; \
-                 touch to frame sent: first {first}, then {}; sent to glass {}, on the glass for {}, touch to glass {}; \
+                 touch to frame sent: first {first}, then {}; sent to glass {}, on the glass for {}, touch to glass {}; uneven {} (by starts {}); \
                  {} painted{late}",
                 r.frames,
                 r.late,
@@ -197,6 +211,8 @@ impl Run {
                 r.glass.show(),
                 r.glass_gap.show(),
                 r.touch_glass.show(),
+                r.uneven.show(),
+                r.uneven_starts.show(),
                 r.painted
             )
         })

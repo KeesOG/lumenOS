@@ -444,6 +444,25 @@ What was late before, and why:
   from each present fence; the shell's `frames` line prints it). The presenter corrects by the measured step
   where a phone's are not.
 
+### Even motion: the picture's time (2026-12-28, reference phone, after "no frame late" still did not look smooth)
+Every frame was on time, but what it showed was worked out for the moment it *started*: 0 to 10 ms into its period, as the
+pacer held it or not. Springs, scrolls and the finger so moved in uneven steps. Now a picture is of the vsync its frame is
+sent on (`screen::pace::Clock`), fingers are taken in steps as even, between two reports where the time asks it, and a panel
+that reports further apart than 8 ms is followed that much later (`input::resample`; host test at 58 Hz, no such phone
+measured). "Uneven": how far a step of the picture's time is from how long the glass showed it, mean / worst, ms; both clocks
+in the same runs (injected swipes, not a real finger; the `frames` line now says it).
+
+| run | by the frame's start (before) | by the vsync (now) |
+|---|---|---|
+| unlock | 0.6 / 7.4 | 0.1 / 0.7 |
+| panel pulled down | 0.8 / 8.9 | 0.2 / 0.5 |
+| panel pushed up, Settings opened | 0.6 / 9.1 | 0.2 / 0.5 |
+| into the switcher, along it, back | 0.7–1.0 / 7.5–11.6 | 0.1 / 0.4–0.6 |
+
+Touch to glass as before (31–32 ms), 0 late. Audit (D141): speed: a few integer operations a frame. Flow: one clock for motion
+and fingers; a pass that draws nothing is no step (the first version counted them and ran ahead). Security: the display's
+times are only compared and clamped. Better ways: the shell's "late" does not see an app that draws late: open.
+
 ### NEON, fourth pass: app icons (D129, `lumicon`, `speedbench` on the phone)
 | | Rust | NEON | gain |
 |---|---|---|---|
