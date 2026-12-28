@@ -100,6 +100,11 @@ impl Presenter {
         self.glass.take()
     }
 
+    /// Whether the last frame sent is not yet on the glass.
+    pub fn flying(&self) -> bool {
+        self.on_glass >= 0 && !lsys::fence_wait(self.on_glass, 0)
+    }
+
     /// Nanoseconds to the next vsync on the glass, counted on from the last frame seen there; None before the first.
     pub fn to_next_vsync(&self) -> Option<u64> {
         to_next_vsync(self.glass_at?, lsys::monotonic_ns(), self.period_ns)

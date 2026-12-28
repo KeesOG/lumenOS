@@ -11,9 +11,17 @@ use crate::steady::Steady;
 /// The longest step past the newest sample; further out, a guess overshoots a finger that turns or stops.
 pub const MAX_PREDICTION_NS: u64 = 8_000_000;
 
+/// How long before the frame's time its fingers are taken: more frames then find a report on either side of that time and
+/// have to guess less. On a real finger's recorded path (reports every 8.3 ms, BENCH.md) this halves the steps that are
+/// far off, for 3 ms more behind it.
+const BEFORE_NS: u64 = 4_000_000;
+
 /// No sample for this long: the finger rests where the newest sample has it (a moving finger is reported at
 /// 60 Hz or more).
 pub const REST_NS: u64 = 40_000_000;
+
+/// So many late reports in a row are the panel's rate, not a finger that pauses.
+const SLOWER: u32 = 6;
 
 #[derive(Default)]
 pub struct Resampler {
@@ -26,6 +34,8 @@ pub struct Resampler {
     ahead: bool,
     /// How far apart the panel's reports are (ns, a running mean; 0 before the second).
     every: u64,
+    /// Reports in a row that came much later than that.
+    longer: u32,
     /// Evens out what the panel reports unevenly, before a frame takes its position from it.
     steady: Steady,
 }
@@ -40,11 +50,19 @@ impl Resampler {
     /// to the toolkit as it is, after [`Resampler::flush`]).
     pub fn push(&mut self, time_ns: u64, mut points: Vec<Point>) {
         self.steady.feed(time_ns, &mut points);
-        // (A finger that rested sends nothing: that gap says nothing about the panel.)
+        // A panel holds back a finger that pauses or turns (33 to 58 ms on one that reports every 8): such a gap says
+        // nothing of its rate, or a finger that starts off again would be followed late. A rate that did change comes
+        // again and again.
         if let Some(gap) =
             self.last.as_ref().map(|(t, _)| time_ns.saturating_sub(*t)).filter(|g| (1..REST_NS).contains(g))
         {
-            self.every = if self.every == 0 { gap } else { (self.every * 7 + gap) / 8 };
+            let longer = self.every > 0 && gap > self.every + self.every / 2;
+            self.longer = if longer { self.longer.saturating_add(1) } else { 0 };
+            if self.every == 0 || self.longer >= SLOWER {
+                (self.every, self.longer) = (gap, 0);
+            } else if !longer {
+                self.every = (self.every * 7 + gap) / 8;
+            }
         }
         self.prev = self.last.take();
         self.last = Some((time_ns, points));
@@ -78,7 +96,7 @@ impl Resampler {
         let line = self.prev.as_ref().filter(|(t0, _)| *t0 < t1 && frame_ns.saturating_sub(t1) < REST_NS);
         // A panel that reports further apart than a guess may reach is followed that much later: else the newest report is
         // too old for some frames and not for others, and a finger moving evenly shows as uneven steps.
-        let behind = self.every.min(REST_NS / 2).saturating_sub(MAX_PREDICTION_NS);
+        let behind = self.every.min(REST_NS / 2).saturating_sub(MAX_PREDICTION_NS).max(BEFORE_NS);
         let target = match line {
             // (Never before what a frame has had already.)
             Some((t0, _)) => {
@@ -145,11 +163,11 @@ mod tests {
         r.start(100 * MS, pt(0.0));
         assert!(r.frame(101 * MS).is_none(), "given already, as it went down");
         r.push(108 * MS, pt(80.0));
-        // A frame 4 ms after the newest sample: half a step further along the line.
-        assert_eq!(r.frame(112 * MS), Some((112 * MS, pt(120.0))));
+        // A frame that takes the finger 4 ms after the newest sample: half a step further along the line.
+        assert_eq!(r.frame(112 * MS + BEFORE_NS), Some((112 * MS, pt(120.0))));
         // The next sample is late (the panel is slower than the screen): the next frame goes on along the
         // line, as far as the limit; nothing is taken back.
-        assert_eq!(r.frame(128 * MS), Some((116 * MS, pt(160.0))));
+        assert_eq!(r.frame(128 * MS + BEFORE_NS), Some((116 * MS, pt(160.0))));
         assert!(r.frame(140 * MS).is_none(), "still at the limit");
         // The finger stopped: after a while without samples it rests on the newest one, once.
         assert_eq!(r.frame(150 * MS), Some((150 * MS, pt(80.0))));
@@ -159,7 +177,7 @@ mod tests {
     #[test]
     fn samples_between_frames_give_even_steps() {
         // A finger moving 10 px per ms, reported every 7 ms; frames every 16 ms: each frame has it where it
-        // is at the frame's time, whatever the age of the newest sample.
+        // is a fixed time before the frame's own, whatever the age of the newest sample.
         let mut r = Resampler::default();
         r.start(0, pt(0.0));
         let mut next = 7;
@@ -169,8 +187,9 @@ mod tests {
                 next += 7;
             }
             let (t, p) = r.frame(frame * MS).expect("it moved");
-            assert_eq!(t, frame * MS);
-            assert!((p[0].x - frame as f32 * 10.0).abs() < 0.01, "frame at {frame}: {}", p[0].x);
+            let of = frame * MS - BEFORE_NS;
+            assert_eq!(t, of);
+            assert!((p[0].x - of as f32 / 1e5).abs() < 0.01, "frame at {frame}: {}", p[0].x);
         }
     }
 
@@ -195,13 +214,32 @@ mod tests {
     }
 
     #[test]
+    fn a_finger_that_pauses_does_not_make_the_panel_slow() {
+        // As the reference phone's panel reports it: every 8.3 ms, but 33 to 39 ms apart where a finger turns.
+        let mut r = Resampler::default();
+        r.start(0, pt(0.0));
+        let mut t = 0;
+        for i in 0..200u64 {
+            t += if i % 12 == 5 { 33 * MS } else { 8_300_000 };
+            r.push(t, pt(i as f32));
+            assert_eq!(r.every_ns(), 8_300_000, "report {i}");
+        }
+        // A panel that really is slower from now on is believed after a few.
+        for _ in 0..SLOWER {
+            t += 17 * MS;
+            r.push(t, pt(0.0));
+        }
+        assert_eq!(r.every_ns(), 17 * MS);
+    }
+
+    #[test]
     fn a_guess_never_goes_back_before_the_newest_sample() {
         let mut r = Resampler::default();
         r.start(100 * MS, pt(0.0));
         r.push(108 * MS, pt(80.0));
         // A frame whose time is before the newest sample: between the two, and never back after that.
-        assert_eq!(r.frame(104 * MS), Some((104 * MS, pt(40.0))));
-        assert!(r.frame(103 * MS).is_none());
+        assert_eq!(r.frame(104 * MS + BEFORE_NS), Some((104 * MS, pt(40.0))));
+        assert!(r.frame(103 * MS + BEFORE_NS).is_none());
     }
 
     #[test]
@@ -221,12 +259,12 @@ mod tests {
         // A frame that went past the newest sample: the sample itself is still to be given at the change.
         r.start(125 * MS, pt(0.0));
         r.push(129 * MS, pt(4.0));
-        assert_eq!(r.frame(131 * MS), Some((131 * MS, pt(6.0))));
+        assert_eq!(r.frame(131 * MS + BEFORE_NS), Some((131 * MS, pt(6.0))));
         assert_eq!(r.flush(), Some((129 * MS, pt(4.0))));
         // A frame exactly on the newest sample: nothing pending.
         r.start(140 * MS, pt(0.0));
         r.push(144 * MS, pt(4.0));
-        assert_eq!(r.frame(144 * MS), Some((144 * MS, pt(4.0))));
+        assert_eq!(r.frame(144 * MS + BEFORE_NS), Some((144 * MS, pt(4.0))));
         assert!(r.flush().is_none());
     }
 }

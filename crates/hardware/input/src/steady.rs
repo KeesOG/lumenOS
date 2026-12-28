@@ -20,6 +20,11 @@ const FAST: f32 = 700.0;
 /// out (a finger that goes down and off at once is followed as reported).
 const WINDOW_NS: u64 = 100_000_000;
 const FULL_NS: u64 = 75_000_000;
+/// A finger that gets further than this in three reports has started off, whatever the last tenth of a second says: a
+/// panel's catch-up (up to 12 units in two reports, one before or after it) does not.
+const OFF: f32 = 13.0;
+/// The newest reports, which say nothing yet about how evenly the panel reports (a catch-up takes two).
+const NEWEST: usize = 2;
 /// A distance behind that is no longer allowed falls by e in this time.
 const CLOSE_S: f32 = 0.05;
 /// Samples kept per finger (100 ms at 240 Hz and some spare) and fingers followed.
@@ -94,32 +99,45 @@ impl Steady {
             let full = f.seen.front().is_some_and(|s| time_ns - s.0 >= FULL_NS) && f.seen.len() >= 3;
             let (lx, ly) =
                 if full { (line(&f.seen, time_ns, |s| s.1), line(&f.seen, time_ns, |s| s.2)) } else { (None, None) };
+            let off = |axis: fn(&(u64, f32, f32)) -> f32| {
+                let from = f.seen.iter().rev().nth(3)?;
+                let (d, t) = (axis(f.seen.back()?) - axis(from), time_ns.saturating_sub(from.0));
+                (d.abs() > OFF * unit && t > 0).then_some(d / (t as f32 / 1e9))
+            };
+            // Then its speed is that of those three reports, and nothing is held back.
+            let (lx, ly) = (off(|s| s.1).map(|v| (v, 0.0)).or(lx), off(|s| s.2).map(|v| (v, 0.0)).or(ly));
             p.x = follow(&mut f.x, p.x, lx, dt, unit);
             p.y = follow(&mut f.y, p.y, ly, dt, unit);
         }
     }
 }
 
-/// The straight line through the samples' `axis` values over time: its slope (pixels per second) and how far
-/// the samples stray from it (the largest above plus the largest below). None when they give no line.
+/// The speed of the samples' `axis` values (pixels per second: the straight line through them), and how far the panel
+/// strays when it reports: the largest distances above and below the line through all but the newest reports, added up.
+/// (Those say nothing yet: a finger that starts off or turns looks like a catch-up at first, and holding it back shows
+/// as a stop and a jump. Only what the panel did before says that it reports in fits.) None when they give no line.
 fn line(seen: &VecDeque<(u64, f32, f32)>, now: u64, axis: impl Fn(&(u64, f32, f32)) -> f32) -> Option<(f32, f32)> {
-    let n = seen.len() as f32;
     // Seconds before now: small numbers, whatever the clock reads.
     let secs = |s: &(u64, f32, f32)| -(now.saturating_sub(s.0) as f32) / 1e9;
-    let (mt, mz) = seen.iter().fold((0.0, 0.0), |m, s| (m.0 + secs(s) / n, m.1 + axis(s) / n));
-    let (num, den) = seen.iter().fold((0.0, 0.0), |a, s| {
-        let t = secs(s) - mt;
-        (a.0 + t * (axis(s) - mz), a.1 + t * t)
+    // Slope, and the middle the line goes through.
+    let fit = |k: usize| {
+        let n = k as f32;
+        let (mt, mz) = seen.iter().take(k).fold((0.0, 0.0), |m, s| (m.0 + secs(s) / n, m.1 + axis(s) / n));
+        let (num, den) = seen.iter().take(k).fold((0.0, 0.0), |a, s| {
+            let t = secs(s) - mt;
+            (a.0 + t * (axis(s) - mz), a.1 + t * t)
+        });
+        (den > 0.0).then_some((num / den, mt, mz))
+    };
+    let (speed, ..) = fit(seen.len())?;
+    let older = seen.len().saturating_sub(NEWEST);
+    let (lo, hi) = fit(older).map_or((0.0, 0.0), |(slope, mt, mz)| {
+        seen.iter().take(older).fold((0.0f32, 0.0f32), |r, s| {
+            let off = axis(s) - (mz + slope * (secs(s) - mt));
+            (r.0.min(off), r.1.max(off))
+        })
     });
-    if den <= 0.0 {
-        return None;
-    }
-    let slope = num / den;
-    let (lo, hi) = seen.iter().fold((0.0f32, 0.0f32), |r, s| {
-        let off = axis(s) - (mz + slope * (secs(s) - mt));
-        (r.0.min(off), r.1.max(off))
-    });
-    (slope.is_finite() && (hi - lo).is_finite()).then_some((slope, hi - lo))
+    (speed.is_finite() && (hi - lo).is_finite()).then_some((speed, hi - lo))
 }
 
 /// One axis after a report at `z`, `dt` seconds after the last: `line` as [`line`] gives it.
@@ -218,6 +236,18 @@ mod tests {
         assert!(o < r / 2.0, "{o} of {r}");
         let behind = raw.iter().zip(&out).map(|(z, at)| (z - at).abs()).fold(0.0f32, f32::max);
         assert!(behind <= BAND * 2.0 + 0.001, "{behind} px behind");
+    }
+
+    /// Real starts after a pause, as the reference phone's panel reported them (2026-12-28), steps in pixels: held back, the
+    /// picture stood still and then jumped 40 pixels.
+    #[test]
+    fn a_finger_that_starts_off_is_not_held_back() {
+        for start in [[0.0, 1.0, 1.0, 9.0, 17.0, 13.0, 13.0, 14.0], [0.0, 1.0, 6.0, 12.0, 11.0, 14.0, 15.0, 17.0]] {
+            let steps: Vec<f32> = [0.0; 14].into_iter().chain(start).collect();
+            let (raw, out) = run(&steps, 2.0);
+            let behind = raw.iter().zip(&out).map(|(z, at)| (z - at).abs()).fold(0.0f32, f32::max);
+            assert!(behind <= 3.0, "{behind} px behind: {out:?}");
+        }
     }
 
     #[test]

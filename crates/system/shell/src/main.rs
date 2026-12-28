@@ -1505,7 +1505,9 @@ fn run(a: Args) -> Result<(), String> {
             }
         }
         // The fingers where they are at this frame's time, between or a little past the panel's own samples.
-        let picture = clock.frame(now, screen.to_next_vsync(), screen.period_ns().unwrap_or(0));
+        let (to_vsync, period) = (screen.to_next_vsync(), screen.period_ns().unwrap_or(0));
+        let after = to_vsync.is_some_and(|to| pacer.after_next(screen.flying(), to, period));
+        let picture = clock.frame(now, to_vsync, period, after);
         if let Some((t, points)) = resample.frame(picture.touch) {
             ui.touch(t, &points);
         }

@@ -463,6 +463,28 @@ Touch to glass as before (31–32 ms), 0 late. Audit (D141): speed: a few intege
 and fingers; a pass that draws nothing is no step (the first version counted them and ran ahead). Security: the display's
 times are only compared and clamped. Better ways: the shell's "late" does not see an app that draws late: open.
 
+### A real finger (2026-12-28, reference phone; 20 s of real use recorded and played back through `input` on the PC)
+The injected swipes above move evenly; a finger starts, turns and pauses, and there the picture stopped and then jumped (up to
+40 px and more). Two causes: `input::steady` took the first reports of a start for a catch-up of the panel's and held them back
+(now only what the panel did before the newest two reports counts, and a finger that got 13 units in three reports has
+started); and the resampler, since the change above, took the 33 to 39 ms a panel is silent at a turn for its rate. Fingers
+are also taken 4 ms before the frame's start: more often between two reports than past the newest.
+Each step of the picture against the finger's own at the best-fitting delay, all 16 phases between panel and screen:
+
+| | behind the finger | steps wrong by over 8 px | rms |
+|---|---|---|---|
+| before 12-28 | 6 ms | 3.9 % | 3.34 px |
+| the vsync clock alone | 7 ms | 3.7 % | 3.29 px |
+| now | 7 ms | 0.8 % | 2.04 px |
+
+On the phone after it, a real finger for 10 s: no picture longer than a period while something moved. The `frames` line now
+counts those whatever the reason; "late" leaves out frames after a pass that drew nothing. Audit (D141): speed: one more line
+through at most 32 samples a report. Flow, security: nothing. Better ways: single steps a
+period off, seen in that same use (17 ms, with no picture shown too long): after a pass that drew nothing a frame is seen a
+period sooner after its start than in a stream, and the clock counted from the sending. It now counts from the vsync a frame
+is seen from (`Pacer::after_next`, `Presenter::flying`), and the `frames` line counts steps off. Host tests only: not yet
+seen with a real finger; two such steps are still there in the start-up light, cause not found.
+
 ### NEON, fourth pass: app icons (D129, `lumicon`, `speedbench` on the phone)
 | | Rust | NEON | gain |
 |---|---|---|---|

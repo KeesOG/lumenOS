@@ -75,10 +75,15 @@ pub struct Run {
     /// When the frame before the last reached the glass, and how long the glass showed each frame.
     glass_before: Option<u64>,
     glass_gap: Part,
+    /// Pictures the glass showed for more than a period, whatever the reason: a finger that pauses, or one the shell
+    /// wrongly took for resting. `late` leaves out those after a pass that drew nothing.
+    long: u32,
     /// How far a step of the picture's time was from how long the glass showed it: 0 is even motion. And what it would
     /// be with the frames' starts for that time.
     uneven: Part,
     uneven_starts: Part,
+    /// Steps more than half a period off: motion that stood still or went twice as far, once.
+    off: u32,
     /// (picture's time, start) of the last two frames.
     times: [Option<(u64, u64)>; 2],
     /// The last frames (gap, held, processor, present wait, GPU; ns), and those up to the run's first late one.
@@ -132,8 +137,11 @@ impl Run {
             let shown_for = self.glass_before.map(|b| on.saturating_sub(b));
             if let Some(g) = shown_for {
                 self.glass_gap.add(g);
+                self.long += u32::from(g > period.saturating_add(period / 2));
                 if let [Some(a), Some(b)] = self.times {
-                    self.uneven.add(b.0.saturating_sub(a.0).abs_diff(g));
+                    let by = b.0.saturating_sub(a.0).abs_diff(g);
+                    self.uneven.add(by);
+                    self.off += u32::from(by > period / 2);
                     self.uneven_starts.add(b.1.saturating_sub(a.1).abs_diff(g));
                 }
             }
@@ -197,7 +205,7 @@ impl Run {
             let still = if r.still > 0 { format!(", {} still", r.still) } else { String::new() };
             format!(
                 "frames   {} in {ms:.0} ms, {} late{still}; ms mean/max: gap {}{pause}, held {}, toolkit {}, draw {}, present {}, gpu {}; \
-                 touch to frame sent: first {first}, then {}; sent to glass {}, on the glass for {}, touch to glass {}; uneven {} (by starts {}); \
+                 touch to frame sent: first {first}, then {}; sent to glass {}, on the glass for {} ({} longer than a period), touch to glass {}; uneven {} ({} steps off; by starts {}); \
                  {} painted{late}",
                 r.frames,
                 r.late,
@@ -210,8 +218,10 @@ impl Run {
                 r.touch.show(),
                 r.glass.show(),
                 r.glass_gap.show(),
+                r.long,
                 r.touch_glass.show(),
                 r.uneven.show(),
+                r.off,
                 r.uneven_starts.show(),
                 r.painted
             )

@@ -406,6 +406,11 @@ impl Screen {
         h.presenter.to_next_vsync()
     }
 
+    /// Whether the last frame is still on its way to the glass (false where the screen cannot tell).
+    pub fn flying(&self) -> bool {
+        matches!(&self.path, Path::Composer(h) if h.presenter.flying())
+    }
+
     /// The display's refresh period (ns), where the screen can tell.
     pub fn period_ns(&self) -> Option<u64> {
         match &self.path {
