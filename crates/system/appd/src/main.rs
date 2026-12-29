@@ -341,6 +341,7 @@ impl Daemon {
             self.count(pid, None);
         }
         let mut all = COUNTED_ALL;
+        let mut hours = self.ledger.by_app();
         let mut out = vec![];
         for e in &self.list {
             let run = self.running.iter().find(|(_, r)| r.id == e.id && !r.ending);
@@ -362,7 +363,7 @@ impl Daemon {
                 app: std::fs::metadata(format!("{DATA}/{}/app.lum", e.id)).map_or(0, |m| m.len()),
                 data,
                 more,
-                hours: self.ledger.of(&e.id),
+                hours: hours.remove(e.id.as_str()).unwrap_or_default(),
             }));
         }
         let count = out.len() as u32;

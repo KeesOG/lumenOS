@@ -15,6 +15,8 @@ Read DESIGN.md, ROADMAP.md or `devices/<id>/HARDWARE.md` only when the task need
   (your reading first, as the recommended option), then act on the answer. Never silently do less, more or other.
 - **Agree before building big things.** New subsystems or design changes: write the options + a recommendation,
   ask the maintainer, record the answer as a decision. Small steps inside an agreed design: just do them.
+- **The SDK grows with the system (D88, whole project).** A part, look or ability made for one of our apps or for a system
+  screen is offered to every app through the SDK in the same task, ready-made and as a way to do it yourself.
 - **Ground up (D14).** System code is ours: no crates in shipped code. Dev-only tools (xtask, tests, simulator
   window glue) may use crates. Complex apps (a browser) may use open source.
 - **No Android in the OS (D63).** No Android program, service, tool or shell runs on the phone: not at boot, not in

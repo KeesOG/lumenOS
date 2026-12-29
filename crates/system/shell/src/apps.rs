@@ -125,13 +125,29 @@ fn spans(now: i64, east: i32, week: bool) -> Vec<Span> {
     (0..DAYS).rev().map(|n| today - n).map(|d| Span(first(d), first(d + 1).saturating_sub(1))).collect()
 }
 
-fn bars<'a>(apps: impl Iterator<Item = &'a AppUse> + Clone, spans: &[Span]) -> Bars {
-    let of = |s: &Span| {
-        let mut sum = Use::default();
-        apps.clone().flat_map(|a| &a.hours).filter(|h| (s.0..=s.1).contains(&h.0)).for_each(|h| sum.add(&h.1));
-        (*s, sum)
+/// Every app's hours put in their bars, each looked at once.
+fn bars<'a>(apps: impl Iterator<Item = &'a AppUse>, spans: &[Span]) -> Bars {
+    let mut all: Vec<_> = spans.iter().map(|s| (*s, Use::default())).collect();
+    for (h, u) in apps.flat_map(|a| &a.hours) {
+        // The bars follow each other in time.
+        if let Some((s, sum)) = all.get_mut(spans.partition_point(|s| s.1 < *h))
+            && s.0 <= *h
+        {
+            sum.add(u);
+        }
+    }
+    Bars { all }
+}
+
+/// What one app used in the bar picked, or in all of them.
+fn in_all(a: &AppUse, spans: &[Span], pick: Option<usize>) -> Use {
+    let mut sum = Use::default();
+    let (Some(from), Some(to)) = (spans.get(pick.unwrap_or(0)), spans.get(pick.unwrap_or(spans.len().max(1) - 1)))
+    else {
+        return sum;
     };
-    Bars { all: spans.iter().map(of).collect() }
+    a.hours.iter().filter(|(h, _)| (from.0..=to.1).contains(h)).for_each(|(_, u)| sum.add(u));
+    sum
 }
 
 impl Bars {
@@ -473,10 +489,7 @@ impl Home {
             column(vec![words]).cross(Cross::Stretch).padding_each(10.0, 8.0, 10.0, 8.0).key(k)
         };
         if one.is_none() {
-            let of = |a: &AppUse| {
-                let u = bars(std::iter::once(a), &spans).sum(look.bar);
-                part(&u, look.seen)
-            };
+            let of = |a: &AppUse| part(&in_all(a, &spans, look.bar), look.seen);
             let mut ran: Vec<_> =
                 all.iter().enumerate().map(|(i, a)| (i, a, of(a))).filter(|x| x.2 != (0, 0)).collect();
             ran.sort_by_key(|x| std::cmp::Reverse(x.2));
@@ -638,6 +651,28 @@ mod tests {
             assert!(spans(now, east, true).windows(2).all(|w| w[0].1 + 1 == w[1].0), "{east}");
         }
         assert_eq!(spans(0, -3600, true).len(), 7, "a clock at 1970");
+    }
+
+    #[test]
+    fn every_hour_counts_once_and_an_apps_part_is_its_share_of_the_bar() {
+        let now = 1_800_000_000;
+        let all = fake(&["a", "b", "c"], now);
+        for (east, week) in [(0, false), (0, true), (20_700, true)] {
+            let spans = spans(now, east, week);
+            let b = bars(all.iter(), &spans);
+            for (i, s) in spans.iter().enumerate() {
+                let mut plain = Use::default();
+                all.iter().flat_map(|a| &a.hours).filter(|h| (s.0..=s.1).contains(&h.0)).for_each(|h| plain.add(&h.1));
+                assert_eq!(b.all[i].1, plain);
+                let mut parts = Use::default();
+                all.iter().for_each(|a| parts.add(&in_all(a, &spans, Some(i))));
+                assert_eq!(parts, plain);
+            }
+            let mut parts = Use::default();
+            all.iter().for_each(|a| parts.add(&in_all(a, &spans, None)));
+            assert_eq!(parts, b.sum(None));
+            assert_eq!(in_all(&all[0], &spans, Some(99)), Use::default());
+        }
     }
 
     #[test]

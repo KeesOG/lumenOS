@@ -118,6 +118,22 @@ pub enum Page {
 }
 
 impl Page {
+    /// A number of its own for each page (an app's page is one whatever the app: Back and another app are taps apart).
+    fn place(&self) -> u64 {
+        match self {
+            Page::Main => 0,
+            Page::ChangePin { .. } => 1,
+            Page::DevPin => 2,
+            Page::Developer => 3,
+            Page::About => 4,
+            Page::Place { .. } => 5,
+            Page::Health => 6,
+            Page::HealthItem(_) => 7,
+            Page::Apps => 8,
+            Page::App(_) => 9,
+        }
+    }
+
     /// Which page it is, for tests.
     #[cfg(test)]
     pub(crate) fn clone_kind(&self) -> &'static str {
@@ -179,6 +195,8 @@ pub const LOCK_PAD: u64 = 5100;
 pub const SETTINGS: u64 = 5200;
 pub const SETTINGS_PAD: u64 = 5300;
 pub const SETTINGS_ROW: u64 = 5400;
+/// Each page, by [`Page::place`].
+pub const SETTINGS_PAGE: u64 = 5250;
 /// The Place page: its field, its keyboard's sheet, its list, then a row per city found.
 pub const PLACE: u64 = 5450;
 /// The most cities shown for what is typed.
@@ -995,9 +1013,13 @@ impl Home {
             Page::Apps => items.extend(self.apps_page(&s.apps)),
             Page::App(id) => items.extend(self.app_page(id, &s.apps)),
         }
-        let page = column(items).spacing(st.space(Space::M)).cross(Cross::Stretch);
+        // A page is one view of its own, title and all: it comes and goes whole. (Loose beside each other, each row would
+        // fade in when its own picture is ready, one after another through the page that goes.)
+        let page = column(items).spacing(st.space(Space::M)).cross(Cross::Stretch).grow(1.0);
+        let page = page.key(SETTINGS_PAGE + s.page.place());
         let Page::Place { text: typed, keyboard } = &s.page else {
-            return page.padding_each(18.0, 52.0, 18.0, 24.0).on_tap(Msg::Ignore).key(SETTINGS);
+            let all = column(vec![page]).cross(Cross::Stretch).padding_each(18.0, 52.0, 18.0, 24.0);
+            return all.on_tap(Msg::Ignore).key(SETTINGS);
         };
         // The keyboard on its own raised sheet, as everywhere in the system; Enter takes the first city found.
         let ready = !place::search(typed, 1).is_empty();
@@ -1007,10 +1029,8 @@ impl Home {
             .padding_each(0.0, 10.0, 0.0, 10.0)
             .fill(st.color(Role::SurfaceRaised), st.radius(Radius::Xl), st.elevation(style::Elevation::High))
             .key(PLACE + 1);
-        column(vec![page.padding_each(18.0, 52.0, 18.0, 12.0).grow(1.0).key(PLACE + 4), sheet])
-            .cross(Cross::Stretch)
-            .on_tap(Msg::Ignore)
-            .key(SETTINGS)
+        let page = page.padding_each(18.0, 52.0, 18.0, 12.0);
+        column(vec![page, sheet]).cross(Cross::Stretch).on_tap(Msg::Ignore).key(SETTINGS)
     }
 
     /// A key of the Place page's keyboard: false when that page is not open (the key is another's).

@@ -392,6 +392,38 @@ pub fn tabs<M>(names: &[&str], used: usize, m: impl Fn(usize) -> M) -> View<M> {
     bar.padding(6.0).fill(Role::Bar, Radius::Full)
 }
 
+/// A few choices side by side, the one in use lit: which part of a page, which period of a chart. `m` says what a tap on
+/// choice `i` means. (The parts of a whole app go in [`tabs`].)
+pub fn choices<M>(names: &[&str], used: usize, m: impl Fn(usize) -> M) -> View<M> {
+    let one = |(i, name): (usize, &&str)| {
+        let word = text(*name).style(TextRole::Subheading).align(Align::Center);
+        let v = |ink| column(vec![word.color(ink)]).cross(Cross::Stretch).main(Main::Center).grow(1.0).on_tap(m(i));
+        match i == used {
+            true => v(Role::OnAccentSoft).fill(Role::AccentSoft, Radius::Full),
+            false => v(Role::OnSurface),
+        }
+    };
+    let all = row(names.iter().enumerate().map(one).collect()).cross(Cross::Stretch);
+    all.height(Size::Fixed(56.0)).padding(4.0).spacing(4.0).fill(Role::Veil, Radius::Full)
+}
+
+/// A bar chart `high` units high: a bar for each value, the highest as high as the chart, one of nothing a mark on the
+/// ground line. With a bar `picked` the others step back; `m` says what a tap on bar `i` (anywhere above or on it)
+/// means. The system's own charts (Settings, Activity) look the same.
+pub fn chart<M>(values: &[f32], picked: Option<usize>, high: f32, m: impl Fn(usize) -> M) -> View<M> {
+    let value = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let most = values.iter().copied().map(value).fold(0.0, f32::max);
+    let bar = |(i, v): (usize, &f32)| {
+        let (v, back) = (value(*v), picked.is_some_and(|p| p != i));
+        let tall = if v > 0.0 { (high * v / most).clamp(9.0_f32.min(high), high) } else { 3.0 };
+        let lit = row(vec![]).height(Size::Fixed(tall));
+        let lit = lit.fill(if v > 0.0 { Role::Accent } else { Role::OnSurfaceFaint }, Radius::Xs);
+        let lit = lit.opacity(if back { 0.35 } else { 1.0 });
+        column(vec![spacer(), lit]).cross(Cross::Stretch).padding_each(1.5, 0.0, 1.5, 0.0).grow(1.0).on_tap(m(i))
+    };
+    row(values.iter().enumerate().map(bar).collect()).cross(Cross::Stretch).height(Size::Fixed(high + 16.0))
+}
+
 impl<M> View<M> {
     fn with(mut self, children: Vec<View<M>>) -> Self {
         self.children = children;
@@ -1121,6 +1153,24 @@ mod tests {
         let st = style::Theme::default().resolve(&style::Choices::default(), None);
         let ratio = st.text(TextRole::Subheading).size / st.text(TextRole::Title).size;
         assert!((SMALLER - ratio).abs() < 0.01, "{ratio}");
+    }
+
+    #[test]
+    fn choices_light_the_one_in_use_and_a_chart_takes_any_numbers() {
+        let c = choices(&["Day", "Week"], 1, |i| i as u8);
+        assert!(c.children[0].props.fill.is_none() && c.children[1].props.fill.is_some());
+        let high = |v: &View<u8>, i: usize| v.children[i].children[1].props.layout.height;
+        let v = chart(&[0.0, 5.0, 10.0, f32::NAN, -3.0, 0.001], Some(2), 100.0, |i| i as u8);
+        assert_eq!([0, 1, 2, 3, 4, 5].map(|i| high(&v, i)), [3.0, 50.0, 100.0, 3.0, 3.0, 9.0]);
+        assert_eq!([1, 2].map(|i| v.children[i].children[1].props.look.0), [0.35, 1.0]);
+        for odd in [&[][..], &[0.0], &[f32::INFINITY, 1.0]] {
+            chart(odd, Some(9), 4.0, |i| i as u8);
+        }
+        // Another bar picked: two looks change, nothing is made anew.
+        let (mut s, mut t) = (Screen::default(), Tree::new());
+        edits(&mut s, &mut t, chart(&[1.0, 2.0, 3.0], Some(0), 100.0, |i| i as u8));
+        let turn = edits(&mut s, &mut t, chart(&[1.0, 2.0, 3.0], Some(1), 100.0, |i| i as u8));
+        assert!(turn.len() == 2 && turn.iter().all(|e| e.starts_with("look")), "{turn:?}");
     }
 
     #[test]

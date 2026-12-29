@@ -79,9 +79,12 @@ impl Ledger {
     /// Drops what is older than is kept, or from a time that is not yet (the clock was wrong then).
     fn trim(&mut self, now: u64) {
         let hour = u32::try_from(now.checked_div(HOUR).unwrap_or(0)).unwrap_or(u32::MAX);
-        self.0.retain(|k, _| k.0 > hour.saturating_sub(KEPT) && k.0 <= hour.saturating_add(1));
-        while self.0.len() > MOST {
+        // Kept by the hour: only what goes is looked at.
+        while self.0.first_key_value().is_some_and(|(k, _)| k.0 <= hour.saturating_sub(KEPT)) || self.0.len() > MOST {
             self.0.pop_first();
+        }
+        while self.0.last_key_value().is_some_and(|(k, _)| k.0 > hour.saturating_add(1)) {
+            self.0.pop_last();
         }
     }
 
@@ -90,9 +93,13 @@ impl Ledger {
         self.0.retain(|k, _| k.1 != id);
     }
 
-    /// App `id`'s hours as [`hours`] reads them.
-    pub fn of(&self, id: &str) -> String {
-        self.0.iter().filter(|(k, _)| k.1 == id).map(|(k, u)| format!("{} {}\n", k.0, u.words())).collect()
+    /// Each app's hours as [`hours`] reads them, by its id.
+    pub fn by_app(&self) -> BTreeMap<&str, String> {
+        let mut all: BTreeMap<&str, String> = BTreeMap::new();
+        for ((hour, id), u) in &self.0 {
+            all.entry(id).or_default().push_str(&format!("{hour} {}\n", u.words()));
+        }
+        all
     }
 
     /// The file: a line per app and hour.
@@ -125,6 +132,12 @@ pub fn hours(text: &str) -> Vec<(u32, Use)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Ledger {
+        fn of(&self, id: &str) -> String {
+            self.by_app().remove(id).unwrap_or_default()
+        }
+    }
 
     #[test]
     fn a_run_is_split_over_the_hours_it_was_in() {

@@ -1,4 +1,4 @@
-//! The four parts of D126 in one small app: a large title that folds into a glass bar, a glass tab bar, a sheet that opens
+//! The parts of D126 in one small app, with choices and a chart under its second tab: a large title that folds into a glass bar, a glass tab bar, a sheet that opens
 //! out of its button, a menu on a long press. `cargo build -p lumenapp --example parts`, then on the PC
 //! `cargo run -p shell --features dev -- --host --app Notes=target/debug/examples/parts`.
 
@@ -13,6 +13,8 @@ enum Do {
     Add,
     Double(u64),
     Remove(u64),
+    Week(usize),
+    Bar(usize),
 }
 
 struct Notes {
@@ -21,6 +23,8 @@ struct Notes {
     menu: Option<u64>,
     notes: Vec<u64>,
     next: u64,
+    week: usize,
+    bar: Option<usize>,
 }
 
 /// The button that opens the sheet, as a thing; the notes are 1, 2, 3…
@@ -38,9 +42,21 @@ impl App for Notes {
     type Msg = Do;
 
     fn view(&self, _room: (f32, f32)) -> View<Do> {
-        let foot = tabs(&["All", "Pinned", "Bin"], self.tab, Do::Tab);
+        let foot = tabs(&["All", "Written", "Bin"], self.tab, Do::Tab);
         let content = match self.tab {
             0 => self.notes.iter().map(|&i| note(i).key(i).morph(i).on_long(Do::Menu(Some(i)))).collect(),
+            1 => {
+                let days = [[3.0, 1.0, 0.0, 6.0, 2.0, 4.0, 5.0], [1.0, 0.0, 2.0, 2.0, 7.0, 0.0, 3.0]][self.week];
+                let words = match self.bar {
+                    Some(b) => format!("{} notes on day {}", days[b], b + 1),
+                    None => format!("{} notes in the week", days.iter().sum::<f32>()),
+                };
+                let chart = column(vec![text(words), chart(&days, self.bar, 104.0, Do::Bar)]);
+                vec![
+                    choices(&["This week", "Last week"], self.week, Do::Week).key(1 << 41),
+                    chart.spacing(8.0).padding(16.0).fill(Role::Surface, Radius::L).key(1 << 42),
+                ]
+            }
             _ => vec![text("Nothing here yet").color(Role::OnSurfaceDim).key(1 << 40)],
         };
         let new = text("New").style(TextRole::Subheading).align(Align::Center);
@@ -61,6 +77,8 @@ impl App for Notes {
     fn update(&mut self, m: Do, _: &mut Sys) -> std::io::Result<()> {
         match m {
             Do::Tab(i) => self.tab = i,
+            Do::Week(i) => (self.week, self.bar) = (i, None),
+            Do::Bar(i) => self.bar = (self.bar != Some(i)).then_some(i),
             Do::Sheet(open) => self.sheet = open,
             Do::Menu(i) => self.menu = i,
             Do::Add => {
@@ -82,5 +100,7 @@ impl App for Notes {
 }
 
 pub fn main() {
-    lumenapp::kit::main("notes", Notes { tab: 0, sheet: false, menu: None, notes: (1..21).collect(), next: 21 });
+    let notes = (1..21).collect();
+    let n = Notes { tab: 0, sheet: false, menu: None, notes, next: 21, week: 0, bar: None };
+    lumenapp::kit::main("notes", n);
 }
