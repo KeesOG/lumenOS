@@ -1,19 +1,23 @@
 //! Messages: an installed app (A3) on the app kit (D125). The conversations (none until the telephony service runs,
-//! M4) and a new message: who to, from a number pad. Typing the text needs a keyboard for apps (the app protocol has
-//! no text field yet); until then the compose screen says so.
+//! M4) and a new message: who to and its text, both typed on the system's keyboard.
 
 use lumenapp::kit::*;
-use lumenapp::{Align, Radius, Role};
+use lumenapp::{Align, Enter, Radius, Role, TextRole};
 
-const PAD: [[&str; 3]; 4] = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["+", "0", "#"]];
-const MAX: usize = 24;
+/// Most bytes of a phone number.
+const MAX: u32 = 24;
 /// The new message as a thing: its button and its page.
 const NEW: u64 = 1;
+const TO: u64 = 2;
+const TEXT: u64 = 3;
 
 /// A new message being written.
 #[derive(Default)]
 struct New {
     to: String,
+    text: String,
+    /// The keyboard goes on to the text.
+    next: bool,
     sent: bool,
 }
 
@@ -23,13 +27,13 @@ struct Messages {
     new: Option<New>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Msg {
     New,
     Cancel,
-    Delete,
+    To(Typed),
+    Text(Typed),
     Send,
-    Key(&'static str),
 }
 
 /// A row 56 units high, its cells side by side.
@@ -51,37 +55,22 @@ fn list() -> Vec<View<Msg>> {
     vec![empty, main_button("New message", Msg::New).morph(NEW)]
 }
 
-/// A new message: who to (the number pad), the text (not yet: no keyboard for apps), send.
+/// A new message: who to, the text over all the room there is, send.
 fn compose(new: &New) -> Vec<View<Msg>> {
-    let number = match new.to.as_str() {
-        "" => text("a phone number").color(Role::OnSurfaceFaint),
-        to => text(to),
-    };
-    let delete = column(vec![text("Delete").text_size(15.0).bold()]);
-    let to = row(vec![
-        text("To").text_size(17.0).color(Role::OnSurfaceDim).bold(),
-        number.text_size(20.0).width(Size::Grow(1.0)),
-        delete.cross(Cross::Center).main(Main::Center).size(80.0, 60.0).on_tap(Msg::Delete),
-    ]);
-    let to = to.cross(Cross::Center).height(Size::Fixed(60.0)).spacing(12.0).padding_each(18.0, 0.0, 12.0, 0.0);
-    let hint = match new.sent {
-        true => line("No mobile network service yet: texts come next", 15.0, Role::OnSurfaceDim),
-        false => line("Typing a message needs the keyboard for apps: it comes with texting.", 15.0, Role::OnSurfaceDim),
-    };
-    let body = column(vec![hint]).main(Main::Center).padding_each(18.0, 12.0, 18.0, 12.0).grow(1.0);
-    let key = |k: &&'static str| {
-        let face = column(vec![text(*k).text_size(26.0)]).cross(Cross::Center).main(Main::Center);
-        face.grow(1.0).fill(Role::Veil, Radius::M).on_tap(Msg::Key(k))
-    };
-    let pad = column(PAD.iter().map(|keys| band(keys.iter().map(key).collect())).collect());
+    let to = field(&new.to, "Phone number", Msg::To).digits().enter(Enter::Next).limit(MAX).focus(!new.next).key(TO);
+    let words = field(&new.text, "Message", Msg::Text).many().focus(new.next).key(TEXT);
     let share = Size::Grow(1.0);
-    let send = main_button("Send", Msg::Send).disabled(new.to.is_empty()).width(share);
-    vec![
-        to.fill(Role::Surface, Radius::L),
-        body.fill(Role::Surface, Radius::L),
-        pad.spacing(10.0).padding(14.0).fill(Role::Surface, Radius::Xl),
+    let send = main_button("Send", Msg::Send).disabled(new.to.is_empty() || new.text.is_empty()).width(share);
+    let mut all = vec![
+        text("New message").style(TextRole::Heading),
+        to,
+        column(vec![words]).scroll().grow(1.0),
         band(vec![button("Cancel", Msg::Cancel).width(share), send]),
-    ]
+    ];
+    if new.sent {
+        all.insert(3, line("Not sent: there is no mobile network service yet", 15.0, Role::OnSurfaceDim));
+    }
+    all
 }
 
 impl App for Messages {
@@ -102,14 +91,8 @@ impl App for Messages {
             (Msg::New, _) => self.new = Some(New::default()),
             (Msg::Cancel, _) => self.new = None,
             (Msg::Send, Some(new)) => new.sent = true,
-            (Msg::Delete, Some(new)) => {
-                new.to.pop();
-                new.sent = false;
-            }
-            (Msg::Key(k), Some(new)) if new.to.len() < MAX => {
-                new.to.push_str(k);
-                new.sent = false;
-            }
+            (Msg::To(t), Some(new)) => (new.to, new.next, new.sent) = (t.text, t.enter, false),
+            (Msg::Text(t), Some(new)) => (new.text, new.sent) = (t.text, false),
             _ => {}
         }
         Ok(())

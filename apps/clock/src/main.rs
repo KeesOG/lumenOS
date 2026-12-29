@@ -2,8 +2,8 @@
 //! ring: the system keeps the time and rings, with the app closed too.
 
 use lumenapp::kit::*;
-use lumenapp::place::{City, cities};
-use lumenapp::{Align, Card, Count, Event, Radius, Role, TextRole, When};
+use lumenapp::place::{self, City, cities};
+use lumenapp::{Align, Card, Count, Enter, Event, Radius, Role, TextRole, When};
 use std::io;
 
 const DAY: i64 = 86_400;
@@ -22,6 +22,9 @@ const BED: u32 = 2001;
 /// Things that open into pages ([`View::morph`]).
 const NEW: u64 = 1;
 const SLEEP: u64 = 2;
+/// The field for a city's name, and how many are shown for what is typed.
+const FIND: u64 = 4;
+const FOUND: usize = 30;
 const ADD_CITY: u64 = 3;
 const ROW: u64 = 100;
 
@@ -68,8 +71,8 @@ struct Edit {
 enum Page {
     Alarm(Edit),
     Sleep(Edit),
-    /// Adding a city: its first letter, once chosen.
-    City(Option<char>),
+    /// Adding a city: what is typed of its name.
+    City(String),
 }
 
 struct Clock {
@@ -108,7 +111,7 @@ enum Msg {
     /// This many minutes of sleep more or less.
     SleepLength(i16),
     AddCity,
-    Letter(char),
+    Find(Typed),
     City(usize),
     RemoveCity(usize),
     Quick(u32),
@@ -494,38 +497,19 @@ impl Clock {
         row(vec![step("−", -30), words.grow(1.0), step("+", 30)]).cross(Cross::Center).spacing(8.0)
     }
 
-    fn city_page(&self, letter: Option<char>) -> Vec<View<Msg>> {
-        let mut all = vec![text("Add a city").style(TextRole::Heading)];
-        match letter {
-            None => {
-                all.push(Clock::note("Its first letter"));
-                let letters: Vec<char> = ('A'..='Z').collect();
-                for line in letters.chunks(5) {
-                    let mut keys: Vec<View<Msg>> = line
-                        .iter()
-                        .map(|c| {
-                            let v = column(vec![text(c.to_string()).text_size(22.0).align(Align::Center)]).grow(1.0);
-                            let v = v.main(Main::Center).cross(Cross::Stretch);
-                            let any = cities().any(|x| x.name.starts_with(*c));
-                            v.fill(Role::Veil, Radius::M).disabled(!any).on_tap(Msg::Letter(*c))
-                        })
-                        .collect();
-                    keys.resize_with(5, spacer);
-                    all.push(row(keys).cross(Cross::Stretch).height(Size::Fixed(56.0)).spacing(8.0));
-                }
-                all.push(spacer());
-            }
-            Some(l) => {
-                let found = cities().enumerate().filter(|(_, c)| c.name.starts_with(l));
-                let rows = found.map(|(i, c)| {
-                    let words = column(vec![text(c.name).style(TextRole::Subheading), Clock::note(c.country)]);
-                    words.padding_each(18.0, 10.0, 18.0, 10.0).fill(Role::Veil, Radius::M).on_tap(Msg::City(i))
-                });
-                all.push(column(rows.collect()).spacing(8.0).scroll().grow(1.0));
-            }
-        }
-        all.push(button("Cancel", Msg::Close));
-        all
+    fn city_page(&self, name: &str) -> Vec<View<Msg>> {
+        let find = field(name, "Name of a city", Msg::Find).enter(Enter::Add).limit(40).focus(true).key(FIND);
+        let rows = place::search(name, FOUND).into_iter().filter_map(|c| {
+            let i = cities().position(|x| x.name == c.name && x.country == c.country)?;
+            let words = column(vec![text(c.name).style(TextRole::Subheading), Clock::note(c.country)]);
+            Some(words.padding_each(18.0, 10.0, 18.0, 10.0).fill(Role::Veil, Radius::M).on_tap(Msg::City(i)))
+        });
+        vec![
+            text("Add a city").style(TextRole::Heading),
+            find,
+            column(rows.collect()).spacing(8.0).scroll().grow(1.0),
+            button("Cancel", Msg::Close),
+        ]
     }
 
     /// What is kept: a line each, read back by [`Clock::read`].
@@ -603,7 +587,7 @@ impl App for Clock {
                     (self.time_page(e, title, gone.into_iter().collect()), e.id.map_or(NEW, |i| ROW + u64::from(i)))
                 }
                 Page::Sleep(e) => (self.time_page(e, "Wake up at", vec![self.sleep_length()]), SLEEP),
-                Page::City(l) => (self.city_page(*l), ADD_CITY),
+                Page::City(name) => (self.city_page(name), ADD_CITY),
             };
             let page = column(parts).spacing(12.0).padding(16.0).grow(1.0);
             open.push(page.fill(Role::Bar, Radius::Xl).morph(thing));
@@ -686,8 +670,14 @@ impl App for Clock {
                     self.ring_bed(sys)?;
                 }
             }
-            Msg::AddCity => self.page = Some(Page::City(None)),
-            Msg::Letter(l) => self.page = Some(Page::City(Some(l))),
+            Msg::AddCity => self.page = Some(Page::City(String::new())),
+            Msg::Find(t) => {
+                let first = place::search(&t.text, 1).first().copied().filter(|_| t.enter);
+                match first.and_then(|c| cities().position(|x| x.name == c.name && x.country == c.country)) {
+                    Some(i) => return self.update(Msg::City(i), sys),
+                    None => self.page = Some(Page::City(t.text)),
+                }
+            }
             Msg::City(i) => {
                 if let Some(c) = cities().nth(i).filter(|c| !self.cities.contains(c)) {
                     self.cities.push(c);
@@ -820,7 +810,7 @@ mod tests {
         c.alarms.push(Alarm { id: 1, minute: 450, days: 0, on: true, at: 1_798_416_100 });
         c.cities.extend(cities().take(1));
         let edit = Edit { id: Some(1), digits: vec![2, 7], days: 5 };
-        let all = [None, Some(Page::Alarm(edit.clone())), Some(Page::Sleep(edit)), Some(Page::City(Some('A')))];
+        let all = [None, Some(Page::Alarm(edit.clone())), Some(Page::Sleep(edit)), Some(Page::City("a".into()))];
         for page in all {
             c.page = page;
             for tab in 0..4 {

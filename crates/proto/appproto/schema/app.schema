@@ -173,6 +173,27 @@ message 21 Alarm app {
     5 days: u8          # bit 0 Monday ... bit 6 Sunday
     6 quiet: bool       # a reminder: felt once, and not again when nobody answers
 }
+# The node is a text field: the system draws its text, cursor and keyboard, and says what the text became (Typed). How the
+# text looks is the node's Label (its words are not drawn); the box is its Fill and Layout. `seen` is the `seq` of the last
+# Typed the app has had for the node: a `text` sent before it saw newer typing is left out, so a slow app never undoes
+# a key. `focus` going from false to true opens the keyboard on it, back to false puts it away.
+message 22 Field app {
+    1 id: u32
+    2 text: string
+    3 hint: string      # shown faint while there is no text
+    4 many: bool        # more lines than one: Enter begins a new one
+    5 enter: u8         # the word on Enter: 0 done, 1 next, 2 search, 3 send, 4 go, 5 add
+    6 limit: u32        # most bytes of text (0, or more than the system's: the system's, 16384)
+    7 focus: bool
+    8 seen: u32
+    9 secret: bool      # drawn as dots; not to be copied
+    10 digits: bool     # the keyboard opens on its numbers
+}
+# The keyboard for an app that draws its own text: each key comes as a Key.
+message 23 Keys app {
+    1 on: bool
+    2 enter: u8         # as Field's
+}
 
 # ---- from the system ----
 message 64 Welcome system {
@@ -230,4 +251,16 @@ message 73 AlarmsMay system {
 # The owner's clock is this many seconds ahead of UTC from now on: they moved, or summer time began or ended.
 message 74 Zone system {
     1 east: i32
+}
+# The text of a Field is this now.
+message 75 Typed system {
+    1 id: u32
+    2 text: string
+    3 seq: u32
+    4 enter: bool       # and Enter was tapped (not when `many`)
+}
+# A key of the keyboard Keys asked for.
+message 76 Key system {
+    1 kind: u8          # 0 `text` was typed or pasted, 1 the letter before goes, 2 Enter, 3 the keyboard was put away
+    2 text: string
 }

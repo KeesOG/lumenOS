@@ -63,6 +63,9 @@ struct Item<M> {
     on_tap: Option<M>,
     on_hold: Option<M>,
     on_long: Option<M>,
+    on_text: Option<view::OnText<M>>,
+    on_grip: Option<view::OnGrip<M>>,
+    show: Option<u64>,
     near: Option<u64>,
     fold: Option<Folded>,
     on_drag: Option<OnDrag<M>>,
@@ -168,6 +171,8 @@ struct Scrolling {
 enum Target<M> {
     App(OnDrag<M>, u64),
     Scroll(u64, Option<f32>),
+    /// A grip in a text: that text's path, where the finger went down, and from there the middle of the grip's place.
+    Grip(view::OnGrip<M>, u64, [f32; 2]),
 }
 
 /// What a layer is doing: its springs (centre x/y, width, height, opacity, scale). Labels don't animate their size
@@ -411,6 +416,8 @@ pub struct Ui<A: App> {
     fresh: HashMap<(u64, Role), Fresh>,
     /// What a resting finger sends ([`View::on_hold`]), when next (s), and whether it has sent it yet.
     hold: Option<(A::Msg, f64, bool)>,
+    /// What was asked to be in sight, with its number then ([`View::show`]).
+    shown: Vec<(u64, u64)>,
     /// What a long press sends ([`View::on_long`]), and when (s).
     long: Option<(A::Msg, f64)>,
     /// What has happened since [`Ui::take_feel`] that is felt (D124): the heaviest of it.
@@ -484,6 +491,7 @@ impl<A: App> Ui<A> {
             ghosts: HashMap::default(),
             fresh: HashMap::default(),
             hold: None,
+            shown: vec![],
             long: None,
             feel: None,
         }
@@ -625,6 +633,57 @@ impl<A: App> Ui<A> {
         Some(Rect::new(it.centre[0] - w * 0.5, it.centre[1] - h * 0.5, w, h))
     }
 
+    /// Where the view with `key` shows now: its target frame, moved by what it scrolls in.
+    fn seen(&self, it: &Item<A::Msg>) -> Rect {
+        let o = it.under.and_then(|p| self.scroll_fx(self.now).get(&p).map(|f| f.0)).unwrap_or([0.0; 2]);
+        let (w, h) = (it.size[0] * it.scale, it.size[1] * it.scale);
+        Rect::new(it.centre[0] - w * 0.5 + o[0], it.centre[1] - h * 0.5 + o[1], w, h)
+    }
+
+    /// The byte of the text of `it` that a finger at (x, y) on the screen means.
+    fn char_in(&self, it: &Item<A::Msg>, x: f32, y: f32) -> usize {
+        let Some((label, r)) = it.label.as_ref() else { return 0 };
+        let (on, k) = (self.seen(it), it.scale.max(0.01));
+        // (The text's own box in the view: its padding.)
+        let (x, y) = ((x - on.x) / k - r.x - it.size[0] * 0.5, (y - on.y) / k - r.y - it.size[1] * 0.5);
+        let lay = text::layout(&label.font.0, &label.text, label.size * self.unit, r.w);
+        let n = (y / lay.line_height.max(1.0)).max(0.0) as usize;
+        let line = lay.lines.get(n.min(lay.lines.len().saturating_sub(1)));
+        lay.at(x - line.map_or(0.0, |l| layout::lead(label.align, l.width, r.w)), y)
+    }
+
+    /// The text a grip is in, and where the middle of the grip's place in it is from the finger at (x, y).
+    fn gripped(&self, it: &Item<A::Msg>, x: f32, y: f32) -> Option<(u64, [f32; 2])> {
+        let of = |p: &u64| self.items.iter().find(|i| i.path == *p);
+        let n = it.line.iter().rposition(|p| of(p).is_some_and(|i| i.label.is_some()))?;
+        let place = self.seen(it.line.get(n + 1).and_then(of)?);
+        Some((*it.line.get(n)?, [place.x + place.w * 0.5 - x, place.y + place.h * 0.5 - y]))
+    }
+
+    /// Scrolls what `items` ask to be kept in sight to where it shows.
+    fn keep_in_sight(&mut self, items: &[Item<A::Msg>], t: f64) {
+        let mut shown = vec![];
+        for it in items {
+            let Some(n) = it.show else { continue };
+            shown.push((it.path, n));
+            if self.shown.contains(&(it.path, n)) {
+                continue;
+            }
+            let Some(page) = it.under.and_then(|p| items.iter().find(|i| i.path == p)) else { continue };
+            let Some(s) = self.scrolls.get_mut(&page.path).filter(|s| s.axis == 1) else { continue };
+            // Where it is in the content, with some room above and below; its top wins where both do not fit.
+            let (half, edge) = (it.size[1] * it.scale * 0.5 + SIGHT * self.unit, page.size[1] * page.scale * 0.5);
+            let mid = it.centre[1] - (page.centre[1] - edge);
+            let at = s.s.at(t).0;
+            let to = at.max(mid + half - edge * 2.0).min(mid - half).clamp(0.0, s.s.max);
+            if (to - at).abs() >= 1.0 {
+                s.s.go(to, t);
+                self.scrolled = true;
+            }
+        }
+        self.shown = shown;
+    }
+
     /// A finger is down and moving: what is drawn follows it, and a frame is the better the later it starts
     /// (it shows the finger nearer to where it is). Not so for a finger that only presses, or for motion nobody
     /// holds: the frame after a tap may build a whole page.
@@ -662,17 +721,26 @@ impl<A: App> Ui<A> {
                     let items = &self.items;
                     let hit: Vec<&Item<A::Msg>> = self.hit(x, y).into_iter().filter_map(|i| items.get(i)).collect();
                     // The innermost view that takes the tap; a disabled one takes it and does nothing with it.
-                    let tapped = hit.iter().rev().find(|it| it.inert || it.on_tap.is_some()).copied();
+                    let tapped =
+                        hit.iter().rev().find(|it| it.inert || it.on_tap.is_some() || it.on_text.is_some()).copied();
                     let tapped = tapped.filter(|it| !it.inert);
-                    self.tap = tapped.and_then(|it| it.on_tap.clone());
+                    // (A text says which of its characters it was.)
+                    let on_text = |it: &Item<A::Msg>, p| it.on_text.as_ref().map(|f| f(self.char_in(it, x, y), p));
+                    let tap = tapped.and_then(|it| on_text(it, view::Press::Tap).or_else(|| it.on_tap.clone()));
                     let held = hit.iter().rev().find(|it| it.inert || it.on_hold.is_some());
                     let held = held.filter(|it| !it.inert).and_then(|it| it.on_hold.clone());
+                    let long = hit.iter().rev().find(|it| it.inert || it.on_long.is_some() || it.on_text.is_some());
+                    let long = long.filter(|it| !it.inert);
+                    let long = long.and_then(|it| on_text(it, view::Press::Long).or_else(|| it.on_long.clone()));
                     self.hold = held.map(|m| (m, self.now + view::HOLD_FIRST, false));
-                    let long = hit.iter().rev().find(|it| it.inert || it.on_long.is_some());
-                    let long = long.filter(|it| !it.inert).and_then(|it| it.on_long.clone());
+                    self.tap = tap;
                     self.long = long.map(|m| (m, self.now + view::HOLD_FIRST));
                     // The innermost thing a finger moves: a draggable view, or a scrolling one.
                     let mut moves = hit.iter().rev().filter_map(|it| match (&it.on_drag, it.scroll) {
+                        _ if it.on_grip.is_some() && !it.inert => {
+                            let (text, [gx, gy]) = self.gripped(it, x, y)?;
+                            Some((false, Target::Grip(it.on_grip.clone()?, text, [x + gx, y + gy])))
+                        }
                         (Some(f), _) => Some((it.across, Target::App(f.clone(), it.path))),
                         (None, Some(_)) => Some((false, Target::Scroll(it.path, None))),
                         _ => None,
@@ -691,7 +759,9 @@ impl<A: App> Ui<A> {
                     let screen = self.size[0] * self.size[1];
                     // Big views are not controls; nor is an app's own surface (D65), which draws its own feedback.
                     let control = |it: &&Item<A::Msg>| {
-                        it.size[0] * it.size[1] * it.scale * it.scale <= screen * PRESS_AREA && it.pixels.is_none()
+                        it.size[0] * it.size[1] * it.scale * it.scale <= screen * PRESS_AREA
+                            && it.pixels.is_none()
+                            && it.on_text.is_none()
                     };
                     self.press = tapped.filter(control).map(|it| (it.path, self.now + wait, false));
                     if let Some(s) = list.and_then(|p| self.scrolls.get_mut(&p)) {
@@ -789,6 +859,15 @@ impl<A: App> Ui<A> {
                     (self.drag, self.held) = (None, None);
                 }
                 self.scrolled = true;
+            }
+            Some(Target::Grip(f, text, [x, y])) => {
+                let Some(it) = self.items.iter().find(|it| it.path == text) else { return };
+                let m = f(self.char_in(it, x + dx, y + dy));
+                if phase == Phase::End {
+                    self.drag = None;
+                    self.let_go();
+                }
+                self.send(m);
             }
             None => {}
         }
@@ -1306,6 +1385,7 @@ impl<A: App> Ui<A> {
         }
         self.scrolls.retain(|p, _| order.contains(p));
         self.scroll_order = order;
+        self.keep_in_sight(&items, t);
         let fling = self.fling.take();
         // Rows a list builds or drops as it scrolls just come and go (the list was there already).
         let instant = |list: Option<u64>| list.is_some_and(|p| old.contains(&p));
@@ -1880,6 +1960,9 @@ fn expand<M>(
     }
 }
 
+/// Room kept above and below what is to be in sight (units).
+const SIGHT: f32 = 12.0;
+
 /// Weights move in steps of this much (of 100 to 900): no eye sees one, and the glyphs of a step are kept.
 const WEIGHT_STEP: f32 = 2.0;
 /// How a weight moves: quick, no bounce (text that swings past its weight reads as a flicker).
@@ -1985,6 +2068,9 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], marks: 
         on_tap: v.on_tap.clone(),
         on_hold: v.on_hold.clone(),
         on_long: v.on_long.clone(),
+        on_text: v.on_text.clone(),
+        on_grip: v.on_grip.clone(),
+        show: v.show,
         near: v.near,
         fold,
         on_drag: v.on_drag.clone(),
@@ -3541,5 +3627,81 @@ mod tests {
             assert!(t < 9000, "it comes to rest");
         }
         assert_eq!((u.scene.light, cards(&u)), ([1.0, 0.0], before));
+    }
+
+    /// A long text that scrolls, with a cursor, a mark over its words and a grip at the mark's end.
+    struct Written(String, usize, FontRef, Align);
+
+    impl App for Written {
+        type Msg = (usize, char);
+        fn update(&mut self, m: (usize, char)) {
+            self.1 = m.0;
+        }
+        fn view(&self) -> View<Self::Msg> {
+            let cursor = row(vec![]).width(Size::Fixed(2.0)).fill([1.0; 4], 1.0, 0.0).at_char(self.1).key(9);
+            let knob = row(vec![]).size(40.0, 60.0).on_grip(|b| (b, 'g')).key(11);
+            let grip = stack(vec![knob]).width(Size::Fixed(40.0)).at_char(self.1).key(10);
+            let mut t = text(self.0.clone(), &self.2, 16.0).key(8).padding(10.0).align(self.3);
+            t.children = vec![cursor.show(self.1 as u64)];
+            t.children.extend((0..3).map(|i| row(vec![]).over_chars(5, self.1, i).key(20 + u64::from(i))));
+            t.children.push(grip);
+            let t = t.on_text(|b, p| (b, if p == Press::Tap { 't' } else { 'l' }));
+            column(vec![column(vec![t]).scroll().grow(1.0)])
+        }
+    }
+
+    #[test]
+    fn a_cursor_is_in_its_text_is_found_by_a_finger_and_kept_in_sight() {
+        let words = "some words to wrap ".repeat(60).trim_end().to_string();
+        for align in [Align::Start, Align::Center, Align::End] {
+            for at in [0, 7, 200, words.len()] {
+                let mut u = Ui::new(Written(words.clone(), 0, inter(), align), [300.0, 400.0], 1.0, Mode::Beautiful);
+                u.frame(0);
+                let top = u.rect(9).unwrap();
+                assert!((top.y - 10.0).abs() < 0.1 && top.h > 15.0, "{top:?}");
+                assert!(align != Align::Start || top.x >= 9.0 && top.x < 12.0);
+                let tall = u.rect(8).unwrap().h;
+                u.with(|a| a.1 = at);
+                u.frame(1000 * MS);
+                u.frame(4000 * MS);
+                let item = |k| u.items.iter().find(|it| it.key == Some(k)).unwrap();
+                let r = u.seen(item(9));
+                assert!(r.y >= 0.0 && r.y + r.h <= 400.0, "{at}: {r:?}");
+                assert_eq!(u.char_in(item(8), r.x + 1.0, r.y + r.h * 0.5), at, "{align:?}");
+                // What stands in a text takes no room of its own.
+                assert_eq!(u.rect(8).unwrap().h, tall);
+            }
+        }
+    }
+
+    #[test]
+    fn a_grip_moves_the_cursor_and_a_mark_covers_the_words() {
+        let finger = |x: f32, y: f32| [input::Point { id: 0, x, y, pressure: 1.0 }];
+        let words = "some words to wrap ".repeat(9);
+        let mut u = Ui::new(Written(words.clone(), 0, inter(), Align::Start), [300.0, 400.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        let line = u.rect(9).unwrap().h;
+        // A tap on the third line.
+        u.touch(100 * MS, &finger(100.0, 10.0 + line * 2.5));
+        u.touch(140 * MS, &[]);
+        u.frame(200 * MS);
+        let at = u.app().1;
+        let c = u.rect(9).unwrap();
+        assert!((c.y - 10.0 - line * 2.0).abs() < 1.0 && (c.x - 100.0).abs() < 12.0, "{at} {c:?}");
+        let marks = [20, 21, 22].map(|k| u.rect(k).unwrap());
+        assert_eq!(marks.map(|r| (r.h / line).round() as i32), [1, 1, 1]);
+        assert!((marks[1].w - 280.0).abs() < 0.1 && (marks[2].x + marks[2].w - c.x - 1.0).abs() < 1.0);
+        // The grip's knob, held under the line, goes a line up with the finger.
+        let k = u.rect(11).unwrap();
+        let (x, y) = (k.x + 20.0, k.y + 50.0);
+        u.touch(300 * MS, &finger(x, y));
+        for i in 1..=10 {
+            u.touch((300 + i * 16) * MS, &finger(x, y - line * i as f32 / 10.0));
+            u.frame((300 + i * 16) * MS);
+        }
+        u.touch(500 * MS, &[]);
+        u.frame(520 * MS);
+        let now = u.rect(9).unwrap();
+        assert!((now.y - 10.0 - line).abs() < 1.0 && (now.x - c.x).abs() < 12.0, "{c:?} to {now:?}");
     }
 }

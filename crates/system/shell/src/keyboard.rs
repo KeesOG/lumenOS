@@ -39,6 +39,7 @@ const MORE: [&str; 3] = ["1234567890", "~`|^%=<>[]", "{}\\,."];
 /// A key's height and the gaps between keys (units).
 const KEY_H: f32 = 46.0;
 const GAP: f32 = 6.0;
+const GAP_V: f32 = 10.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Keyboard {
@@ -98,12 +99,16 @@ impl Keyboard {
         // Key faces are the keys' pictures, sized to the key: they do not grow with the text size.
         let word = st.text(TextRole::BodyLarge).size;
         let key = |label: String, grow: f32, (fill, ink): (Role, Role), k: Key, font: &FontRef, size: f32| {
-            let v = column(vec![text(label, font, size).color(st.color(ink))])
+            let face = column(vec![text(label, font, size).color(st.color(ink))])
                 .cross(Cross::Center)
                 .main(Main::Center)
+                .grow(1.0)
+                .fill(st.color(fill), st.radius(Radius::S), 0.0);
+            // The gap around it is its own too: a finger between two keys means the nearer one.
+            let v = column(vec![face])
                 .grow(grow)
-                .height(Size::Fixed(KEY_H))
-                .fill(st.color(fill), st.radius(Radius::S), 0.0)
+                .height(Size::Fixed(KEY_H + GAP_V))
+                .padding_each(GAP * 0.5, GAP_V * 0.5, GAP * 0.5, GAP_V * 0.5)
                 .on_tap(msg(k));
             if k == Key::Back { v.on_hold(msg(k)) } else { v }
         };
@@ -121,7 +126,7 @@ impl Keyboard {
             Page::Symbols => SYMBOLS,
             Page::More => MORE,
         };
-        let row1 = row(chars(rows[0])).spacing(GAP);
+        let row1 = row(chars(rows[0]));
         // The second row sits half a key in on each side when it has fewer keys (letters).
         let short = rows[1].chars().count() < 10;
         let mut r2 = chars(rows[1]);
@@ -129,7 +134,7 @@ impl Keyboard {
             r2.insert(0, spacer().grow(0.5));
             r2.push(spacer().grow(0.5));
         }
-        let row2 = row(r2).spacing(GAP);
+        let row2 = row(r2);
         let (left_label, left) = match self.page {
             Page::Letters => (
                 match self.shift {
@@ -155,7 +160,7 @@ impl Keyboard {
             r3.push(spacer().grow(pad));
         }
         r3.push(key("⌫".into(), 1.5, FUNCTION, Key::Back, semibold, 20.0));
-        let row3 = row(r3).spacing(GAP);
+        let row3 = row(r3);
         let page = match self.page {
             Page::Letters => ("?123", Key::Page(Page::Symbols)),
             _ => ("ABC", Key::Page(Page::Letters)),
@@ -165,9 +170,8 @@ impl Keyboard {
             key(page.0.into(), 2.0, FUNCTION, page.1, semibold, word),
             key("space".into(), 5.0, KEY, Key::Space, regular, word),
             key(enter.into(), 2.5, enter_look, Key::Enter, semibold, word),
-        ])
-        .spacing(GAP);
-        column(vec![row1, row2, row3, row4]).spacing(10.0).cross(Cross::Stretch).padding_each(5.0, 6.0, 5.0, 14.0)
+        ]);
+        column(vec![row1, row2, row3, row4]).cross(Cross::Stretch).padding_each(2.0, 1.0, 2.0, 9.0)
     }
 }
 

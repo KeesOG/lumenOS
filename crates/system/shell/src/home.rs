@@ -5,6 +5,7 @@
 //! A status bar over everything shows Wi-Fi (W1), the battery (D67) and, while a window covers the clock widget, the time; a
 //! banner warns once when the battery runs low and again when it is nearly empty.
 
+use crate::typing::{Field, Out, Typing};
 use style::{Elevation, Radius, Role, Space, TextRole};
 use ui::{App, Cross, Drag, FontRef, Main, Phase, Size, Spring, View, column, list, row, spacer, stack, text};
 
@@ -220,6 +221,10 @@ pub struct Home {
     pub remote: Option<crate::remote::Shown>,
     /// Tap tags for the running app, sent by the main loop.
     pub outbox: Vec<u32>,
+    /// The keyboard up for the running app, what the app is to hear of it, and what was cut or copied.
+    pub typing: Option<Typing>,
+    pub typed: Vec<Out>,
+    pub clip: String,
     /// A sheet of the running app under a finger: its tag, how far down it is (units), whether the finger is still on it.
     /// One let go to close stays where it is until the app's next screen, so that it goes from there.
     pub pulled: Option<(u32, f32, bool)>,
@@ -462,6 +467,65 @@ impl Home {
     /// that draws itself in full, nor a stand-in.
     fn on_sky(&self, i: usize) -> bool {
         self.tiles.get(i).is_some_and(|t| t.is_app()) && !self.shown_of(i).is_some_and(|s| s.custom())
+    }
+
+    /// The app in sight shows this now.
+    pub fn shows(&mut self, mut new: crate::remote::Shown) {
+        // What was typed since the app made it is in it all the same.
+        for o in &self.typed {
+            if let Out::Typed { id, text, seq, .. } = o {
+                new.typed(*id, text, *seq);
+            }
+        }
+        let (focus, blur) = new.focus(self.remote.as_ref());
+        self.remote = Some(new);
+        let mut gone = false;
+        if let Some((t, id)) = self.typing.as_mut().and_then(|t| t.id.map(|id| (t, id))) {
+            match self.remote.as_ref().and_then(|r| r.field(id)) {
+                Some(f) if f.seq == t.field.seq => {
+                    if *f != t.field {
+                        t.given(f);
+                    }
+                }
+                Some(_) => {}
+                None => gone = true,
+            }
+        }
+        let on = self.typing.as_ref().and_then(|t| t.id);
+        if let Some(id) = focus.filter(|f| on != Some(*f)) {
+            self.type_in(id);
+        } else if blur && focus.is_none() || gone {
+            self.type_no_more();
+        }
+    }
+
+    /// The keyboard comes up for the field `id` of the app in sight.
+    fn type_in(&mut self, id: u32) {
+        self.type_no_more();
+        let field = self.remote.as_ref().and_then(|r| r.field(id));
+        self.typing = self.open.zip(field).map(|(tile, f)| Typing::new(tile, Some(id), f.clone()));
+    }
+
+    /// The app in sight wants the keys themselves (or no longer).
+    pub fn wants_keys(&mut self, on: bool, enter: u8) {
+        match (on, self.typing.as_ref().map(|t| t.id)) {
+            (true, _) => {
+                let f = Field { enter, ..Default::default() };
+                self.typing = self.open.map(|tile| Typing::new(tile, None, f));
+            }
+            (false, Some(None)) => self.typing = None,
+            _ => {}
+        }
+    }
+
+    /// The keyboard goes; what was typed stays on the page.
+    fn type_no_more(&mut self) {
+        let Some(t) = self.typing.take() else { return };
+        match (t.id, &mut self.remote) {
+            (Some(id), Some(r)) => r.typed(id, &t.field.text, t.field.seq),
+            (None, _) => self.typed.push(Out::Key { kind: 3, text: String::new() }),
+            _ => {}
+        }
     }
 
     /// What the app of tile `i` shows: the one in sight its newest picture, another its last.
@@ -805,6 +869,14 @@ pub enum Msg {
     Remote(u32),
     /// A finger drags a sheet of the app down (the tag it gets if let go far enough).
     Pull(u32, Drag),
+    /// A finger on a text field of the app: the node, the byte of its text; and on an end of the marked words (the last?).
+    Text(u32, usize, ui::Press),
+    Grip(bool, usize),
+    /// The app's keyboard: a key, what is done with the marked words, dragged down, put away.
+    TypeKey(crate::keyboard::Key),
+    Edit(crate::typing::Edit),
+    KeysDrag(Drag),
+    KeysAway,
     /// The picker's answer: a file's index, or none.
     Pick(Option<usize>),
     /// The low-battery banner tapped away.
@@ -965,6 +1037,7 @@ impl App for Home {
             }
             Msg::Open(i) => {
                 self.taps += 1;
+                self.type_no_more();
                 self.open = Some(i);
                 if let Some(app) = self.tiles.get(i).and_then(Tile::app) {
                     self.cards_kept.opened(&app);
@@ -975,6 +1048,7 @@ impl App for Home {
             }
             Msg::Close => {
                 self.taps += 1;
+                self.type_no_more();
                 (self.open, self.push, self.switcher) = (None, None, None);
             }
             // The finger that opened the cards is still down: a flick up from there is home, all else is over.
@@ -997,7 +1071,10 @@ impl App for Home {
             Msg::SwitchClose => self.update(Msg::Close),
             Msg::SwitchEndAll => self.end_all(),
             Msg::HomePush(d) => match d.phase {
-                Phase::Start | Phase::Move => self.push = Some((d.dx, d.dy)),
+                Phase::Start | Phase::Move => {
+                    self.type_no_more();
+                    self.push = Some((d.dx, d.dy));
+                }
                 // Far enough or flicked up: home. Else the window springs back to where it was.
                 Phase::End if -d.dy > HOME_PUSH || d.vy < -HOME_FLICK => {
                     self.feel = Some(style::Motion::SpatialSlow);
@@ -1064,6 +1141,38 @@ impl App for Home {
                 }
             }
             Msg::Ignore => {}
+            Msg::Text(id, at, how) => {
+                self.taps += 1;
+                if self.typing.as_ref().is_none_or(|t| t.id != Some(id)) {
+                    self.type_in(id);
+                }
+                if let Some(t) = &mut self.typing {
+                    t.finger(at, how);
+                }
+            }
+            Msg::Grip(last, at) => {
+                if let Some(t) = &mut self.typing {
+                    t.grip(last, at);
+                }
+            }
+            Msg::TypeKey(k) => {
+                let Some((out, done)) = self.typing.as_mut().map(|t| t.press(k)) else { return };
+                self.typed.extend(out);
+                if done {
+                    self.type_no_more();
+                }
+            }
+            Msg::Edit(e) => {
+                let clip = &mut self.clip;
+                let out = self.typing.as_mut().and_then(|t| t.edit(e, clip));
+                self.typed.extend(out);
+            }
+            Msg::KeysDrag(d) => {
+                if self.typing.as_mut().is_some_and(|t| t.drag(d)) {
+                    self.type_no_more();
+                }
+            }
+            Msg::KeysAway => self.type_no_more(),
             Msg::Alarm(t) => {
                 self.taps += 1;
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -1442,6 +1551,7 @@ impl Home {
         let Some(t) = self.tiles.get(i) else { return spacer() };
         let (name, c) = (t.name.clone(), t.colour);
         let shown = self.shown_of(i);
+        let typing = self.typing.as_ref().filter(|t| t.tile == i && !card);
         let (regular, semibold) = (self.regular.clone(), self.semibold.clone());
         let message = move |m: usize| {
             let from = SENDERS[m * 5 % SENDERS.len()];
@@ -1462,7 +1572,13 @@ impl Home {
             // backdrops would be made anew in every frame).
             let fonts = ui::Fonts { regular: self.regular.clone(), semibold: self.semibold.clone() };
             let look = crate::remote::Page { style: &self.style, night: &self.night, fonts: &fonts, glass: !card };
-            let pull = crate::remote::Pull { to: Msg::Pull, now: self.pulled.map(|p| (p.0, p.1)) };
+            let pull = crate::remote::Pull {
+                to: Msg::Pull,
+                now: self.pulled.map(|p| (p.0, p.1)),
+                typing,
+                text: Msg::Text,
+                grip: Msg::Grip,
+            };
             let ui = shown.map(|s| s.view_pulled(&look, &Msg::Remote, (!card).then_some(pull)));
             ui.unwrap_or_else(|| column(vec![])).grow(1.0).key(LIST + 1)
         } else {
@@ -1480,7 +1596,15 @@ impl Home {
             ([c[0] * 0.55, c[1] * 0.55, c[2] * 0.55, 1.0], [1.0; 4], [1.0, 1.0, 1.0, 0.75])
         };
         // Pushed up, the window follows the finger, getting smaller.
-        let bar = self.home_bar(dim).on_tap(Msg::Close);
+        let bar = |ink| self.home_bar(ink).on_tap(Msg::Close);
+        // The keyboard has the bar in its sheet; the page has the room that is left.
+        let (foot, under) = match typing {
+            Some(t) => {
+                let fonts = (&self.regular, &self.semibold);
+                (t.sheet(st, fonts, !self.clip.is_empty(), bar(st.color(Role::OnSurfaceDim))), 0.0)
+            }
+            None => (bar(dim), st.space(Space::S) + HOME_BAR_HEIGHT),
+        };
         // A page with a title of its own takes the window's place for it.
         let titled = shown.is_some_and(|s| s.titled());
         let title =
@@ -1491,8 +1615,8 @@ impl Home {
                 .into_iter()
                 .chain([
                     // What scrolls to its foot passes under the home bar, to the edge of the screen.
-                    body.padding_each(24.0, 0.0, 24.0, 0.0).spill(st.space(Space::S) + HOME_BAR_HEIGHT),
-                    bar,
+                    body.padding_each(24.0, 0.0, 24.0, 0.0).spill(under),
+                    foot,
                 ])
                 .collect(),
         )
@@ -1502,8 +1626,9 @@ impl Home {
         .padding_each(0.0, 58.0, 0.0, 0.0)
         .morph(THING + i as u64)
         .key(1000 + i as u64)
-        // A tap on the page is the page's: it stops here (never the home under it).
-        .on_tap(Msg::Ignore);
+        // A tap on the page is the page's: it stops here (never the home under it). Beside a field, it puts the
+        // keyboard away.
+        .on_tap(if typing.is_some() { Msg::KeysAway } else { Msg::Ignore });
         // Nothing behind the page on the sky: a wash, not a clear card, so that a ground that comes is another paint
         // and there at once (another colour of the same card waits its turn to be painted, and the home would show
         // through until then: an app that draws itself says so with its first screen).
@@ -1548,6 +1673,9 @@ pub(crate) mod tests {
             tiles: vec![],
             remote: None,
             outbox: vec![],
+            typing: None,
+            typed: vec![],
+            clip: String::new(),
             pulled: None,
             picker: None,
             picked: None,
@@ -2047,5 +2175,68 @@ pub(crate) mod tests {
         assert!(t.iter().any(|t| t.kind == Kind::Settings && t.icon.is_some()));
         // An app keeps its colour.
         assert_eq!(icon_colour("org.lumen.hello"), icon_colour("org.lumen.hello"));
+    }
+
+    #[test]
+    fn a_tap_on_an_apps_field_brings_the_keyboard_and_the_page_makes_room() {
+        use appproto::{Commit, Field as F, Layout, Msg as P, Node};
+        let finger = |x: f32, y: f32| [input::Point { id: 0, x, y, pressure: 1.0 }];
+        let mut h = home();
+        h.tiles = vec![Tile { name: "Notes".into(), colour: PINK, kind: Kind::Program("x".into()), icon: None }];
+        h.open = Some(0);
+        let mut t = crate::remote::Tree::new(1.0, 0);
+        let field = |text: &str, seen: u32, focus: bool| {
+            P::Field(F { id: 2, text: text.into(), hint: "Note".into(), many: true, seen, focus, ..Default::default() })
+        };
+        t.apply(P::Node(Node { id: 1, parent: 0, index: 0 })).unwrap();
+        t.apply(P::Layout(Layout { id: 1, scroll: true, height_kind: 2, height: 1.0, cross: 3, ..Default::default() }))
+            .unwrap();
+        t.apply(P::Node(Node { id: 2, parent: 1, index: 0 })).unwrap();
+        t.apply(field(&"a line of words\n".repeat(60), 0, false)).unwrap();
+        t.apply(P::Commit(Commit { frame: 1 })).unwrap();
+        let mut ui = ui::Ui::new(h, [400.0, 800.0], 1.0, render::Mode::Beautiful);
+        ui.with(|h| h.shows(t.shown()));
+        ui.frame(0);
+        let page = ui.rect(crate::remote::key(0, 1)).unwrap();
+        // The finger's place in the text is where the cursor goes; the page ends over the keyboard.
+        ui.touch(1_000_000_000, &finger(120.0, page.y + 300.0));
+        ui.touch(1_040_000_000, &[]);
+        ui.frame(1_100_000_000);
+        let caret = ui.app().typing.as_ref().expect("the keyboard").cursor;
+        assert!(caret > 0 && ui.app().typed.is_empty());
+        ui.frame(3_000_000_000);
+        let small = ui.rect(crate::remote::key(0, 1)).unwrap();
+        assert!(small.y + small.h < 560.0 && small.h > 200.0, "{small:?}");
+        ui.send(Msg::TypeKey(crate::keyboard::Key::Char('x')));
+        ui.frame(3_100_000_000);
+        let Some(Out::Typed { id: 2, text, seq: 1, enter: false }) = ui.app().typed.first().cloned() else { panic!() };
+        assert_eq!(text.get(caret..=caret), Some("x"));
+        // The app's answer to what was before: what was typed stays, on the page after the keyboard too.
+        t.typed(2, &text, 1);
+        t.apply(field("old", 0, false)).unwrap();
+        t.apply(P::Commit(Commit { frame: 2 })).unwrap();
+        ui.with(|h| {
+            h.typed.clear();
+            h.shows(t.shown());
+        });
+        assert_eq!(ui.app().typing.as_ref().unwrap().field.text, text);
+        ui.send(Msg::KeysAway);
+        ui.frame(3_200_000_000);
+        assert_eq!(ui.app().remote.as_ref().unwrap().field(2).unwrap().text, text);
+        // One that has seen it may change it, and may ask for the keyboard and let it go.
+        for (text, focus) in [("new", true), ("newer", false)] {
+            t.apply(field(text, 1, focus)).unwrap();
+            t.apply(P::Commit(Commit { frame: 3 })).unwrap();
+            ui.with(|h| h.shows(t.shown()));
+            assert_eq!(ui.app().typing.is_some(), focus);
+            assert_eq!(ui.app().remote.as_ref().unwrap().field(2).unwrap().text, text);
+        }
+        // An app that takes the field away takes the keyboard with it.
+        ui.send(Msg::Text(2, 0, ui::Press::Tap));
+        assert!(ui.app().typing.is_some());
+        t.apply(P::Remove(appproto::Remove { id: 2 })).unwrap();
+        t.apply(P::Commit(Commit { frame: 4 })).unwrap();
+        ui.with(|h| h.shows(t.shown()));
+        assert!(ui.app().typing.is_none());
     }
 }

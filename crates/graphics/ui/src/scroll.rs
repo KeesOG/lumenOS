@@ -130,6 +130,15 @@ impl Scroller {
         self.glide(x as f64, velocity as f64, t);
     }
 
+    /// Goes to `x` (inside its ends) on the spring of an edge, from where it is and as fast as it moves.
+    pub fn go(&mut self, x: f32, t: f64) {
+        let (at, v) = self.at(t);
+        let mut s = Value::new(at);
+        s.retarget(x.clamp(0.0, self.max), EDGE, t);
+        s.kick(v, t);
+        self.motion = Motion::Spring(s);
+    }
+
     /// The content length changed: an end that moved under a resting or gliding position settles it again.
     pub fn bounds(&mut self, max: f32, view: f32, t: f64) {
         let (old_max, old_view) = (self.max, self.view);

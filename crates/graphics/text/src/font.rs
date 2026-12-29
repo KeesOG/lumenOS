@@ -443,6 +443,15 @@ impl Font {
         None
     }
 
+    /// Whether a ligature may begin with this glyph.
+    pub(crate) fn begins_ligature(&self, first: u16) -> bool {
+        let d = &self.data[..];
+        self.liga.iter().flatten().any(|&st| {
+            let at = u16_(d, st + 2).map(|o| st + o as usize);
+            u16_(d, st) == Some(1) && at.is_some_and(|o| coverage(d, o, first).is_some())
+        })
+    }
+
     /// Kerning between two glyphs (added to the first one's advance), font units.
     pub fn kerning(&self, a: u16, b: u16) -> i16 {
         // Each lookup applies once: its first subtable that covers the pair.

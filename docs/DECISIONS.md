@@ -1128,3 +1128,5 @@ form of locked notes to be worked out. A locked note keeps its place in the list
 date: no title, no words, not found by search. A tap brings the system's own PIN pad (the app never sees the PIN), and the
 note opens out of its card; it locks again when it is left, the app goes out of sight or the screen turns off. What it holds
 is encrypted, not only hidden (D90: someone with the unlocked phone in hand, or a copy of the app's folder).
+Confirmed by prompt the same day: one PIN opens one note, in the list; with the PIN lost a locked note is lost too, and Notes
+says so once, before the first one is locked. Not chosen: one locked folder; one PIN for all; hidden without encryption.

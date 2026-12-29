@@ -806,3 +806,10 @@ Asked by the maintainer: a neat project, for GitHub too.
 | R6 | Links to a file that is not there (docs/SECURITY.md) | Corrected |
 | R7 | Unused dependencies, forgotten "to do" notes, dead code allowances | None found but generated code's and per-processor ones |
 | R8 | Long files: `ui/src/lib.rs` 3491 lines, `shell/src/main.rs` 3083, `render/src/gl.rs` 2931, `init/src/services.rs` 2201, `shell/src/home.rs` 2026 | Open: split by subject, each as its own change with the phone's frame test after it |
+
+## Typing (N1, 2026-12-29)
+| # | Found | State |
+|---|---|---|
+| T1 | A text is set whole for every key: 8 ms at 4 KiB, 33 ms (a frame late each key) at the limit of 16 KiB | Open, with Notes: set and paint by paragraph |
+| T2 | The edit row coming up over a text of several KiB: about 7 late frames (the page and its long card painted anew as the room changes, GPU 27–35 ms) | Open, with Notes |
+| T3 | The keyboard has no letters with accents and no emoji | Open: a held key offers them |

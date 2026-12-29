@@ -75,6 +75,53 @@ pub enum Event {
     Alarms(bool),
     /// The owner's clock changed zone: [`App::zone`] has the new one.
     Zone,
+    /// The text of this field ([`App::field`]) is this now; and Enter was tapped.
+    Typed { field: Node, text: String, enter: bool },
+    /// A key of the keyboard [`App::keys`] asked for.
+    Key(Key),
+}
+
+/// A key, for an app that draws its own text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Key {
+    /// This was typed or pasted.
+    Text(String),
+    /// The letter before the cursor goes.
+    Back,
+    Enter,
+    /// The owner put the keyboard away.
+    Away,
+}
+
+/// The word on the keyboard's Enter key.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Enter {
+    #[default]
+    Done = 0,
+    Next = 1,
+    Search = 2,
+    Send = 3,
+    Go = 4,
+    Add = 5,
+}
+
+/// A text field ([`App::field`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Field {
+    pub text: String,
+    /// Shown faint while there is no text.
+    pub hint: String,
+    /// More lines than one: Enter begins a new one.
+    pub many: bool,
+    pub enter: Enter,
+    /// Most bytes of text (0: 16384, the most there is).
+    pub limit: u32,
+    /// Going from false to true opens the keyboard on it, back to false puts it away.
+    pub focus: bool,
+    /// Drawn as dots, and not to be copied.
+    pub secret: bool,
+    /// The keyboard opens on its numbers.
+    pub digits: bool,
 }
 
 /// A buffer of a surface to draw one frame into: RGBA8 premultiplied, rows top first, `width * 4` bytes each.
@@ -354,8 +401,50 @@ impl App {
             lumenc::EVENT_TICK => Event::Tick,
             lumenc::EVENT_ALARMS => Event::Alarms(e.tag == 1),
             lumenc::EVENT_ZONE => Event::Zone,
+            k @ (lumenc::EVENT_TYPED | lumenc::EVENT_ENTERED) => {
+                Event::Typed { field: Node(e.tag), text: self.typed(), enter: k == lumenc::EVENT_ENTERED }
+            }
+            lumenc::EVENT_KEY => Event::Key(match e.tag {
+                lumenc::KEY_BACK => Key::Back,
+                lumenc::KEY_ENTER => Key::Enter,
+                lumenc::KEY_AWAY => Key::Away,
+                _ => Key::Text(self.typed()),
+            }),
             _ => Event::Close,
         })
+    }
+
+    fn typed(&self) -> String {
+        let mut buf = vec![0u8; 16 << 10];
+        // SAFETY: `buf` is writable for its length.
+        let n = unsafe { lumenc::lumen_typed(self.0, buf.as_mut_ptr(), buf.len()) };
+        buf.truncate(usize::try_from(n).unwrap_or(0));
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    /// Makes the node a text field: the system draws its text, cursor and keyboard, and [`Event::Typed`] says what the text
+    /// became. It looks as the node's label (whose words are not shown), fill and layout say. Send it again only to change
+    /// it yourself.
+    pub fn field(&mut self, n: Node, f: &Field) -> io::Result<()> {
+        let f = lumenc::Field {
+            text: f.text.as_ptr(),
+            text_len: f.text.len(),
+            hint: f.hint.as_ptr(),
+            hint_len: f.hint.len(),
+            limit: f.limit,
+            many: f.many.into(),
+            enter: f.enter as u8,
+            focus: f.focus.into(),
+            secret: f.secret.into(),
+            digits: f.digits.into(),
+        };
+        // SAFETY: the strings are live for the call.
+        ok(unsafe { lumenc::lumen_set_field(self.0, n.0, &f) })
+    }
+
+    /// The keyboard for an app that draws its own text: each key is an [`Event::Key`]. None: it goes.
+    pub fn keys(&mut self, enter: Option<Enter>) -> io::Result<()> {
+        ok(lumenc::lumen_keys(self.0, enter.is_some(), enter.unwrap_or_default() as u8))
     }
 
     /// Asks the user for a file (D64: they pick it, and only it is handed over); `why` is shown above the picker.

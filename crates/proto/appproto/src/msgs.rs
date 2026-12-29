@@ -191,6 +191,28 @@ pub struct Alarm {
     pub quiet: bool,
 }
 
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Field {
+    pub id: u32,
+    pub text: String,
+    pub hint: String,
+    pub many: bool,
+    pub enter: u8,
+    pub limit: u32,
+    pub focus: bool,
+    pub seen: u32,
+    pub secret: bool,
+    pub digits: bool,
+}
+
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Keys {
+    pub on: bool,
+    pub enter: u8,
+}
+
 /// From the system.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Welcome {
@@ -267,6 +289,22 @@ pub struct Zone {
     pub east: i32,
 }
 
+/// From the system.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Typed {
+    pub id: u32,
+    pub text: String,
+    pub seq: u32,
+    pub enter: bool,
+}
+
+/// From the system.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Key {
+    pub kind: u8,
+    pub text: String,
+}
+
 #[derive(Debug)]
 pub enum Msg {
     Hello(Hello),
@@ -290,6 +328,8 @@ pub enum Msg {
     Fold(Fold),
     Title(Title),
     Alarm(Alarm),
+    Field(Field),
+    Keys(Keys),
     Welcome(Welcome),
     Tapped(Tapped),
     Close(Close),
@@ -301,6 +341,8 @@ pub enum Msg {
     Shown(Shown),
     AlarmsMay(AlarmsMay),
     Zone(Zone),
+    Typed(Typed),
+    Key(Key),
 }
 
 impl Msg {
@@ -327,6 +369,8 @@ impl Msg {
             Msg::Fold(_) => 19,
             Msg::Title(_) => 20,
             Msg::Alarm(_) => 21,
+            Msg::Field(_) => 22,
+            Msg::Keys(_) => 23,
             Msg::Welcome(_) => 64,
             Msg::Tapped(_) => 65,
             Msg::Close(_) => 66,
@@ -338,6 +382,8 @@ impl Msg {
             Msg::Shown(_) => 72,
             Msg::AlarmsMay(_) => 73,
             Msg::Zone(_) => 74,
+            Msg::Typed(_) => 75,
+            Msg::Key(_) => 76,
         }
     }
 
@@ -365,6 +411,8 @@ impl Msg {
             Msg::Fold(_) => true,
             Msg::Title(_) => true,
             Msg::Alarm(_) => true,
+            Msg::Field(_) => true,
+            Msg::Keys(_) => true,
             Msg::Welcome(_) => false,
             Msg::Tapped(_) => false,
             Msg::Close(_) => false,
@@ -376,6 +424,8 @@ impl Msg {
             Msg::Shown(_) => false,
             Msg::AlarmsMay(_) => false,
             Msg::Zone(_) => false,
+            Msg::Typed(_) => false,
+            Msg::Key(_) => false,
         }
     }
 
@@ -526,6 +576,24 @@ impl Msg {
                 w.bool(6, m.quiet);
                 let _ = m;
             }
+            Msg::Field(m) => {
+                w.u32(1, m.id);
+                w.string(2, &m.text);
+                w.string(3, &m.hint);
+                w.bool(4, m.many);
+                w.u8(5, m.enter);
+                w.u32(6, m.limit);
+                w.bool(7, m.focus);
+                w.u32(8, m.seen);
+                w.bool(9, m.secret);
+                w.bool(10, m.digits);
+                let _ = m;
+            }
+            Msg::Keys(m) => {
+                w.bool(1, m.on);
+                w.u8(2, m.enter);
+                let _ = m;
+            }
             Msg::Welcome(m) => {
                 w.u32(1, m.protocol);
                 w.f32(2, m.width);
@@ -578,6 +646,18 @@ impl Msg {
             }
             Msg::Zone(m) => {
                 w.i32(1, m.east);
+                let _ = m;
+            }
+            Msg::Typed(m) => {
+                w.u32(1, m.id);
+                w.string(2, &m.text);
+                w.u32(3, m.seq);
+                w.bool(4, m.enter);
+                let _ = m;
+            }
+            Msg::Key(m) => {
+                w.u8(1, m.kind);
+                w.string(2, &m.text);
                 let _ = m;
             }
         }
@@ -922,6 +1002,42 @@ impl Msg {
                 }
                 Ok(Msg::Alarm(m))
             }
+            22 => {
+                let mut m = Field::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.id = r.u32()?,
+                        (2, ty::STRING) => m.text = r.string()?,
+                        (3, ty::STRING) => m.hint = r.string()?,
+                        (4, ty::BOOL) => m.many = r.bool()?,
+                        (5, ty::U8) => m.enter = r.u8()?,
+                        (6, ty::U32) => m.limit = r.u32()?,
+                        (7, ty::BOOL) => m.focus = r.bool()?,
+                        (8, ty::U32) => m.seen = r.u32()?,
+                        (9, ty::BOOL) => m.secret = r.bool()?,
+                        (10, ty::BOOL) => m.digits = r.bool()?,
+                        (1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Field(m))
+            }
+            23 => {
+                let mut m = Keys::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::BOOL) => m.on = r.bool()?,
+                        (2, ty::U8) => m.enter = r.u8()?,
+                        (1 | 2, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Keys(m))
+            }
             64 => {
                 let mut m = Welcome::default();
                 while !r.is_empty() {
@@ -1071,6 +1187,36 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Zone(m))
+            }
+            75 => {
+                let mut m = Typed::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.id = r.u32()?,
+                        (2, ty::STRING) => m.text = r.string()?,
+                        (3, ty::U32) => m.seq = r.u32()?,
+                        (4, ty::BOOL) => m.enter = r.bool()?,
+                        (1 | 2 | 3 | 4, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Typed(m))
+            }
+            76 => {
+                let mut m = Key::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U8) => m.kind = r.u8()?,
+                        (2, ty::STRING) => m.text = r.string()?,
+                        (1 | 2, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Key(m))
             }
             id => Err(Error::UnknownMessage(id)),
         }

@@ -23,6 +23,7 @@ pub mod sun;
 pub mod surface;
 pub mod switcher;
 pub mod system;
+pub mod typing;
 
 use home::Home;
 use render::{FontRef, Mode, Paint};
@@ -60,6 +61,9 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         tiles: home::tiles(&[], &[], &[], true),
         remote: None,
         outbox: vec![],
+        typing: None,
+        typed: vec![],
+        clip: String::new(),
         pulled: None,
         picker: None,
         picked: None,

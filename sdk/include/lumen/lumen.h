@@ -39,7 +39,16 @@ enum {
     LUMEN_EVENT_SHOWN = 8,   /* in sight again, as it left off */
     LUMEN_EVENT_TICK = 9,    /* the time of lumen_set_tick has passed */
     LUMEN_EVENT_ALARMS = 10, /* the owner said whether the app's alarms ring: tag 1 or 0 */
-    LUMEN_EVENT_ZONE = 11    /* the owner's clock changed zone: lumen_zone has it */
+    LUMEN_EVENT_ZONE = 11,   /* the owner's clock changed zone: lumen_zone has it */
+    LUMEN_EVENT_TYPED = 12,  /* tag: the field whose text lumen_typed has */
+    LUMEN_EVENT_ENTERED = 13, /* the same, and Enter was tapped */
+    LUMEN_EVENT_KEY = 14     /* a key of the keyboard lumen_keys asked for: tag is a LUMEN_KEY_* */
+};
+enum {
+    LUMEN_KEY_TEXT = 0,  /* lumen_typed has what was typed or pasted */
+    LUMEN_KEY_BACK = 1,  /* the letter before the cursor goes */
+    LUMEN_KEY_ENTER = 2,
+    LUMEN_KEY_AWAY = 3   /* the owner put the keyboard away */
 };
 typedef struct lumen_event {
     uint32_t kind;
@@ -75,6 +84,30 @@ typedef struct {
 int lumen_set_fold(lumen_app *a, uint32_t id, const lumen_fold *f);
 /* The node is the page's own title: the window shows none above the page while there is one. */
 int lumen_set_title(lumen_app *a, uint32_t id, bool on);
+
+/* A text field: the system draws the node's text, cursor and keyboard and says what the text became
+ * (LUMEN_EVENT_TYPED, then lumen_typed). It looks as the node's label (whose words are not shown), fill and layout say.
+ * Set it again only to change it yourself. `focus` going from 0 to 1 opens the keyboard on it, back to 0 puts it away. */
+enum {
+    LUMEN_ENTER_DONE = 0, LUMEN_ENTER_NEXT = 1, LUMEN_ENTER_SEARCH = 2,
+    LUMEN_ENTER_SEND = 3, LUMEN_ENTER_GO = 4, LUMEN_ENTER_ADD = 5
+};
+typedef struct {
+    const char *text;
+    size_t text_len;
+    const char *hint; /* shown faint while there is no text */
+    size_t hint_len;
+    uint32_t limit;   /* most bytes of text (0: 16384, the most there is) */
+    uint8_t many;     /* more lines than one: Enter begins a new one */
+    uint8_t enter;    /* the word on Enter */
+    uint8_t focus;
+    uint8_t secret;   /* drawn as dots, not to be copied */
+    uint8_t digits;   /* the keyboard opens on its numbers */
+} lumen_field;
+int lumen_set_field(lumen_app *a, uint32_t id, const lumen_field *f);
+int64_t lumen_typed(lumen_app *a, char *buf, size_t cap); /* the last typing event's text: length */
+/* The keyboard for an app that draws its own text: each key is a LUMEN_EVENT_KEY. */
+int lumen_keys(lumen_app *a, bool on, uint8_t enter);
 int lumen_set_layout(lumen_app *a, uint32_t id, const lumen_layout *l);
 int lumen_set_fill(lumen_app *a, uint32_t id, uint32_t color, float radius, float elevation);
 int lumen_set_label(lumen_app *a, uint32_t id, const char *text, size_t len, float size, uint32_t color,

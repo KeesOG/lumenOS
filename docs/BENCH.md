@@ -565,3 +565,11 @@ curves are under D129's 2x bar and kept because every glyph runs them. The three
 once instead of twice, which is the larger part.
 In use after the install: 1 late frame in 1,151 (opens, closes, switcher; the GPU took 18.8 ms), 0 in 314 cold;
 start-up light 0 late of 22, its first frame 19 ms after it starts.
+
+## Typing (N1, 2026-12-29, reference phone)
+| what the phone does | before | now |
+|---|---|---|
+| a key in a short text, touch to glass, mean / longest (133 frames) | – | 40 / 48 ms, 0 late |
+| a key in a text of 16 KiB: toolkit / drawing | 38 ms / not taken | 14 / 18 ms |
+| a row of four buttons over the keyboard is there after | over 4 s | under 0.3 s (host), before the first shot (phone) |
+| the same swipes and switcher, late frames | 2 of 997 | 0 of 823 |

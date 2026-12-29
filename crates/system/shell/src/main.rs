@@ -834,6 +834,8 @@ const CARDS_WRITE: u64 = 3_000_000_000;
 struct Running {
     /// The home card it sent (D140), until it is handed to the home.
     card: Option<appproto::Card>,
+    /// Whether it wants the keyboard's keys, and the word on Enter, when it just said so.
+    keys: Option<(bool, u8)>,
     /// In sight, hidden or frozen.
     life: shell::life::Life,
     /// What it showed when its window closed, with what it changed since: shown at once when it opens again.
@@ -2479,11 +2481,14 @@ fn feed(
             let got = from_app(r, got, gpu);
             take_card(ui, r);
             take_alarms(ui, r);
+            if let Some((on, enter)) = r.keys.take() {
+                ui.with(|h| h.wants_keys(on, enter));
+            }
             match got {
                 Ok(Some(shown)) => {
                     r.drew = true;
                     ui.with(|h| {
-                        h.remote = Some(shown);
+                        h.shows(shown);
                         h.pulled = h.pulled.filter(|p| p.2);
                     });
                 }
@@ -2679,6 +2684,10 @@ fn from_app(r: &mut Running, got: appproto::Got, gpu: &mut Surfacer) -> Result<O
             }
             Ok(None)
         }
+        Got::Msg(Msg::Keys(k)) => {
+            r.keys = Some((k.on, k.enter));
+            Ok(None)
+        }
         Got::Msg(Msg::Card(c)) => {
             r.card = Some(c);
             Ok(None)
@@ -2833,6 +2842,15 @@ fn tend_app(
             let _ = r.tell(&appproto::Msg::Tapped(appproto::Tapped { tag }));
         }
     }
+    if let Some(r) = app.as_mut()
+        && !ui.app.typed.is_empty()
+    {
+        let mut out = vec![];
+        ui.with(|h| out = std::mem::take(&mut h.typed));
+        for m in shell::typing::said(out, &mut r.tree) {
+            let _ = r.tell(&m);
+        }
+    }
     if let Some(r) = app.as_mut() {
         answer_asks(ui, r, appd);
     }
@@ -2936,6 +2954,7 @@ fn adopt(
         frames: Default::default(),
         presents: 0,
         card: None,
+        keys: None,
         deaf: std::cell::Cell::new(false),
         budget: shell::budget::Budget::new(APP_BUDGET),
         ended: false,

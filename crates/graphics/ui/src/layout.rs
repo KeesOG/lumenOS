@@ -1,7 +1,7 @@
 //! Stack layout (D32): one measure pass (the size a view wants inside a limit) and one place pass (the frame it
 //! gets). Everything here is in pixels: units times `unit`.
 
-use crate::view::{Axis, Cross, Label, Main, Size, View};
+use crate::view::{Align, Axis, Cross, Label, Main, Size, Spot, View};
 use render::FastMap;
 use render::Rect;
 use std::cell::Cell;
@@ -88,6 +88,10 @@ fn fixed(s: Size, unit: f32) -> Option<f32> {
 /// Placing asks for each view again at every level above it: in a layout the answer is kept in the view, so that a
 /// page is measured once and not once a level.
 pub fn measure<M>(v: &View<M>, max: [f32; 2], unit: f32, tx: &mut Texts) -> [f32; 2] {
+    // What stands in a text takes no room.
+    if v.spot.is_some() {
+        return [0.0; 2];
+    }
     let (layout, width, size) = v.measured.get();
     if layout == tx.layout && layout != 0 && width == max[0] {
         return size;
@@ -143,6 +147,44 @@ fn want<M>(v: &View<M>, max: [f32; 2], unit: f32, tx: &mut Texts) -> [f32; 2] {
     [fw.unwrap_or(content[0] + l + r), fh.unwrap_or(content[1] + t + b)]
 }
 
+/// How far in from the left a line of `width` starts in a box `room` wide (as the renderer sets it).
+pub(crate) fn lead(align: Align, width: f32, room: f32) -> f32 {
+    match align {
+        Align::Start => 0.0,
+        Align::Center => ((room - width) * 0.5).max(0.0),
+        Align::End => (room - width).max(0.0),
+    }
+}
+
+/// The frame of a view at `spot` in the text `lay`, set in the box `c`; `w`: how wide a cursor is (pixels).
+fn spotted(spot: Spot, lay: &text::Layout, align: Align, c: Rect, w: f32, unit: f32) -> Rect {
+    let h = lay.line_height;
+    let at = |byte: usize| {
+        let (n, x) = lay.caret(byte);
+        (n, x + lay.lines.get(n).map_or(0.0, |l| lead(align, l.width, c.w)))
+    };
+    let on = |n: usize, x0: f32, x1: f32, lines: usize| {
+        let (x0, x1) = (x0.clamp(0.0, c.w), x1.clamp(0.0, c.w));
+        Rect::new(c.x + x0, c.y + n as f32 * h, (x1 - x0).max(0.0), lines as f32 * h)
+    };
+    match spot {
+        Spot::Caret(b) => {
+            let (n, x) = at(b);
+            // (At either end of a full line a cursor stays inside; a wider view keeps its middle there.)
+            let half = (w * 0.5).min(unit);
+            Rect::new(c.x + x.min(c.w - half).max(half) - w * 0.5, c.y + n as f32 * h, w, h)
+        }
+        Spot::Over(from, to, piece) => {
+            let ((n0, x0), (n1, x1)) = (at(from), at(to));
+            match piece {
+                0 => on(n0, x0, if n1 > n0 { c.w } else { x1 }, 1),
+                1 => on(n0 + 1, 0.0, c.w, n1.saturating_sub(n0 + 1)),
+                _ => on(n1, 0.0, if n1 > n0 { x1 } else { 0.0 }, 1),
+            }
+        }
+    }
+}
+
 fn place<M>(v: &View<M>, frame: Rect, unit: f32, tx: &mut Texts, out: &mut Vec<Rect>) {
     out.push(frame);
     let [l, t, r, b] = v.padding.map(|p| p * unit);
@@ -167,7 +209,14 @@ fn place<M>(v: &View<M>, frame: Rect, unit: f32, tx: &mut Texts, out: &mut Vec<R
         if along { limit[0] = f32::INFINITY } else { limit[1] = f32::INFINITY }
     }
     if v.axis == Axis::Stack {
+        let mut lay = None;
         for k in &v.children {
+            if let (Some(spot), Some(lb)) = (k.spot, &v.label) {
+                let lay = lay.get_or_insert_with(|| text::layout(&lb.font.0, &lb.text, lb.size * unit, c.w));
+                let r = spotted(spot, lay, lb.align, c, fixed(k.width, unit).unwrap_or(unit), unit);
+                place(k, r, unit, tx, out);
+                continue;
+            }
             let want = measure(k, limit, unit, tx);
             let side = |s: Size, want: f32, avail: f32| match s {
                 Size::Fixed(x) => x * unit,

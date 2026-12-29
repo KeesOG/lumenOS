@@ -25,10 +25,11 @@
 //! What a view is the same as from one view to the next: the one with the same [`View::key`] under the same parent,
 //! else the one at the same place among those without a key. Give a key to what comes, goes or changes places.
 
-use crate::{Align, Elevation, Event, Fold, Frame, Layout, Motion, Node, ROOT, Radius, Role, TextRole};
+use crate::{Align, Elevation, Enter, Event, Field, Fold, Frame, Layout, Motion, Node, ROOT, Radius, Role, TextRole};
 use lumenc::RAW;
 use std::collections::HashMap;
 use std::io;
+use std::rc::Rc;
 
 /// An app: its state is `self`.
 pub trait App {
@@ -99,6 +100,10 @@ impl Sys<'_> {
     /// [`crate::App::tick`].
     pub fn tick(&mut self, ms: u32) -> io::Result<()> {
         self.app.tick(ms)
+    }
+    /// [`crate::App::keys`]: the keyboard for an app that draws its own text.
+    pub fn keys(&mut self, enter: Option<crate::Enter>) -> io::Result<()> {
+        self.app.keys(enter)
     }
     pub fn ask_file(&mut self, ask: u32, why: &str) -> io::Result<()> {
         self.app.ask_file(ask, why)
@@ -199,6 +204,31 @@ struct Props {
     near: u64,
     fold: Option<Fold>,
     title: bool,
+    field: Option<Field>,
+}
+
+/// What the owner did in a text field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typed {
+    /// The whole text now.
+    pub text: String,
+    /// Enter was tapped (never in a field of many lines).
+    pub enter: bool,
+}
+
+/// What a field's typing means to the app.
+struct Heard<M>(Rc<dyn Fn(Typed) -> M>);
+
+impl<M> Clone for Heard<M> {
+    fn clone(&self) -> Self {
+        Heard(self.0.clone())
+    }
+}
+
+impl<M> std::fmt::Debug for Heard<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Heard")
+    }
 }
 
 /// A piece of the screen.
@@ -209,6 +239,7 @@ pub struct View<M> {
     tap: Option<M>,
     held: Option<M>,
     pulled: Option<M>,
+    typed: Option<Heard<M>>,
     children: Vec<View<M>>,
 }
 
@@ -224,8 +255,9 @@ fn stacked<M>(axis: u8, children: Vec<View<M>>) -> View<M> {
         near: 0,
         fold: None,
         title: false,
+        field: None,
     };
-    View { key: None, props, tap: None, held: None, pulled: None, children }
+    View { key: None, props, tap: None, held: None, pulled: None, typed: None, children }
 }
 
 /// Children one under the other, as wide as the column.
@@ -433,6 +465,14 @@ pub fn choices<M>(names: &[&str], used: usize, m: impl Fn(usize) -> M) -> View<M
     all.height(Size::Fixed(56.0)).padding(4.0).spacing(4.0).fill(Role::Veil, Radius::Full)
 }
 
+/// A text field with `words` in it, `hint` where there are none. `m` says what the typing means: keep the text it is
+/// given ([`Typed`]). [`View::typed`] makes one of any look.
+pub fn field<M>(words: &str, hint: &str, m: impl Fn(Typed) -> M + 'static) -> View<M> {
+    let f = Field { text: words.into(), hint: hint.into(), ..Default::default() };
+    let look = text("").style(TextRole::BodyLarge).padding_each(16.0, 14.0, 16.0, 14.0);
+    look.fill(Role::Surface, Radius::M).typed(f, m)
+}
+
 /// A switch that is on or off; `m` says what a tap means (it does not change by itself).
 pub fn switch<M>(on: bool, m: M) -> View<M> {
     let knob = column(vec![]).size(26.0, 26.0).fill(if on { Role::OnAccent } else { Role::OnSurfaceDim }, Radius::Full);
@@ -589,6 +629,43 @@ impl<M> View<M> {
         self
     }
 
+    /// Makes a [`text`] of any look a text field: the system draws the cursor and the keyboard, `m` says what the typing
+    /// means. The field shows `f.text`: keep what was typed, or it goes back to what it was. [`field`] is the ready-made
+    /// one.
+    pub fn typed(mut self, f: Field, m: impl Fn(Typed) -> M + 'static) -> Self {
+        self.props.field = Some(f);
+        self.typed = Some(Heard(Rc::new(m)));
+        self
+    }
+    fn in_field(mut self, f: impl FnOnce(&mut Field)) -> Self {
+        self.props.field.as_mut().map(f);
+        self
+    }
+    /// A [`field`] of many lines: Enter begins a new one.
+    pub fn many(self) -> Self {
+        self.in_field(|f| f.many = true)
+    }
+    /// The word on the keyboard's Enter while a finger is in this [`field`].
+    pub fn enter(self, e: Enter) -> Self {
+        self.in_field(|f| f.enter = e)
+    }
+    /// Whether the app wants the keyboard on this [`field`]: it opens when this becomes true, and goes when it is no more.
+    pub fn focus(self, yes: bool) -> Self {
+        self.in_field(|f| f.focus = yes)
+    }
+    /// Most bytes of text in this [`field`].
+    pub fn limit(self, bytes: u32) -> Self {
+        self.in_field(|f| f.limit = bytes)
+    }
+    /// A [`field`] for a number: the keyboard opens on its numbers.
+    pub fn digits(self) -> Self {
+        self.in_field(|f| f.digits = true)
+    }
+    /// A [`field`] drawn as dots, whose text cannot be copied.
+    pub fn secret(self) -> Self {
+        self.in_field(|f| f.secret = true)
+    }
+
     /// A long press: once, when a finger has rested on it; no tap follows.
     pub fn on_long(mut self, m: M) -> Self {
         self.held = Some(m);
@@ -668,6 +745,7 @@ trait Wire {
     fn near(&mut self, n: Node, thing: u64) -> io::Result<()>;
     fn fold(&mut self, n: Node, f: Option<Fold>) -> io::Result<()>;
     fn title(&mut self, n: Node, on: bool) -> io::Result<()>;
+    fn field(&mut self, n: Node, f: &Field) -> io::Result<()>;
 }
 
 impl Wire for crate::App {
@@ -736,6 +814,9 @@ impl Wire for crate::App {
     fn fold(&mut self, n: Node, f: Option<Fold>) -> io::Result<()> {
         crate::App::fold(self, n, f)
     }
+    fn field(&mut self, n: Node, f: &Field) -> io::Result<()> {
+        crate::App::field(self, n, f)
+    }
     fn title(&mut self, n: Node, on: bool) -> io::Result<()> {
         crate::App::title(self, n, on)
     }
@@ -765,6 +846,15 @@ impl Kept {
             && self.props.label.is_some() == p.label.is_some()
             && (self.props.fill.is_none() || p.fill.is_some())
             && self.props.surface.is_some() == p.surface.is_some()
+            && self.props.field.is_some() == p.field.is_some()
+    }
+
+    /// The owner typed `text` in the field `n`, here or under it.
+    fn typed_in(&mut self, n: Node, text: &str) {
+        match &mut self.props.field {
+            Some(f) if self.node == n => f.text = text.into(),
+            _ => self.children.iter_mut().for_each(|k| k.typed_in(n, text)),
+        }
     }
 }
 
@@ -773,13 +863,14 @@ struct Screen<M> {
     top: Vec<Kept>,
     taps: HashMap<u32, M>,
     keys: HashMap<u64, Node>,
+    typed: HashMap<u32, Heard<M>>,
     /// Edits of this turn.
     sent: usize,
 }
 
 impl<M> Default for Screen<M> {
     fn default() -> Self {
-        Screen { top: vec![], taps: HashMap::new(), keys: HashMap::new(), sent: 0 }
+        Screen { top: vec![], taps: HashMap::new(), keys: HashMap::new(), typed: HashMap::new(), sent: 0 }
     }
 }
 
@@ -788,6 +879,7 @@ impl<M: Clone> Screen<M> {
     fn show(&mut self, w: &mut impl Wire, v: View<M>) -> io::Result<usize> {
         self.taps.clear();
         self.keys.clear();
+        self.typed.clear();
         self.sent = 0;
         let top = std::mem::take(&mut self.top);
         self.top = self.children(w, ROOT, top, vec![v])?;
@@ -844,7 +936,7 @@ impl<M: Clone> Screen<M> {
     }
 
     fn one(&mut self, w: &mut impl Wire, at: Node, n: u32, old: Option<Kept>, v: View<M>) -> io::Result<Kept> {
-        let View { key, props, tap, held, pulled, children } = v;
+        let View { key, props, tap, held, pulled, typed, children } = v;
         let (node, was, tapped, reached, under) = match old {
             Some(k) => (k.node, Some(k.props), k.tapped, k.reach, k.children),
             None => {
@@ -886,6 +978,13 @@ impl<M: Clone> Screen<M> {
         if props.title != was.title {
             w.title(node, props.title)?;
             self.sent += 1;
+        }
+        if let Some(f) = props.field.as_ref().filter(|_| props.field != was.field) {
+            w.field(node, f)?;
+            self.sent += 1;
+        }
+        if let Some(t) = typed {
+            self.typed.insert(node.0, t);
         }
         if props.state != was.state {
             w.state(node, props.state.0, props.state.1)?;
@@ -956,6 +1055,10 @@ impl<A: App> Opened<A> {
     /// Waits for what happens next and lets the app answer; false when its window was closed.
     pub fn step(&mut self) -> io::Result<bool> {
         let e = self.app.wait()?;
+        // What the system shows is what was typed: the next screen says it only when the app made it another.
+        if let Event::Typed { field, text, .. } = &e {
+            self.screen.top.iter_mut().for_each(|k| k.typed_in(*field, text));
+        }
         let mut sys = Sys { app: &mut self.app, keys: &self.screen.keys };
         match e {
             Event::Close => return Ok(false),
@@ -963,6 +1066,11 @@ impl<A: App> Opened<A> {
             Event::Tapped(n) => {
                 if let Some(m) = self.screen.taps.get(&n).cloned() {
                     self.a.update(m, &mut sys)?;
+                }
+            }
+            Event::Typed { field, text, enter } => {
+                if let Some(h) = self.screen.typed.get(&field.0).cloned() {
+                    self.a.update((h.0)(Typed { text, enter }), &mut sys)?;
                 }
             }
             e => {
@@ -1122,6 +1230,10 @@ mod tests {
         }
         fn state(&mut self, n: Node, disabled: bool, selected: bool) -> io::Result<()> {
             self.at(n, "state").0.state = (disabled, selected);
+            Ok(())
+        }
+        fn field(&mut self, n: Node, f: &Field) -> io::Result<()> {
+            self.at(n, "field").0.field = Some(f.clone());
             Ok(())
         }
         fn tap(&mut self, n: Node, tag: u32) -> io::Result<()> {
@@ -1308,5 +1420,20 @@ mod tests {
             assert_eq!(s.taps.len(), s2.taps.len());
             assert_eq!(t.nodes.len(), t2.nodes.len(), "nothing left behind");
         }
+    }
+
+    #[test]
+    fn a_field_is_said_again_only_when_the_app_makes_it_another_text() {
+        let (mut t, mut s) = (Tree::new(), Screen::default());
+        let page =
+            |words: &str| column(vec![field(words, "Name", |t| t.text.len()).many().enter(Enter::Next).limit(9)]);
+        s.show(&mut t, page("")).unwrap();
+        let n = Node(*s.typed.keys().next().unwrap());
+        assert_eq!((s.typed[&n.0].0)(Typed { text: "abc".into(), enter: false }), 3);
+        s.top.iter_mut().for_each(|k| k.typed_in(n, "abc"));
+        assert_eq!(s.show(&mut t, page("abc")).unwrap(), 0);
+        assert_eq!(s.show(&mut t, page("ABC")).unwrap(), 1);
+        let f = t.nodes[&n.0].0.field.clone().unwrap();
+        assert!(f.text == "ABC" && f.many && f.enter == Enter::Next && f.limit == 9);
     }
 }

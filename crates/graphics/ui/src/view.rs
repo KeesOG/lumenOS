@@ -118,6 +118,27 @@ impl Fold {
     }
 }
 
+/// Where in the text it is in a view stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    /// Before this byte.
+    Caret(usize),
+    /// Over the bytes from one to another: which of the three pieces ([`View::over_chars`]).
+    Over(usize, usize, u8),
+}
+
+/// How a finger was on a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Tap,
+    Long,
+}
+
+/// Turns a finger on a text into the app's message.
+pub type OnText<M> = Rc<dyn Fn(usize, Press) -> M>;
+/// Turns the byte a grip is dragged to into the app's message.
+pub type OnGrip<M> = Rc<dyn Fn(usize) -> M>;
+
 /// Turns a drag into the app's message.
 pub type OnDrag<M> = Rc<dyn Fn(Drag) -> M>;
 
@@ -166,6 +187,14 @@ pub struct View<M> {
     pub unfold: bool,
     /// Placed where the view marked as this thing is ([`View::near`]).
     pub near: Option<u64>,
+    /// Placed before this byte of the text of the view it is in ([`View::at_char`]), or over some of it.
+    pub spot: Option<Spot>,
+    /// A finger on this text says at which byte ([`View::on_text`]).
+    pub on_text: Option<OnText<M>>,
+    /// Dragged, it says which byte of the text it is in the finger means ([`View::on_grip`]).
+    pub on_grip: Option<OnGrip<M>>,
+    /// Scrolled into sight when it comes and whenever this number changes ([`View::show`]).
+    pub show: Option<u64>,
     /// Its card covers the whole screen, whatever room it has ([`View::cover`]).
     pub cover: bool,
     /// Changes with how far the page beside it is scrolled ([`View::fold`]).
@@ -214,6 +243,10 @@ impl<M> View<M> {
             morph: None,
             unfold: false,
             near: None,
+            spot: None,
+            on_text: None,
+            on_grip: None,
+            show: None,
             cover: false,
             fold: None,
             scroll: false,
@@ -331,6 +364,38 @@ impl<M> View<M> {
     /// a row as wide as its page opens too. In a view that is on its way itself, it goes with that.
     pub fn unfold(mut self, id: u64) -> Self {
         (self.morph, self.unfold) = (Some(id), true);
+        self
+    }
+
+    /// For a child of a text: a cursor. It stands before that byte, as high as the line and as wide as it says.
+    pub fn at_char(mut self, byte: usize) -> Self {
+        self.spot = Some(Spot::Caret(byte));
+        self
+    }
+
+    /// For a child of a text: one of the three pieces that cover its bytes `from` to `to`: 0 on the first line, 1 the
+    /// whole lines between, 2 on the last. A piece there is nothing for is empty.
+    pub fn over_chars(mut self, from: usize, to: usize, piece: u8) -> Self {
+        self.spot = Some(Spot::Over(from, to, piece));
+        self
+    }
+
+    /// For a text: a tap or a long press on it sends what `f` makes of the byte under the finger.
+    pub fn on_text(mut self, f: impl Fn(usize, Press) -> M + 'static) -> Self {
+        self.on_text = Some(Rc::new(f));
+        self
+    }
+
+    /// For a view placed in a text ([`View::at_char`]), or in one that is: a finger that drags it sends the byte it is
+    /// dragged to, as if the finger held the middle of that line.
+    pub fn on_grip(mut self, f: impl Fn(usize) -> M + 'static) -> Self {
+        self.on_grip = Some(Rc::new(f));
+        self
+    }
+
+    /// Keeps it in sight: what it scrolls in goes to where it shows, when it comes and whenever `n` changes.
+    pub fn show(mut self, n: u64) -> Self {
+        self.show = Some(n);
         self
     }
 

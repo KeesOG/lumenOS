@@ -864,6 +864,7 @@ fn a_hidden_layer_too_big_for_a_frame_does_not_hold_up_the_small_ones_behind_it(
     let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
     let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
     let mut r = Gles::new(&ctx).unwrap();
+    r.untimed();
     let mut s = Scene::new(Mode::Beautiful);
     let (w, h) = (W as f32, H as f32);
     let card = |c: [f32; 4]| Paint::Card { color: c, radius: 0.0, elevation: 0.0, lit: false };
@@ -893,6 +894,38 @@ fn a_hidden_layer_too_big_for_a_frame_does_not_hold_up_the_small_ones_behind_it(
         r.waiting().contains(&other)
     });
     assert_eq!(waited.count(), 30);
+}
+
+#[test]
+fn a_row_of_small_layers_waits_once_not_once_each() {
+    let Ok(ctx) = Context::headless() else { return eprintln!("no host GL: skipped") };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    r.untimed();
+    let mut s = Scene::new(Mode::Beautiful);
+    let (w, h) = (W as f32, H as f32);
+    let card = |c: [f32; 4]| Paint::Card { color: c, radius: 0.0, elevation: 0.0, lit: false };
+    // Ten screens of layers show: no frame has room.
+    s.add([0.0, 0.0], [w, h], Paint::Backdrop { top: [0.0; 3], bottom: [0.0; 3], glows: vec![] });
+    for _ in 0..9 {
+        s.add([0.0, 0.0], [w, h], card([0.0, 0.0, 1.0, 0.5]));
+    }
+    draw(&ctx, &mut screen, &mut r, &s, None);
+    // A row of buttons comes, hidden until its picture is there.
+    let row = s.add([0.0, 100.0], [w, 40.0], Paint::Group);
+    s.place(row).unwrap().opacity = 0.0;
+    for i in 0..8 {
+        let b = s.add([40.0 * i as f32, 100.0], [36.0, 40.0], card([1.0, 0.0, 0.0, 1.0]));
+        s.place(b).unwrap().group = Some(row);
+    }
+    let mut most = 0;
+    let waited = (0..60).take_while(|_| {
+        most = most.max(draw(&ctx, &mut screen, &mut r, &s, None).0.painted);
+        !r.waiting().is_empty()
+    });
+    let waited = waited.count();
+    assert!((8..=15).contains(&waited), "{waited} frames");
+    assert!(most <= 2, "one a frame, and the row's picture with the last: {most}");
 }
 
 #[test]

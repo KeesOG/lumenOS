@@ -162,6 +162,24 @@
 #define LUMEN_ALARM_DAYS 5 /* u8 */
 #define LUMEN_ALARM_QUIET 6 /* bool */
 
+/* Field (from the app) */
+#define LUMEN_MSG_FIELD 22
+#define LUMEN_FIELD_ID 1 /* u32 */
+#define LUMEN_FIELD_TEXT 2 /* string */
+#define LUMEN_FIELD_HINT 3 /* string */
+#define LUMEN_FIELD_MANY 4 /* bool */
+#define LUMEN_FIELD_ENTER 5 /* u8 */
+#define LUMEN_FIELD_LIMIT 6 /* u32 */
+#define LUMEN_FIELD_FOCUS 7 /* bool */
+#define LUMEN_FIELD_SEEN 8 /* u32 */
+#define LUMEN_FIELD_SECRET 9 /* bool */
+#define LUMEN_FIELD_DIGITS 10 /* bool */
+
+/* Keys (from the app) */
+#define LUMEN_MSG_KEYS 23
+#define LUMEN_KEYS_ON 1 /* bool */
+#define LUMEN_KEYS_ENTER 2 /* u8 */
+
 /* Welcome (from the system) */
 #define LUMEN_MSG_WELCOME 64
 #define LUMEN_WELCOME_PROTOCOL 1 /* u32 */
@@ -215,5 +233,17 @@
 /* Zone (from the system) */
 #define LUMEN_MSG_ZONE 74
 #define LUMEN_ZONE_EAST 1 /* i32 */
+
+/* Typed (from the system) */
+#define LUMEN_MSG_TYPED 75
+#define LUMEN_TYPED_ID 1 /* u32 */
+#define LUMEN_TYPED_TEXT 2 /* string */
+#define LUMEN_TYPED_SEQ 3 /* u32 */
+#define LUMEN_TYPED_ENTER 4 /* bool */
+
+/* Key (from the system) */
+#define LUMEN_MSG_KEY 76
+#define LUMEN_KEY_KIND 1 /* u8 */
+#define LUMEN_KEY_TEXT 2 /* string */
 
 #endif

@@ -23,6 +23,9 @@ pub struct LumenApp {
     height: f32,
     /// The last granted file's name (for showing).
     granted: String,
+    /// What the last Typed or Key event was about, and how much typing in each field the app has seen.
+    typed: String,
+    seen: std::collections::HashMap<u32, u32>,
     /// Pixels per unit.
     unit: f32,
     /// Own surfaces (D65), by node.
@@ -119,6 +122,17 @@ pub const EVENT_TICK: u32 = 9;
 pub const EVENT_ALARMS: u32 = 10;
 /// The owner's clock changed zone: [`lumen_zone`] has the new one.
 pub const EVENT_ZONE: u32 = 11;
+/// The text of a field (`tag`: the node) is what [`lumen_typed`] says; and, for the second, Enter was tapped.
+pub const EVENT_TYPED: u32 = 12;
+pub const EVENT_ENTERED: u32 = 13;
+/// A key of the keyboard [`lumen_keys`] asked for: `tag` is one of `KEY_*`.
+pub const EVENT_KEY: u32 = 14;
+/// [`EVENT_KEY`]: this text was typed ([`lumen_typed`]), the letter before the cursor goes, Enter, the owner put the
+/// keyboard away.
+pub const KEY_TEXT: u32 = 0;
+pub const KEY_BACK: u32 = 1;
+pub const KEY_ENTER: u32 = 2;
+pub const KEY_AWAY: u32 = 3;
 
 /// [`lumen_ask`]'s kinds (crates/proto/appproto/schema/app.schema `Ask`).
 pub const ASK_FILE: u8 = 1;
@@ -203,6 +217,8 @@ pub unsafe extern "C" fn lumen_connect(name: *const u8, len: usize) -> *mut Lume
                     width: w.width,
                     height: w.height,
                     granted: String::new(),
+                    typed: String::new(),
+                    seen: Default::default(),
                     unit: if w.unit.is_finite() && w.unit > 0.0 { w.unit } else { 1.0 },
                     surfaces: Default::default(),
                     east: w.east,
@@ -483,6 +499,62 @@ pub unsafe extern "C" fn lumen_set_label_mixed(
     status(a.conn.send(&Msg::Label(appproto::Label { id, text, size, color, align, weight, role, style })))
 }
 
+/// A text field (`lumen_field` in C).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    pub text: *const u8,
+    pub text_len: usize,
+    /// Shown faint while there is no text.
+    pub hint: *const u8,
+    pub hint_len: usize,
+    /// Most bytes of text (0: as many as the system takes, 16384).
+    pub limit: u32,
+    /// More lines than one: Enter begins a new one.
+    pub many: u8,
+    /// The word on Enter: `ENTER_*`.
+    pub enter: u8,
+    /// Going from 0 to 1 opens the keyboard on it, back to 0 puts it away.
+    pub focus: u8,
+    /// Drawn as dots, and not to be copied.
+    pub secret: u8,
+    /// The keyboard opens on its numbers.
+    pub digits: u8,
+}
+
+pub const ENTER_DONE: u8 = 0;
+pub const ENTER_NEXT: u8 = 1;
+pub const ENTER_SEARCH: u8 = 2;
+pub const ENTER_SEND: u8 = 3;
+pub const ENTER_GO: u8 = 4;
+pub const ENTER_ADD: u8 = 5;
+
+/// The node is a text field: the system draws its text, its cursor and the keyboard, and says what the text became
+/// ([`EVENT_TYPED`]). How it looks is the node's label (whose words are not shown), its fill and its layout. Send it again
+/// only to change it yourself: a text sent before the app saw newer typing is left out.
+///
+/// # Safety
+/// `f` is readable and its strings are readable for their lengths (or NULL with length 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_set_field(a: *mut LumenApp, id: u32, f: *const Field) -> i32 {
+    // SAFETY: the caller's promise.
+    let (Some(a), Some(f)) = (app(a), unsafe { f.as_ref() }) else { return -1 };
+    // SAFETY: the caller's promise.
+    let (Some(text), Some(hint)) = (unsafe { text(f.text, f.text_len) }, unsafe { text(f.hint, f.hint_len) }) else {
+        return -1;
+    };
+    let seen = a.seen.get(&id).copied().unwrap_or(0);
+    let (many, focus, secret, digits) = (f.many != 0, f.focus != 0, f.secret != 0, f.digits != 0);
+    let f = appproto::Field { id, text, hint, many, enter: f.enter, limit: f.limit, focus, seen, secret, digits };
+    status(a.conn.send(&Msg::Field(f)))
+}
+
+/// The keyboard for an app that draws its own text: each key comes as an [`EVENT_KEY`]. `enter`: `ENTER_*`.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_keys(a: *mut LumenApp, on: bool, enter: u8) -> i32 {
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Keys(appproto::Keys { on, enter }))))
+}
+
 /// A tap on the node sends a Tapped event with `tag` (0: none).
 #[unsafe(no_mangle)]
 pub extern "C" fn lumen_set_tap(a: *mut LumenApp, id: u32, tag: u32) -> i32 {
@@ -663,6 +735,15 @@ pub unsafe extern "C" fn lumen_wait(a: *mut LumenApp, e: *mut Event) -> i32 {
                 *e = Event { kind: EVENT_SHOWN, tag: 0, fd: -1 };
             }
             Ok(Got::Msg(Msg::AlarmsMay(m))) => *e = Event { kind: EVENT_ALARMS, tag: u32::from(m.yes), fd: -1 },
+            Ok(Got::Msg(Msg::Typed(t))) => {
+                a.typed = t.text;
+                a.seen.insert(t.id, t.seq);
+                *e = Event { kind: if t.enter { EVENT_ENTERED } else { EVENT_TYPED }, tag: t.id, fd: -1 };
+            }
+            Ok(Got::Msg(Msg::Key(k))) => {
+                a.typed = k.text;
+                *e = Event { kind: EVENT_KEY, tag: u32::from(k.kind), fd: -1 };
+            }
             Ok(Got::Msg(Msg::Zone(z))) => {
                 a.east = z.east;
                 *e = Event { kind: EVENT_ZONE, tag: 0, fd: -1 };
@@ -838,9 +919,26 @@ pub unsafe extern "C" fn lumen_ask(a: *mut LumenApp, ask: u32, kind: u8, why: *c
 /// `buf` points at `cap` writable bytes (or is NULL with `cap` 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lumen_granted_name(a: *mut LumenApp, buf: *mut u8, cap: usize) -> i64 {
-    let Some(a) = app(a) else { return -1 };
-    let mut n = a.granted.len().min(cap);
-    while !a.granted.is_char_boundary(n) {
+    // SAFETY: the caller's promise.
+    app(a).map_or(-1, |a| unsafe { copy_out(&a.granted, buf, cap) })
+}
+
+/// What the last [`EVENT_TYPED`], [`EVENT_ENTERED`] or [`EVENT_KEY`] was about, into `buf` (at most `cap` bytes, cut at a
+/// character): its length, -1 for NULL. A field's text is never longer than 16384 bytes.
+///
+/// # Safety
+/// `buf` points at `cap` writable bytes (or is NULL with `cap` 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_typed(a: *mut LumenApp, buf: *mut u8, cap: usize) -> i64 {
+    // SAFETY: the caller's promise.
+    app(a).map_or(-1, |a| unsafe { copy_out(&a.typed, buf, cap) })
+}
+
+/// # Safety
+/// `buf` points at `cap` writable bytes (or is NULL with `cap` 0).
+unsafe fn copy_out(s: &str, buf: *mut u8, cap: usize) -> i64 {
+    let mut n = s.len().min(cap);
+    while !s.is_char_boundary(n) {
         n -= 1;
     }
     if n > 0 {
@@ -848,7 +946,7 @@ pub unsafe extern "C" fn lumen_granted_name(a: *mut LumenApp, buf: *mut u8, cap:
             return -1;
         }
         // SAFETY: n <= cap; the caller's promise covers cap bytes at buf.
-        unsafe { std::ptr::copy_nonoverlapping(a.granted.as_ptr(), buf, n) };
+        unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), buf, n) };
     }
     n as i64
 }

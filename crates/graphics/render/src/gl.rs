@@ -949,6 +949,8 @@ pub struct Gles {
     waiting: Vec<LayerId>,
     /// Frames in a row that had layers to paint ahead and no room for any ([`PATIENCE`]).
     starved: u32,
+    /// [`Gles::untimed`].
+    untimed: bool,
     /// Processor time the frame to come has used before the renderer ([`Renderer::used`]), ms.
     used: f32,
     /// The scene's light in the frame being drawn (D121): glass stand-ins are painted with their rim lit by it.
@@ -976,6 +978,11 @@ const EACH: f32 = 0.045;
 /// Frames a layer painted ahead waits for a frame with room before it is painted all the same (so it always gets
 /// there, under something that never stops moving): half a second at 60 Hz, the style's longest spring.
 const PATIENCE: u32 = 30;
+/// A layer (or a group's picture) that costs no more than this many screens is small: a key, a line of words. It waits
+/// only [`SOON`] frames, and once one has, the small ones after it are painted one a frame. (Eight in a row of buttons
+/// waited half a second each, over a keyboard whose frames never had room: four seconds.)
+const SMALL: f32 = 0.2;
+const SOON: u32 = 6;
 /// Processor time a frame may have used before its painting is decided and still have all of [`CAPACITY`], ms:
 /// what a moving frame takes on that phone (toolkit 0.2–0.4 ms, the renderer's own start under 2). Time beyond
 /// it comes off what is painted ahead at [`SCREEN_MS`]: the frame in which the toolkit builds a new page (4 ms
@@ -1180,6 +1187,7 @@ impl Gles {
             pages: vec![],
             waiting: vec![],
             starved: 0,
+            untimed: false,
             used: 0.0,
             light: crate::LIGHT,
             fine: 1.0,
@@ -1210,6 +1218,12 @@ impl Gles {
     #[doc(hidden)]
     pub fn edge_shader(&mut self, on: bool) {
         self.edge_shader = on;
+    }
+
+    /// For tests: the time a frame has taken so far is not looked at, so that how busy the computer is changes nothing.
+    #[doc(hidden)]
+    pub fn untimed(&mut self) {
+        self.untimed = true;
     }
 
     /// For tests: layers longer than `texels` keep only a window of themselves.
@@ -2402,23 +2416,29 @@ impl Renderer for Gles {
         // calls for this frame's layers will still take (those it composes: what lies outside the damage costs none).
         let composes = |l: &crate::Layer| damage.iter().any(|d| d.intersects(&l.shown(scene.mode)));
         let showing_now = shown.iter().filter(|(_, l, _)| showing(l) && !scene.grouped(l) && composes(l)).count();
+        let untimed = self.untimed;
         let used = |began: std::time::Instant, painting: usize| {
+            let took = if untimed { 0.0 } else { before + began.elapsed().as_secs_f32() * 1000.0 };
             let calls = PAINT_CPU_MS * painting as f32 + COMPOSE_CPU_MS * showing_now as f32;
-            ((before + began.elapsed().as_secs_f32() * 1000.0 + calls - FREE_MS).max(0.0)) / SCREEN_MS
+            ((took + calls - FREE_MS).max(0.0)) / SCREEN_MS
         };
         // Hidden layers this frame has no room for: they wait, and so does what shows them (a colour change).
         // The first of them has the first call on every frame's room, and once it has waited out its patience it is
         // painted all the same, alone. Until then the smaller ones behind it use the room it leaves (a hidden shade
         // as big as the screen kept 89 layers waiting for half a second of nearly empty frames, and the cards of the
         // switcher were painted as they came into sight).
+        let (starved, patience) = (self.starved, self.patience);
+        let due = |c: f32| starved >= if c <= SMALL { SOON.min(patience) } else { patience };
+        let mut forced = false;
         let mut left = vec![];
         for (n, &(id, l, e)) in ahead.iter().enumerate() {
             let c = cost(l, &e);
-            if !fits(spent + used(began, stale.len().saturating_add(1)), c)
-                && !(n == 0 && self.starved >= self.patience)
-            {
-                left.push(id);
-                continue;
+            if !fits(spent + used(began, stale.len().saturating_add(1)), c) {
+                if n > 0 || !due(c) {
+                    left.push(id);
+                    continue;
+                }
+                forced = c <= SMALL;
             }
             if matches!(l.paint(), Paint::Text { .. }) {
                 let mut quads = self.glyph_quads(l.paint(), l.size);
@@ -2478,10 +2498,10 @@ impl Renderer for Gles {
             // A hidden group is made from its members (drawn into its cache, a screen of it costs as a screen of
             // painting on that phone) when the frame has room, or has had none for too long.
             let c = cost(l, &e);
-            if !showing(l) && complete && !fits(spent, c) && self.starved < self.patience {
+            if !showing(l) && complete && !fits(spent, c) && !due(c) {
                 hungry = true;
             }
-            if !showing(l) && (!complete || (!fits(spent, c) && self.starved < self.patience)) {
+            if !showing(l) && (!complete || (!fits(spent, c) && !due(c))) {
                 self.waiting.push(id);
                 continue;
             }
@@ -2492,7 +2512,12 @@ impl Renderer for Gles {
             ready.insert(id);
         }
         stats.waiting = (self.waiting.len() - layers_left) as u32;
-        self.starved = if hungry { self.starved.saturating_add(1) } else { 0 };
+        self.starved = match hungry {
+            true => self.starved.saturating_add(1),
+            // (The small ones behind it have waited as long.)
+            false if forced && !self.waiting.is_empty() => self.starved,
+            false => 0,
+        };
         // A group that isn't live yet but is painted, at opacity and scale 1 (one leaving, on the frame of its
         // removal), shows exactly its members' pixels: it is composed in their place, one layer for all of them.
         let stands_in: FastSet<LayerId> = shown

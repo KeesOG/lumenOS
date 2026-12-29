@@ -2,12 +2,16 @@
 //! connection, checked against limits, and turned into toolkit views at each Commit. Everything here comes from
 //! another process: foreign bytes (CLAUDE.md). A message that breaks a rule is a protocol error and ends the app.
 
+use crate::typing::{Field, MAX_FIELD, Typing};
 use appproto::Msg;
 use std::collections::HashMap;
 use std::rc::Rc;
-use ui::{Align, Cross, Fonts, Main, Size, View, column, row, stack, text};
+use ui::{Align, Cross, Fonts, Main, Size, View, column, row, spacer, stack, text};
 
-/// Limits of one app's tree.
+/// How far down from the top of its line a grip of marked words reaches (units).
+const KNOB: f32 = 48.0;
+/// Limits of one app's tree. This one: bytes of text in all its fields.
+pub const MAX_HELD: usize = 1 << 20;
 pub const MAX_NODES: usize = 4096;
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_TEXT: usize = 4096;
@@ -50,6 +54,8 @@ struct Node {
     scroll: bool,
     fill: Option<Fill>,
     label: Option<Label>,
+    /// A text field: the words of its label are its own.
+    field: Option<Field>,
     tap: Option<u32>,
     look: Option<(f32, f32)>,
     /// How changes of the node and its children move, if the app named a spring token.
@@ -96,9 +102,13 @@ pub const MAX_BARS: u32 = 3;
 
 /// How an app's node is dragged down (a sheet): what a finger on it sends the shell, and the one being dragged now with
 /// how far down it is (units).
-pub struct Pull<M> {
+pub struct Pull<'a, M> {
     pub to: fn(u32, ui::Drag) -> M,
     pub now: Option<(u32, f32)>,
+    /// The field being typed in, what a finger on a field sends, and one on an end of the marked words (the last?).
+    pub typing: Option<&'a Typing>,
+    pub text: fn(u32, usize, ui::Press) -> M,
+    pub grip: fn(bool, usize) -> M,
 }
 
 /// What an app is drawn with (D121, D125): the user's style, and the same style in the dark for what lies on the
@@ -177,6 +187,21 @@ struct Label {
     style: Option<style::TextRole>,
 }
 
+impl Label {
+    /// How a field's text looks that has no Label.
+    fn plain() -> Label {
+        Label {
+            text: String::new(),
+            size: 16.0,
+            color: 0,
+            align: 0,
+            bold: false,
+            role: Some(style::Role::OnSurface),
+            style: Some(style::TextRole::Body),
+        }
+    }
+}
+
 /// A token from its wire number: 0 is "the raw value", n is token n - 1; a number past the tokens this system
 /// knows (a newer app) is the raw value too.
 fn token<T>(n: u8, from: fn(u8) -> Option<T>) -> Option<T> {
@@ -188,6 +213,8 @@ pub struct Tree {
     nodes: HashMap<u32, Node>,
     shown: Rc<HashMap<u32, Node>>,
     pub commits: u32,
+    /// Bytes of text in its fields.
+    held: usize,
     /// Pixels per unit: a surface's box in units.
     pub unit: f32,
     /// The app's tile (for its views' keys).
@@ -234,7 +261,7 @@ impl Default for Tree {
     fn default() -> Self {
         let mut nodes = HashMap::new();
         nodes.insert(0, Node { cross: 3, ..Default::default() });
-        Tree { shown: Rc::new(nodes.clone()), nodes, commits: 0, unit: 1.0, tile: 0 }
+        Tree { shown: Rc::new(nodes.clone()), nodes, commits: 0, unit: 1.0, tile: 0, held: 0 }
     }
 }
 
@@ -291,6 +318,7 @@ impl Tree {
                 let mut gone = vec![r.id];
                 while let Some(id) = gone.pop() {
                     if let Some(n) = self.nodes.remove(&id) {
+                        self.held = self.held.saturating_sub(n.field.map_or(0, |f| f.text.len()));
                         gone.extend(n.children);
                     }
                 }
@@ -331,6 +359,33 @@ impl Tree {
                     radius_role: token(f.radius_role, style::Radius::from_u8),
                     elevation_role: token(f.elevation_role, style::Elevation::from_u8),
                 });
+            }
+            Msg::Field(f) => {
+                if f.text.len() > MAX_FIELD || f.hint.len() > MAX_TEXT {
+                    return Err(format!("a field's text longer than {MAX_FIELD} bytes"));
+                }
+                let new = Field {
+                    text: f.text,
+                    hint: f.hint,
+                    many: f.many,
+                    enter: f.enter,
+                    limit: if f.limit == 0 { MAX_FIELD } else { (f.limit as usize).min(MAX_FIELD) },
+                    focus: f.focus,
+                    secret: f.secret,
+                    digits: f.digits,
+                    seq: f.seen,
+                };
+                let n = self.node(f.id)?;
+                let old = n.field.take().unwrap_or_default();
+                // An answer to a text that was typed on since: what was typed stays.
+                let late = f.seen != old.seq;
+                let new = if late { Field { text: old.text.clone(), seq: old.seq, ..new } } else { new };
+                let held = (new.text.len(), old.text.len());
+                n.field = Some(new);
+                self.held = self.held.saturating_add(held.0).saturating_sub(held.1);
+                if self.held > MAX_HELD {
+                    return Err(format!("more than {MAX_HELD} bytes in its fields"));
+                }
             }
             Msg::Label(l) => {
                 if l.text.len() > MAX_TEXT {
@@ -402,7 +457,7 @@ impl Tree {
     pub fn shown(&self) -> Shown {
         let all = || self.shown.values();
         let cards = all().any(|n| n.fill.as_ref().is_some_and(|f| f.role.is_some()));
-        let words = all().any(|n| n.label.as_ref().is_some_and(|l| l.role.is_some()));
+        let words = all().any(|n| n.field.is_some() || n.label.as_ref().is_some_and(|l| l.role.is_some()));
         let pixels = all().any(|n| n.surface.is_some());
         // (Nothing committed yet: only the root.)
         let custom = self.shown.len() > 1 && !cards && (pixels || !words);
@@ -429,6 +484,14 @@ impl Tree {
         up.take(MAX_DEPTH + 1).any(|n| n.near.is_some())
     }
 
+    /// The owner typed this in the field `id` (the app is told it with `seq`).
+    pub fn typed(&mut self, id: u32, text: &str, seq: u32) {
+        if let Some(f) = self.nodes.get_mut(&id).and_then(|n| n.field.as_mut()) {
+            self.held = self.held.saturating_add(text.len()).saturating_sub(f.text.len());
+            (f.text, f.seq) = (text.to_string(), seq);
+        }
+    }
+
     /// Whether node `id` exists (as edited so far).
     pub fn has(&self, id: u32) -> bool {
         self.nodes.contains_key(&id)
@@ -439,6 +502,28 @@ impl Shown {
     /// Whether `other` shows the same commit and the same frames.
     pub fn same(&self, other: &Shown) -> bool {
         Rc::ptr_eq(&self.nodes, &other.nodes) && self.frames == other.frames
+    }
+
+    /// The text field `id`, if it is one.
+    pub fn field(&self, id: u32) -> Option<&Field> {
+        self.nodes.get(&id)?.field.as_ref()
+    }
+
+    /// The field that asks for the keyboard now and did not `before`; and whether one that did does no more.
+    pub fn focus(&self, before: Option<&Shown>) -> (Option<u32>, bool) {
+        let wants = |s: &Shown, id: &u32| s.field(*id).is_some_and(|f| f.focus);
+        let new = self.nodes.keys().find(|id| wants(self, id) && !before.is_some_and(|b| wants(b, id)));
+        let gone = before.is_some_and(|b| b.nodes.keys().any(|id| wants(b, id) && !wants(self, id)));
+        (new.copied(), gone)
+    }
+
+    /// The owner typed this in the field `id`: shown until the app's next screen.
+    pub fn typed(&mut self, id: u32, text: &str, seq: u32) {
+        if self.field(id).is_some_and(|f| f.seq != seq || f.text != text)
+            && let Some(f) = Rc::make_mut(&mut self.nodes).get_mut(&id).and_then(|n| n.field.as_mut())
+        {
+            (f.text, f.seq) = (text.to_string(), seq);
+        }
     }
 
     /// The app draws itself: it has none of the system's cards, and shows pixels of its own or names no colour of
@@ -463,9 +548,37 @@ impl Shown {
         &self,
         lk: &Page,
         tap: &impl Fn(u32) -> M,
-        pull: Option<Pull<M>>,
+        pull: Option<Pull<'_, M>>,
     ) -> View<M> {
         self.build(0, Passed { carded: self.custom, ..Default::default() }, lk, &mut (0, 0), (tap, pull.as_ref()))
+    }
+
+    /// The cursor of the field typed in, or the marked words with a grip at each end.
+    fn cursor<M: Clone + 'static>(&self, t: &Typing, ink: style::Color, grip: fn(bool, usize) -> M) -> Vec<View<M>> {
+        // (Keys no node has: nodes are 32 bits.)
+        let key = |n: u64| key(self.tile, 0) | n << 33;
+        let at = t.drawn(t.cursor);
+        // (Still, as everything on a screen nobody touches.)
+        let bar = |at: usize| row(vec![]).width(Size::Fixed(2.0)).fill(ink, 1.0, 0.0).at_char(at);
+        let Some((from, to)) = t.marked().map(|(a, b)| (t.drawn(a), t.drawn(b))) else {
+            return vec![bar(at).show(t.stands()).key(key(1))];
+        };
+        let mark = style::color::alpha(ink, 0.3);
+        let mut v: Vec<_> = (0..3)
+            .map(|i| row(vec![]).fill(mark, 2.0, 0.0).over_chars(from, to, i).key(key(2 + u64::from(i))))
+            .collect();
+        for (last, at) in [(false, from), (true, to)] {
+            // The knob hangs under the line; the finger has more room than the eye.
+            let knob = column(vec![spacer().grow(1.0), row(vec![]).size(18.0, 18.0).fill(ink, 9.0, 0.0)])
+                .cross(ui::Cross::Center)
+                .size(style::TOUCH_MIN, KNOB)
+                .on_grip(move |b| grip(last, b))
+                .key(1);
+            let hold = stack(vec![knob]).width(Size::Fixed(style::TOUCH_MIN)).at_char(at).key(key(5 + u64::from(last)));
+            v.push(bar(at).show(at as u64).key(key(7 + u64::from(last))));
+            v.push(hold);
+        }
+        v
     }
 
     fn build<M: Clone + 'static>(
@@ -474,7 +587,7 @@ impl Shown {
         from: Passed,
         lk: &Page,
         panes: &mut (u32, u32),
-        acts: (&impl Fn(u32) -> M, Option<&Pull<M>>),
+        acts: (&impl Fn(u32) -> M, Option<&Pull<'_, M>>),
     ) -> View<M> {
         use style::Role;
         let Some(n) = self.nodes.get(&id) else { return stack(vec![]) };
@@ -518,12 +631,13 @@ impl Shown {
         let panes = if n.look.is_some_and(|l| l.0 <= 0.0) { &mut unseen } else { panes };
         let kids = n.children.iter().map(|&c| self.build(c, here, lk, panes, acts)).collect();
         let (tap, pull) = acts;
+        let plain = n.field.as_ref().filter(|_| n.label.is_none()).map(|_| Label::plain());
         let mut v = match n.axis {
             1 => row(kids),
             2 => stack(kids),
             _ => column(kids),
         };
-        if let Some(l) = &n.label {
+        if let Some(l) = n.label.as_ref().or(plain.as_ref()) {
             let a = [Align::Start, Align::Center, Align::End][usize::from(l.align).min(2)];
             let (size, weight) = match l.style {
                 Some(t) => (st.text(t).size, st.text(t).weight),
@@ -539,8 +653,18 @@ impl Shown {
                 Some(r) => lk.ink(r, here),
                 None => rgba(l.color),
             };
-            let mut t = text(l.text.clone(), lk.fonts.weight(weight), size).color(color).align(a);
+            let typing = pull.and_then(|p| Some((p.typing.filter(|t| t.id == Some(id))?, p.grip)));
+            let field = typing.map(|t| &t.0.field).or(n.field.as_ref());
+            let (words, color) = match field {
+                Some(f) if f.text.is_empty() => (f.hint.clone(), lk.ink(Role::OnSurfaceDim, here)),
+                Some(f) => (Typing::shown(f), color),
+                None => (l.text.clone(), color),
+            };
+            let mut t = text(words, lk.fonts.weight(weight), size).color(color).align(a);
             t.children = v.children;
+            if let Some((typing, grip)) = typing {
+                t.children.extend(self.cursor(typing, lk.ink(Role::Accent, here), grip));
+            }
             v = t;
         }
         let size = |(k, x): (u8, f32)| match k {
@@ -617,10 +741,13 @@ impl Shown {
         if let Some(t) = n.tap {
             v = v.on_tap(tap(t));
         }
+        if let Some(&Pull { text, .. }) = pull.filter(|_| n.field.is_some()) {
+            v = v.on_text(move |at, how| text(id, at, how));
+        }
         if let Some(t) = n.held {
             v = v.on_long(tap(t));
         }
-        if let (Some(t), Some(&Pull { to, now })) = (n.pulled, pull) {
+        if let (Some(t), Some(&Pull { to, now, .. })) = (n.pulled, pull) {
             // (Solid: a finger on it is on it alone, and it stays under the status bar while it is dragged.)
             v = v.on_drag(move |d| to(t, d)).solid();
             if let Some((_, down)) = now.filter(|p| p.0 == t) {
@@ -669,7 +796,7 @@ mod tests {
         t.apply(Msg::Commit(Commit { frame: 1 })).unwrap();
         assert!(!t.shown().barred && !t.shown().titled());
         let st = Theme::default().resolve(&Choices::default(), None);
-        let pull = Pull { to: |t, _| t, now: Some((77, 30.0)) };
+        let pull = Pull { to: |t, _| t, now: Some((77, 30.0)), typing: None, text: |t, _, _| t, grip: |_, _| 0 };
         let v = t.shown().view_pulled(&look(&st, &st), &|t| t, Some(pull));
         let [page, veil, sheet, menu] = &v.children[..] else { panic!() };
         assert!(page.fold.is_none() && page.fill.unwrap().glass.is_some());
@@ -1019,5 +1146,24 @@ mod tests {
             t.apply(node(id, 0)).unwrap();
         }
         assert!(t.apply(node(MAX_NODES as u32, 0)).is_err(), "too many");
+    }
+
+    #[test]
+    fn the_text_of_fields_is_bounded_and_let_go() {
+        let mut t = Tree::default();
+        let field = |id, n: usize| Msg::Field(appproto::Field { id, text: "x".repeat(n), ..Default::default() });
+        for id in 1..=65 {
+            t.apply(node(id, 0)).unwrap();
+        }
+        assert!(t.apply(field(1, MAX_FIELD + 1)).is_err() && t.apply(field(99, 1)).is_err());
+        for id in 1..=64 {
+            t.apply(field(id, MAX_FIELD)).unwrap();
+        }
+        assert_eq!(t.held, MAX_HELD);
+        t.apply(field(1, MAX_FIELD)).unwrap();
+        assert!(t.apply(field(65, 1)).is_err());
+        t.apply(Msg::Remove(Remove { id: 1 })).unwrap();
+        t.apply(Msg::Remove(Remove { id: 65 })).unwrap();
+        assert_eq!(t.held, MAX_HELD - MAX_FIELD);
     }
 }
