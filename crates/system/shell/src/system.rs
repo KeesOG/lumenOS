@@ -1016,7 +1016,7 @@ impl Home {
         // A page is one view of its own, title and all: it comes and goes whole. (Loose beside each other, each row would
         // fade in when its own picture is ready, one after another through the page that goes.)
         let page = column(items).spacing(st.space(Space::M)).cross(Cross::Stretch).grow(1.0);
-        let page = page.key(SETTINGS_PAGE + s.page.place());
+        let page = page.key(SETTINGS_PAGE + s.page.place()).spring(st.spring(style::Motion::EffectsFast).into());
         let Page::Place { text: typed, keyboard } = &s.page else {
             let all = column(vec![page]).cross(Cross::Stretch).padding_each(18.0, 52.0, 18.0, 24.0);
             return all.on_tap(Msg::Ignore).key(SETTINGS);

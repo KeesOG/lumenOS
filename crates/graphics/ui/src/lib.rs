@@ -1352,6 +1352,16 @@ impl<A: App> Ui<A> {
             seen.collect()
         };
         let (was, is) = (marked(&self.items), marked(&items));
+        // A page: half the screen or more. One that comes, and the one it takes the place of, is what the user just asked
+        // for: nothing else moves until it is there, so its picture is made at once ([`Group::asked`]). In the room other
+        // frames leave there was none under glass, and it came half a second later.
+        let half = self.size[0] * self.size[1] * 0.5;
+        let pages = |list: &[Item<A::Msg>]| -> FastSet<u64> {
+            list.iter().filter(|it| it.size[0] * it.size[1] >= half).map(|it| it.path).collect()
+        };
+        let (pages_was, pages_is) = (pages(&self.items), pages(&items));
+        // What leaves goes with the spring it had, as it came.
+        let old_springs: HashMap<u64, Spring> = self.items.iter().map(|it| (it.path, it.spring)).collect();
         let old_marks: HashMap<u64, Rc<[Mark]>> =
             self.items.iter().filter(|it| !it.marks.is_empty()).map(|it| (it.path, it.marks.clone())).collect();
         let comes = |root: u64| !old_lines.contains_key(&root);
@@ -1565,6 +1575,7 @@ impl<A: App> Ui<A> {
                                 rest: None,
                                 waiting: false,
                                 asked: carried.is_some_and(|c| c.way.boxes.is_some())
+                                    || pages_is.contains(&root)
                                     || items.iter().any(|x| x.near.is_some() && x.line.contains(&root)),
                                 morph: carried,
                             });
@@ -1673,10 +1684,11 @@ impl<A: App> Ui<A> {
                 if let Some(layer) = self.scene.place(l.id) {
                     layer.group = None;
                 }
-                l.v[4].retarget(0.0, default, t);
+                l.v[4].retarget(0.0, old_springs.get(&k.0).copied().unwrap_or(default), t);
                 self.dying.push((k.1, l));
                 continue;
             }
+            let own = old_springs.get(&root).or(old_springs.get(&k.0)).copied().unwrap_or(default);
             let g = *leaving.entry(root).or_insert_with(|| {
                 // Still arriving as a group from the same view: that group turns round.
                 if let Some(g) = self.groups.iter_mut().find(|g| !g.leaving && g.root == root) {
@@ -1687,7 +1699,7 @@ impl<A: App> Ui<A> {
                     }
                     (g.leaving, g.to, g.stage) = (true, 0.0, 2);
                     g.morph = g.morph.or(carried);
-                    g.fade.retarget(0.0, default, t);
+                    g.fade.retarget(0.0, own, t);
                     return g.id;
                 }
                 let id = self.scene.add([0.0; 2], [1.0; 2], Paint::Group);
@@ -1700,12 +1712,12 @@ impl<A: App> Ui<A> {
                     root,
                     fade,
                     to: 0.0,
-                    spring: default,
+                    spring: own,
                     stage: 0,
                     leaving: true,
                     rest: None,
                     waiting: false,
-                    asked: carried.is_some_and(|c| c.way.boxes.is_some()),
+                    asked: carried.is_some_and(|c| c.way.boxes.is_some()) || pages_was.contains(&root),
                     morph: carried,
                 });
                 id
@@ -3393,6 +3405,34 @@ mod tests {
         let mut u = Ui::new(app, [300.0, 500.0], 1.0, Mode::Beautiful);
         u.frame(0);
         u
+    }
+
+    /// A page in place of another, and a small thing in place of another.
+    struct Turn(u64, u64, FontRef);
+
+    impl App for Turn {
+        type Msg = ();
+        fn update(&mut self, _: ()) {}
+        fn view(&self) -> View<()> {
+            let words = |k: u64| column(vec![text("a", &self.2, 20.0), text("b", &self.2, 20.0)]).key(k);
+            let page = words(self.0).grow(1.0).spring(Spring::QUICK);
+            column(vec![page, words(100 + self.1).height(Size::Fixed(60.0))]).cross(Cross::Stretch)
+        }
+    }
+
+    #[test]
+    fn a_page_that_takes_anothers_place_is_asked_for_and_both_go_by_its_own_spring() {
+        let turn = |to: (u64, u64)| {
+            let mut u = Ui::new(Turn(1, 1, inter()), [300.0, 500.0], 1.0, Mode::Beautiful);
+            u.frame(0);
+            u.with(|a| (a.0, a.1) = to);
+            u.frame(1000 * MS);
+            u
+        };
+        let u = turn((2, 1));
+        assert_eq!(u.groups.len(), 2);
+        assert!(u.box_waits() && u.groups.iter().all(|g| g.asked && g.spring == Spring::QUICK));
+        assert!(!turn((1, 2)).box_waits(), "a small thing waits for room: nothing else may stop for it");
     }
 
     #[test]
