@@ -1122,3 +1122,9 @@ text, checklists, drawing with a finger, a note locked with the PIN, reminders (
 Sound comes later. Browser: our own reader first (text, pictures, links, simple forms; no JavaScript, which is a program
 from a stranger, D90); web apps, webmail and video sites do not work in it. A full open-source engine (D14) may follow later
 as its own decision. Not chosen now: that engine first (large, slow on a cheap phone, patched every few weeks).
+
+**D155 · 2026-12-29 · Notes opens on its list; a locked note is part of it.** Maintainer chose the list first and left the
+form of locked notes to be worked out. A locked note keeps its place in the list as a frosted card with "Locked note" and its
+date: no title, no words, not found by search. A tap brings the system's own PIN pad (the app never sees the PIN), and the
+note opens out of its card; it locks again when it is left, the app goes out of sight or the screen turns off. What it holds
+is encrypted, not only hidden (D90: someone with the unlocked phone in hand, or a copy of the app's folder).
