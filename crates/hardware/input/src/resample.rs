@@ -21,11 +21,13 @@ pub const MAX_PREDICTION_NS: u64 = 8_000_000;
 /// have to guess less.
 const BEFORE_NS: u64 = 4_000_000;
 
-/// The same on a panel that reports in fits, and how far either side of that time its path is averaged. Measured on real
-/// fingers' recorded paths (BENCH.md, "A panel that reports in fits"): the steps are less than half as uneven for 11 ms more
-/// behind the finger; more of either gains little.
-const FITS_BEFORE_NS: u64 = 14_000_000;
+/// On a panel that reports in fits: how far either side of its time a finger's path is averaged. That time is this and one
+/// report of the panel before the frame's ([`Resampler::before`]), so the path is known to the end of the mean. A mean that
+/// reaches past the newest report takes the finger to rest there, for a part that changes with the report's age: a finger
+/// moving evenly then shows up to 3 pixels off, frame by frame (BENCH.md, "The mean of a path not yet known").
 const HALF_NS: u64 = 22_000_000;
+/// A panel's reports are taken to be this far apart until it is known (120 Hz).
+const EVERY_NS: u64 = 8_333_000;
 
 /// No sample for this long: the finger rests where the newest sample has it (a moving finger is reported at
 /// 60 Hz or more).
@@ -53,6 +55,8 @@ pub struct Resampler {
     /// going down to lifting.
     steady: Steady,
     fits: bool,
+    /// How far apart its reports were when these fingers went down (a changed one would make a step of its own).
+    apart: u64,
 }
 
 impl Resampler {
@@ -92,6 +96,7 @@ impl Resampler {
     pub fn start(&mut self, time_ns: u64, points: Vec<Point>) {
         self.steady.start(time_ns, &points);
         self.fits = self.steady.fits();
+        self.apart = if self.every > 0 { self.every.min(REST_NS / 2) } else { EVERY_NS };
         self.seen.clear();
         self.seen.push_back((time_ns, points));
         (self.given, self.ahead, self.longer) = (time_ns, false, 0);
@@ -121,13 +126,18 @@ impl Resampler {
         if self.fits { self.mean(frame_ns) } else { self.between(frame_ns) }
     }
 
+    /// How long before the frame's time the middle of the mean is.
+    fn before(&self) -> u64 {
+        HALF_NS + self.apart
+    }
+
     /// The mean of the path around a time a little before the frame's.
     fn mean(&mut self, frame_ns: u64) -> Option<(u64, Vec<Point>)> {
         if !self.moving() {
             return None;
         }
         // (Never before what a frame has had already.)
-        let at = frame_ns.saturating_sub(FITS_BEFORE_NS);
+        let at = frame_ns.saturating_sub(self.before());
         if at <= self.given {
             return None;
         }
@@ -284,6 +294,27 @@ mod tests {
         // Ten pixels a frame: within two and a half, where following the reports is up to eight off.
         assert!(most(&mut even()) > 6.0, "{}", most(&mut even()));
         assert!(most(&mut in_fits()) < 2.6, "{}", most(&mut in_fits()));
+    }
+
+    #[test]
+    fn an_even_finger_is_even_however_old_its_newest_report_is() {
+        // 1.2 px per ms, reported every 8.3 ms; frames that start up to 1.5 ms early or late see one report more or less.
+        let mut r = in_fits();
+        r.start(0, pt(0.0));
+        let (mut next, mut was) = (8_300_000u64, None);
+        for i in 6..120u64 {
+            let frame = i * 16_750_000;
+            let starts = frame - 1_500_000 + i * 7 % 4 * MS;
+            while next <= starts {
+                r.push(next, pt(next as f32 * 1.2e-6));
+                next += 8_300_000;
+            }
+            let Some((_, p)) = r.frame(frame) else { panic!("it moves") };
+            if let Some(w) = was.replace(p[0].x).filter(|_| i > 8) {
+                let step: f32 = p[0].x - w;
+                assert!((step - 20.1).abs() < 0.3, "frame {i}: {step}");
+            }
+        }
     }
 
     #[test]

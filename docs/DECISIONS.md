@@ -1098,8 +1098,9 @@ unreadable, as long as Lumen flashes properly and boots.
 **D151 · 2026-12-29 · A panel that reports in fits is followed by the mean of the finger's path (replaces how D137 does it).**
 D137's aim stays; its filter did not reach it at ordinary speeds. The maintainer felt it ("not completely smooth") with every
 frame on time, and found this one smooth. Such a panel (known from its reports: how much a step differs from the one before,
-over the travel, at 125 to 550 units a second) shows the finger 14 ms before the frame, averaged over 22 ms either side:
-about one of its cycles, so what it holds back and what it catches up with cancel out. Cost: some 10 ms more behind the finger.
+over the travel, at 125 to 550 units a second) shows the finger averaged over 22 ms either side of a moment 22 ms and one
+report of the panel before the frame (first 14 ms: the mean then reached past the newest report and wobbled by its age):
+about one of its cycles, so what it holds back and what it catches up with cancel out. Cost: some 25 ms more behind the finger.
 A panel that reports evenly is followed as before, once known. Let go, content goes on from where it is seen. Not
 chosen: a line or curve through the reports (as even, but overshoots a finger that stops), a longer mean (little gained).
 

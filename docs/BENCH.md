@@ -505,6 +505,22 @@ frames, near pauses: open. Audit (D141): speed: a mean over some 6 reports a fra
 Flow: one filter where there were two; a lift no longer moves what was shown. Security: reports with broken times or numbers
 are left out, the store is bounded. Better ways: those 13 steps.
 
+### The mean of a path not yet known (2026-12-29, reference phone; D151)
+The maintainer still saw uneven motion; the display's own times said 785 frames in 13.2 s, 2 steps off. The mean above reached
+8 ms past the frame's start, where no report is yet, and took the finger to rest there: for a part that changes with the
+age of the newest report. Replayed on the PC: four recorded strokes of that use, 6 phases, starts up to 1.5 ms early or late:
+
+| | step off, rms | worst | over 4 px | even finger, worst | behind the finger |
+|---|---|---|---|---|---|
+| 14 ms before the frame, 22 either side (was) | 2.20 px | 12.7 px | 7.6 % | 3.2 px | 16 ms |
+| the same, going on at the finger's speed | 2.28 px | 27.6 px | 5.2 % | 0.2 px | 14 ms |
+| 22 ms and one report before, 22 either side (now) | 0.59 px | 2.9 px | 0 % | 0.2 px | 30 ms |
+
+It also ends a stumble as a finger lets go (such a panel reports a lifting finger as nearly still): the last steps and the
+glide's first were 57, 29, 45, 43 px, now 65, 51, 43, 42. The delay follows the panel's own rate. Audit (D141): speed: the
+same mean; flow: no new path; security: the rate is bounded (20 ms); better ways: less delay with a shorter mean is less
+even (16 ms either side: 1.26 px). One panel only; the smoothed path it is judged by favours a filter that smooths.
+
 ### NEON, fourth pass: app icons (D129, `lumicon`, `speedbench` on the phone)
 | | Rust | NEON | gain |
 |---|---|---|---|
