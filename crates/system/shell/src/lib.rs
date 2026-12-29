@@ -1,6 +1,7 @@
 //! Lumen's shell (M1) as a library: the home screen app and its setup, shared by the shell on the phone and the
 //! simulator window on the PC (D12: the same code in both).
 
+pub mod alarms;
 #[cfg(unix)]
 pub mod appdlink;
 pub mod apps;
@@ -69,6 +70,7 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         others: vec![],
         switcher: None,
         cards_kept: Default::default(),
+        alarms: Default::default(),
         end_ask: vec![],
         usage: None,
         usage_ask: None,

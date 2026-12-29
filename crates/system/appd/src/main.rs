@@ -742,7 +742,7 @@ fn view(c: &Conn, id: &str, time: Duration) -> Result<(), String> {
     let Msg::Started(s) = ask(c, &Msg::Start(p::Start { id: id.into() }))? else { return Err("no app".into()) };
     let app = Conn::from_fd(s.conn.ok_or("no socket in the answer")?);
     println!("started {id} (pid {})", s.pid);
-    let welcome = appproto::Welcome { protocol: appproto::PROTOCOL, width: 600.0, height: 1000.0, unit: 1.0 };
+    let welcome = appproto::Welcome { protocol: appproto::PROTOCOL, width: 600.0, height: 1000.0, unit: 1.0, east: 0 };
     app.send(&appproto::Msg::Welcome(welcome)).map_err(|e| e.to_string())?;
     let mut poller = lsys::event::Poller::new().map_err(|e| e.to_string())?;
     poller.add(&app, 0).map_err(|e| e.to_string())?;

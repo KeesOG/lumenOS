@@ -1,0 +1,13 @@
+[package]
+name = "clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Clock: alarms, world clock, timers and a stopwatch (D153, D154) on the app kit."
+
+[dependencies]
+lumenapp.workspace = true
+
+[lints]
+workspace = true

@@ -36,7 +36,10 @@ enum {
     LUMEN_EVENT_SURFACE = 5, /* tag: the node whose surface buffers arrived */
     LUMEN_EVENT_FRAME = 6,   /* tag: the node whose last frame is on screen: draw the next */
     LUMEN_EVENT_HIDDEN = 7,  /* out of sight: save now; frozen a few seconds later, and may be ended there */
-    LUMEN_EVENT_SHOWN = 8    /* in sight again, as it left off */
+    LUMEN_EVENT_SHOWN = 8,   /* in sight again, as it left off */
+    LUMEN_EVENT_TICK = 9,    /* the time of lumen_set_tick has passed */
+    LUMEN_EVENT_ALARMS = 10, /* the owner said whether the app's alarms ring: tag 1 or 0 */
+    LUMEN_EVENT_ZONE = 11    /* the owner's clock changed zone: lumen_zone has it */
 };
 typedef struct lumen_event {
     uint32_t kind;
@@ -168,6 +171,16 @@ typedef struct {
     uint8_t progress; /* percent done + 1, shown as a bar; 0: no bar */
 } lumen_card;
 int lumen_set_card(lumen_app *a, const lumen_card *c);
+/* The system rings for the app: a full screen under its name and icon, whether the app runs or not. `id` is the app's own
+ * number (a later call with it replaces the alarm). `at`: once, seconds since 1970; or 0, and it rings at `minute` of the
+ * owner's day on `days` (bit 0 Monday ... bit 6 Sunday). Both 0: taken away. `quiet`: a reminder, felt once and not repeated. At most 32.
+ * The first one asks the owner. */
+int lumen_set_alarm(lumen_app *a, uint32_t id, const char *title, size_t len, uint64_t at, uint16_t minute, uint8_t days,
+                    bool quiet);
+/* Seconds the owner's clock is ahead of UTC now. */
+int32_t lumen_zone(lumen_app *a);
+/* A TICK event every `ms` milliseconds, as the wall clock passes a multiple of them, while the app is in sight. 0: none. */
+int lumen_set_tick(lumen_app *a, uint32_t ms);
 int lumen_wait(lumen_app *a, lumen_event *e);
 /* Asks for something outside the app (D64): LUMEN_ASK_FILE = a file the user picks (the pick is the grant). The
  * answer comes through lumen_wait as GRANTED or DENIED with tag == ask. */

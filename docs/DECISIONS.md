@@ -1115,3 +1115,10 @@ share of the battery: the phone cannot tell which app drew the current. Attacker
 **D153 · 2026-12-29 · Alarms and timers are the first jobs (D139 (2)); an app asks once.** Maintainer chose both as prompts.
 The system keeps the time and rings, so no app has to run; a Clock app comes with it; silent (screen and vibration) until
 sound is built. The first alarm an app sets asks the owner; after that it may, until switched off on the app's page (D152).
+
+**D154 · 2026-12-29 · The first system apps: Clock, Notes, then a reader for the web.** Maintainer chose each as a prompt.
+Clock: alarms, timers, stopwatch, world clock, bedtime (when to wake, how much sleep that leaves, a quiet reminder). Notes:
+text, checklists, drawing with a finger, a note locked with the PIN, reminders (the Clock's alarms), folders, pins, search.
+Sound comes later. Browser: our own reader first (text, pictures, links, simple forms; no JavaScript, which is a program
+from a stranger, D90); web apps, webmail and video sites do not work in it. A full open-source engine (D14) may follow later
+as its own decision. Not chosen now: that engine first (large, slow on a cheap phone, patched every few weeks).

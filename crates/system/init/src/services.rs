@@ -227,8 +227,8 @@ const WIFID_CALLS: &[u32] = {
 /// The shell holds the phone awake from an input event until it has handled it (EPOLLWAKEUP on its input
 /// devices, which the kernel ignores without CAP_BLOCK_SUSPEND, bit 36): a power key pressed as the phone goes to
 /// sleep is never lost to the suspend (D70, AUDIT FL3). The shell decides when the phone sleeps as it is, so the
-/// capability lets it do nothing it could not do already.
-const SHELL_CAPS: u64 = 1 << 36;
+/// capability lets it do nothing it could not do already. And an alarm that wakes the phone (WAKE_ALARM, bit 35, D153).
+const SHELL_CAPS: u64 = 1 << 35 | 1 << 36;
 
 /// The sensor service (D130): the vendor's module loaded in its process and its light socket. Measured with
 /// `systrace` on the reference phone (the module's loading, its log socket, its pipe and threads), plus the
@@ -277,6 +277,9 @@ const SHELL_CALLS: &[u32] = {
     &[
         // Its one event loop (FL3): epoll, and an eventfd its few helper threads wake it with.
         EVENTFD2,
+        // The next alarm (D153).
+        TIMERFD_CREATE,
+        TIMERFD_SETTIME,
         EPOLL_CREATE1,
         EPOLL_CTL,
         EPOLL_PWAIT,

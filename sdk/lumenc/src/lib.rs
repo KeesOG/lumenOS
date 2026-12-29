@@ -27,6 +27,13 @@ pub struct LumenApp {
     unit: f32,
     /// Own surfaces (D65), by node.
     surfaces: std::collections::HashMap<u32, Surface>,
+    /// Seconds the owner's clock is ahead of UTC.
+    east: i32,
+    /// Milliseconds between ticks (0: none), and when the next is due (ms since 1970).
+    tick: u32,
+    next_tick: u64,
+    /// Out of sight: no ticks.
+    hidden: bool,
 }
 
 /// A surface's two buffers, mapped here, and which of them are the app's to draw into.
@@ -106,6 +113,12 @@ pub const EVENT_FRAME: u32 = 6;
 pub const EVENT_HIDDEN: u32 = 7;
 /// The app is in sight again.
 pub const EVENT_SHOWN: u32 = 8;
+/// The time [`lumen_set_tick`] asked for has passed.
+pub const EVENT_TICK: u32 = 9;
+/// The owner said whether the app's alarms ring (`tag`: 1 or 0).
+pub const EVENT_ALARMS: u32 = 10;
+/// The owner's clock changed zone: [`lumen_zone`] has the new one.
+pub const EVENT_ZONE: u32 = 11;
 
 /// [`lumen_ask`]'s kinds (crates/proto/appproto/schema/app.schema `Ask`).
 pub const ASK_FILE: u8 = 1;
@@ -192,6 +205,10 @@ pub unsafe extern "C" fn lumen_connect(name: *const u8, len: usize) -> *mut Lume
                     granted: String::new(),
                     unit: if w.unit.is_finite() && w.unit > 0.0 { w.unit } else { 1.0 },
                     surfaces: Default::default(),
+                    east: w.east,
+                    tick: 0,
+                    next_tick: 0,
+                    hidden: false,
                 };
                 return Box::into_raw(Box::new(a));
             }
@@ -519,6 +536,69 @@ pub unsafe extern "C" fn lumen_set_card(a: *mut LumenApp, c: *const Card) -> i32
     status(a.conn.send(&Msg::Card(m)))
 }
 
+/// The system rings for the app (D153): a full screen under its name and icon, whether the app runs or not. `id` is the
+/// app's own number; a later call with it replaces the alarm. `at`: once, seconds since 1970; or 0, and it rings at
+/// `minute` of the owner's day on `days` (bit 0: Monday). Both 0: taken away. The first one asks the owner, and
+/// [`EVENT_ALARMS`] tells the answer. `quiet`: a reminder, felt once and not repeated. 0, or -1.
+///
+/// # Safety
+/// `title` points at `len` readable bytes (or is NULL with `len` 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_set_alarm(
+    a: *mut LumenApp,
+    id: u32,
+    title: *const u8,
+    len: usize,
+    at: u64,
+    minute: u16,
+    days: u8,
+    quiet: bool,
+) -> i32 {
+    // SAFETY: the caller's promise.
+    let (Some(a), Some(title)) = (app(a), unsafe { text(title, len) }) else { return -1 };
+    status(a.conn.send(&Msg::Alarm(appproto::Alarm { id, title, at, minute, days, quiet })))
+}
+
+/// Seconds the owner's clock is ahead of UTC now.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_zone(a: *mut LumenApp) -> i32 {
+    app(a).map_or(0, |a| a.east)
+}
+
+/// An [`EVENT_TICK`] every `ms` milliseconds from now on, at whole multiples of them by the wall clock (1000: as the
+/// second changes), only while the app is in sight. 0: none.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_tick(a: *mut LumenApp, ms: u32) -> i32 {
+    let Some(a) = app(a) else { return -1 };
+    if a.tick != ms {
+        (a.tick, a.next_tick) = (ms, 0);
+    }
+    0
+}
+
+/// Milliseconds since 1970.
+#[cfg(unix)]
+fn wall() -> u64 {
+    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(d.as_millis()).unwrap_or(0)
+}
+
+/// How long to wait for the next tick at `now` (0: it is due), where the one last waited for was at `*next`. A clock that
+/// was set moves it: never further away than one tick.
+#[cfg(unix)]
+fn until_tick(now: u64, every: u32, next: &mut u64) -> u64 {
+    let every = u64::from(every.max(1));
+    let coming = (now / every + 1) * every;
+    if *next == 0 || *next > coming {
+        *next = coming;
+    }
+    let left = next.saturating_sub(now);
+    if left == 0 {
+        *next = coming;
+    }
+    left
+}
+
 /// Opacity and scale, and how changes of this node and its children move: a spring token (`LUMEN_SPRING_*`).
 /// -1: not a token.
 #[unsafe(no_mangle)]
@@ -547,6 +627,21 @@ pub unsafe extern "C" fn lumen_wait(a: *mut LumenApp, e: *mut Event) -> i32 {
     // SAFETY: the caller's promise.
     let (Some(a), Some(e)) = (app(a), unsafe { e.as_mut() }) else { return -1 };
     loop {
+        // (In the browser a call never waits: the page moves the app on.)
+        #[cfg(unix)]
+        if a.tick > 0 && !a.hidden {
+            let left = until_tick(wall(), a.tick, &mut a.next_tick);
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&a.conn);
+            let mut p = [lsys::PollFd { fd, events: lsys::POLLIN, revents: 0 }];
+            if left == 0 {
+                *e = Event { kind: EVENT_TICK, tag: 0, fd: -1 };
+                return 0;
+            }
+            // (An interrupted wait is waited again: the time left is counted from the clock.)
+            if !lsys::poll(&mut p, i32::try_from(left).unwrap_or(i32::MAX)).is_ok_and(|n| n > 0) {
+                continue;
+            }
+        }
         match a.conn.recv(true) {
             Ok(Got::Msg(Msg::Tapped(t))) => *e = Event { kind: EVENT_TAPPED, tag: t.tag, fd: -1 },
             Ok(Got::Msg(Msg::Close(_)) | Got::Closed) => *e = Event { kind: EVENT_CLOSE, tag: 0, fd: -1 },
@@ -559,8 +654,19 @@ pub unsafe extern "C" fn lumen_wait(a: *mut LumenApp, e: *mut Event) -> i32 {
                 a.granted = g.name;
                 *e = Event { kind: EVENT_GRANTED, tag: g.ask, fd: std::os::fd::IntoRawFd::into_raw_fd(file) };
             }
-            Ok(Got::Msg(Msg::Hidden(_))) => *e = Event { kind: EVENT_HIDDEN, tag: 0, fd: -1 },
-            Ok(Got::Msg(Msg::Shown(_))) => *e = Event { kind: EVENT_SHOWN, tag: 0, fd: -1 },
+            Ok(Got::Msg(Msg::Hidden(_))) => {
+                a.hidden = true;
+                *e = Event { kind: EVENT_HIDDEN, tag: 0, fd: -1 };
+            }
+            Ok(Got::Msg(Msg::Shown(_))) => {
+                a.hidden = false;
+                *e = Event { kind: EVENT_SHOWN, tag: 0, fd: -1 };
+            }
+            Ok(Got::Msg(Msg::AlarmsMay(m))) => *e = Event { kind: EVENT_ALARMS, tag: u32::from(m.yes), fd: -1 },
+            Ok(Got::Msg(Msg::Zone(z))) => {
+                a.east = z.east;
+                *e = Event { kind: EVENT_ZONE, tag: 0, fd: -1 };
+            }
             Ok(Got::Msg(Msg::Denied(d))) => *e = Event { kind: EVENT_DENIED, tag: d.ask, fd: -1 },
             Ok(Got::Msg(Msg::Buffers(b))) => {
                 let Some((pitch, len)) = buffer_size(b.width, b.height, b.pitch) else { continue };

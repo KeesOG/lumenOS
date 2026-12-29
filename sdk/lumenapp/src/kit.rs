@@ -50,6 +50,10 @@ pub trait App {
     /// Takes up what an earlier run saved, before the first view. That run may have been an older build, and a file can
     /// be broken: what does not read is left out.
     fn restore(&mut self, _saved: &[u8]) {}
+    /// Once, before the first screen and after [`App::restore`].
+    fn start(&mut self, _sys: &mut Sys) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The file [`App::save`] is kept in, and the most it holds.
@@ -79,6 +83,22 @@ impl Sys<'_> {
     }
     pub fn card(&mut self, c: Option<&crate::Card>) -> io::Result<()> {
         self.app.card(c)
+    }
+    /// [`crate::App::alarm`].
+    pub fn alarm(&mut self, id: u32, title: &str, when: Option<crate::When>) -> io::Result<()> {
+        self.app.alarm(id, title, when)
+    }
+    /// [`crate::App::remind`].
+    pub fn remind(&mut self, id: u32, title: &str, when: Option<crate::When>) -> io::Result<()> {
+        self.app.remind(id, title, when)
+    }
+    /// [`crate::App::zone`].
+    pub fn zone(&self) -> i32 {
+        self.app.zone()
+    }
+    /// [`crate::App::tick`].
+    pub fn tick(&mut self, ms: u32) -> io::Result<()> {
+        self.app.tick(ms)
     }
     pub fn ask_file(&mut self, ask: u32, why: &str) -> io::Result<()> {
         self.app.ask_file(ask, why)
@@ -383,8 +403,14 @@ pub fn tabs<M>(names: &[&str], used: usize, m: impl Fn(usize) -> M) -> View<M> {
     let pane = share(1).fill(Role::Veil, Radius::Full);
     let under = row(vec![share(used), pane, share(names.len().saturating_sub(used + 1))]).grow(1.0);
     let tab = |(i, name): (usize, &&str)| {
-        let word =
-            text(*name).style(if i == used { TextRole::Subheading } else { TextRole::Body }).align(Align::Center);
+        let word = text(*name).align(Align::Center);
+        // More than three: smaller words, so that a long one stays on its line.
+        let word = match (names.len() > 3, i == used) {
+            (true, true) => word.style(TextRole::Label).bold(),
+            (true, false) => word.style(TextRole::Label),
+            (false, true) => word.style(TextRole::Subheading),
+            (false, false) => word.style(TextRole::Body),
+        };
         share(1).main(Main::Center).cross(Cross::Stretch).with(vec![word]).on_tap(m(i))
     };
     let over = row(names.iter().enumerate().map(tab).collect()).cross(Cross::Stretch).grow(1.0);
@@ -405,6 +431,45 @@ pub fn choices<M>(names: &[&str], used: usize, m: impl Fn(usize) -> M) -> View<M
     };
     let all = row(names.iter().enumerate().map(one).collect()).cross(Cross::Stretch);
     all.height(Size::Fixed(56.0)).padding(4.0).spacing(4.0).fill(Role::Veil, Radius::Full)
+}
+
+/// A switch that is on or off; `m` says what a tap means (it does not change by itself).
+pub fn switch<M>(on: bool, m: M) -> View<M> {
+    let knob = column(vec![]).size(26.0, 26.0).fill(if on { Role::OnAccent } else { Role::OnSurfaceDim }, Radius::Full);
+    let track = row(if on { vec![spacer(), knob] } else { vec![knob, spacer()] }).cross(Cross::Center).padding(4.0);
+    let track = track.size(56.0, 34.0).fill(if on { Role::Accent } else { Role::Veil }, Radius::Full);
+    // (The finger gets more room than the eye.)
+    column(vec![track]).cross(Cross::Center).main(Main::Center).size(64.0, 56.0).on_tap(m)
+}
+
+/// A key of a [`pad`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pad {
+    Digit(u8),
+    /// The key left of the 0, with the words it was given.
+    Extra,
+    Delete,
+}
+
+/// A number pad: 1 to 9, then `extra` (empty: no key there), 0 and Delete.
+pub fn pad<M>(extra: &str, m: impl Fn(Pad) -> M) -> View<M> {
+    let key = |k: Pad| {
+        let (words, size) = match k {
+            Pad::Digit(d) => (d.to_string(), 26.0),
+            Pad::Extra => (extra.to_string(), 20.0),
+            Pad::Delete => ("Delete".to_string(), 15.0),
+        };
+        if words.is_empty() {
+            return spacer();
+        }
+        let face = column(vec![text(words).text_size(size)]).cross(Cross::Center).main(Main::Center).grow(1.0);
+        face.fill(if matches!(k, Pad::Digit(_)) { Role::Veil } else { Role::Surface }, Radius::M).on_tap(m(k))
+    };
+    let line = |keys: [Pad; 3]| {
+        row(keys.into_iter().map(key).collect()).cross(Cross::Stretch).height(Size::Fixed(56.0)).spacing(10.0)
+    };
+    let digits = |a: u8| line([Pad::Digit(a), Pad::Digit(a + 1), Pad::Digit(a + 2)]);
+    column(vec![digits(1), digits(4), digits(7), line([Pad::Extra, Pad::Digit(0), Pad::Delete])]).spacing(10.0)
 }
 
 /// A bar chart `high` units high: a bar for each value, the highest as high as the chart, one of nothing a mark on the
@@ -869,12 +934,14 @@ pub struct Opened<A: App> {
 impl<A: App> Opened<A> {
     /// Connects and takes up what an earlier run saved.
     pub fn new(name: &str, mut a: A) -> io::Result<Self> {
-        let app = crate::App::connect(name)?;
+        let mut app = crate::App::connect(name)?;
         // No folder (a run outside an installed app), or nothing saved: as it is.
         if let Ok(Some(b)) = crate::data::read(STATE, STATE_MAX) {
             a.restore(&b);
         }
-        Ok(Opened { name: name.into(), a, app, screen: Screen::default() })
+        let screen = Screen::default();
+        a.start(&mut Sys { app: &mut app, keys: &screen.keys })?;
+        Ok(Opened { name: name.into(), a, app, screen })
     }
 
     /// Shows the screen for the state as it is now: what differs is sent.

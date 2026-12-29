@@ -201,6 +201,8 @@ pub struct Home {
     pub switcher: Option<crate::switcher::Switcher>,
     /// The apps' cards (D123, D140).
     pub cards_kept: crate::cards::Cards,
+    /// What apps asked the system to ring for (D153).
+    pub alarms: crate::alarms::Alarms,
     /// Apps the owner ended, for the main loop: their tiles.
     pub end_ask: Vec<usize>,
     /// What appd last said every app holds and used (D152), and what the main loop is to ask it.
@@ -474,7 +476,8 @@ impl Home {
     /// sky rests: its steps would cost GPU time for nothing.
     pub fn sky_seen(&self) -> bool {
         let covered = self.open.is_some_and(|i| !self.on_sky(i));
-        !covered || self.push.is_some() || self.settings.is_some() || self.switcher.is_some()
+        let over = self.settings.is_some() || self.switcher.is_some() || self.alarms.ringing().is_some();
+        !covered || self.push.is_some() || over
     }
 
     /// The bar over everything: the time, Wi-Fi and the battery.
@@ -834,6 +837,8 @@ pub enum Msg {
     HealthRow(usize),
     /// Settings' Apps pages (D152).
     Apps(crate::apps::Tap),
+    /// The ringing screen, and whether an app may ring (D153).
+    Alarm(crate::alarms::Tap),
     /// About: the system's own line tapped (several in a row light it up).
     AboutTap,
     Allow(usize),
@@ -1059,6 +1064,11 @@ impl App for Home {
                 }
             }
             Msg::Ignore => {}
+            Msg::Alarm(t) => {
+                self.taps += 1;
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                self.alarm_tap(t, now.map_or(0, |d| d.as_secs()));
+            }
             Msg::JoinCancel => {
                 self.taps += 1;
                 self.join = None;
@@ -1386,6 +1396,7 @@ impl App for Home {
         // Pulled down, the bar draws down quick settings (D131); not over the lock screen (it says no there).
         layers.push(self.status_bar().on_drag(Msg::QuickPull).key(STATUS));
         if self.lock.is_none() {
+            layers.extend(self.alarm_sheet());
             layers.extend(self.banner());
         }
         // The password sheet takes the list's place (the list comes back under it when it closes).
@@ -1405,6 +1416,11 @@ impl App for Home {
         }
         if self.power_menu {
             layers.push(self.power_sheet());
+        }
+        // What was there stays in its place, unseen and out of reach, and is there again after.
+        if let Some(ring) = self.ring_screen() {
+            layers = layers.into_iter().map(|v| v.opacity(0.0).disabled(true)).collect();
+            layers.push(ring);
         }
         stack(layers).key(0)
     }
@@ -1542,6 +1558,7 @@ pub(crate) mod tests {
             others: vec![],
             switcher: None,
             cards_kept: Default::default(),
+            alarms: Default::default(),
             end_ask: vec![],
             usage: None,
             usage_ask: None,

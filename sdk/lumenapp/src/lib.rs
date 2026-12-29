@@ -69,6 +69,12 @@ pub enum Event {
     Hidden,
     /// The app is in sight again, as it left off.
     Shown,
+    /// The time [`App::tick`] asked for has passed.
+    Tick,
+    /// The owner said whether the app's alarms ring.
+    Alarms(bool),
+    /// The owner's clock changed zone: [`App::zone`] has the new one.
+    Zone,
 }
 
 /// A buffer of a surface to draw one frame into: RGBA8 premultiplied, rows top first, `width * 4` bytes each.
@@ -92,6 +98,18 @@ pub enum Count {
     /// The time gone since then.
     Up(u64),
 }
+
+/// When an alarm rings, see [`App::alarm`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum When {
+    /// Once, seconds since 1970.
+    At(u64),
+    /// At this minute of the owner's day, on these weekdays (bit 0 Monday to bit 6 Sunday).
+    Days { minute: u16, days: u8 },
+}
+
+/// Cities with their time zones, and a search in them, for an app that shows or asks for one.
+pub use place;
 
 /// A card on the home (D140), see [`App::card`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -266,6 +284,39 @@ impl App {
         ok(unsafe { lumenc::lumen_set_card(self.0, c.as_ref().map_or(std::ptr::null(), |c| c)) })
     }
 
+    /// The system rings for the app at `when` (None: no more), under the app's name and icon and with `title`, whether
+    /// the app runs or not (D153). `id` is the app's own number, at most 32 of them. The first one asks the owner:
+    /// [`Event::Alarms`] tells the answer.
+    pub fn alarm(&mut self, id: u32, title: &str, when: Option<When>) -> io::Result<()> {
+        self.set_alarm(id, title, when, false)
+    }
+
+    /// A reminder: as [`App::alarm`], but felt once and not repeated when nobody answers.
+    pub fn remind(&mut self, id: u32, title: &str, when: Option<When>) -> io::Result<()> {
+        self.set_alarm(id, title, when, true)
+    }
+
+    fn set_alarm(&mut self, id: u32, title: &str, when: Option<When>, quiet: bool) -> io::Result<()> {
+        let (at, minute, days) = match when {
+            None => (0, 0, 0),
+            Some(When::At(t)) => (t, 0, 0),
+            Some(When::Days { minute, days }) => (0, minute, days),
+        };
+        // SAFETY: the title is live for the call.
+        ok(unsafe { lumenc::lumen_set_alarm(self.0, id, title.as_ptr(), title.len(), at, minute, days, quiet) })
+    }
+
+    /// Seconds the owner's clock is ahead of UTC now.
+    pub fn zone(&self) -> i32 {
+        lumenc::lumen_zone(self.0)
+    }
+
+    /// An [`Event::Tick`] every `ms` milliseconds while the app is in sight, as the clock passes a multiple of them (1000:
+    /// as the second changes). 0: none.
+    pub fn tick(&mut self, ms: u32) -> io::Result<()> {
+        ok(lumenc::lumen_set_tick(self.0, ms))
+    }
+
     pub fn on_tap(&mut self, n: Node, tag: u32) -> io::Result<()> {
         ok(lumenc::lumen_set_tap(self.0, n.0, tag))
     }
@@ -300,6 +351,9 @@ impl App {
             lumenc::EVENT_FRAME => Event::Frame(Node(e.tag)),
             lumenc::EVENT_HIDDEN => Event::Hidden,
             lumenc::EVENT_SHOWN => Event::Shown,
+            lumenc::EVENT_TICK => Event::Tick,
+            lumenc::EVENT_ALARMS => Event::Alarms(e.tag == 1),
+            lumenc::EVENT_ZONE => Event::Zone,
             _ => Event::Close,
         })
     }

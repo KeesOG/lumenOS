@@ -399,6 +399,8 @@ const APPD: u64 = 6;
 const LIGHT: u64 = 7;
 const LIGHT_DIR: u64 = 8;
 const APPD_DIR: u64 = 9;
+/// The next alarm is due (D153).
+const ALARM: u64 = 10;
 /// Questions to init and the Wi-Fi service: this and up.
 const ASKS: u64 = 16;
 /// Apps' sockets: this and the app's start number (far above any question's token).
@@ -455,6 +457,8 @@ struct Sources {
     light_dir: Option<std::fs::File>,
     /// The directory appd makes its socket in: one that ended and was started again is found there.
     appd_dir: Option<std::fs::File>,
+    /// Fires at the next alarm, and wakes the phone for it where the kernel lets it.
+    alarm: Option<lsys::event::Timer>,
     /// Questions to init and the Wi-Fi service, answered as their replies come.
     asks: Vec<Asking>,
     next_ask: u64,
@@ -479,6 +483,7 @@ impl Sources {
             light_part: vec![],
             light_dir: None,
             appd_dir: None,
+            alarm: None,
             asks: vec![],
             next_ask: ASKS,
             made: vec![],
@@ -631,6 +636,8 @@ impl Sources {
                     }
                 }
                 APPD => out.push_back(Wake::Appd),
+                // (Read only: the loop looks at the alarms in every turn, by the clock.)
+                ALARM => drop(self.alarm.as_ref().map(lsys::event::Timer::fired)),
                 t if t >= APPS => out.push_back(Wake::AppSocket(t - APPS)),
                 t => self.asked(t, out),
             }
@@ -858,6 +865,9 @@ struct Running {
     renew: Option<u64>,
     /// It has shown something: taps before that were on another picture.
     drew: bool,
+    /// Alarms it set and the home has not taken yet; and once it set one, what it was last told about them.
+    alarms: Vec<appproto::Alarm>,
+    may_told: Option<Option<bool>>,
     /// The ask appd is asked something for, or the picker is open for: one at a time.
     waiting: Option<u32>,
 }
@@ -1393,6 +1403,25 @@ fn run(a: Args) -> Result<(), String> {
     let mut cards_file = ui.app.cards_kept.saved();
     let mut cards_seen = ui.app.cards_kept.clone();
     let mut cards_behind: Option<u64> = None;
+    // The alarms (D153): kept in their file as soon as they change; one timer, set for the next.
+    if !a.host {
+        ui.with(|h| h.alarms = shell::alarms::Alarms::load());
+        match lsys::event::Timer::across_sleep() {
+            Ok((t, wakes)) => {
+                println!(
+                    "alarm    the next one {}",
+                    if wakes { "wakes the phone" } else { "waits until the phone is awake" }
+                );
+                // The phone stays awake until the loop has seen it.
+                sources.alarm = sources.poller.add_wakeup(&t, ALARM).is_ok().then_some(t);
+            }
+            Err(e) => println!("alarm    no timer: {e}"),
+        }
+    }
+    let mut alarms_seen = ui.app.alarms.clone();
+    let mut alarm_set: Option<u64> = None;
+    let mut buzz_at = 0u64;
+    let mut east = city.map_or(0, |c| c.offset(unix().as_secs() as i64));
     let mut ui_moved = 0u64;
     let mut idle = Duration::ZERO;
     let mut woke: VecDeque<Wake> = VecDeque::new();
@@ -1434,12 +1463,23 @@ fn run(a: Args) -> Result<(), String> {
         let moved = ui.app.city != city;
         if moved {
             city = ui.app.city;
+            ui.with(|h| h.alarms_moved(unix().as_secs()));
             // One short write in place (the shell may not rename files): a torn one reads as no city.
             if let (Some(c), false) = (&city, a.host) {
                 let _ = errands.send(Errand::Keep(shell::PLACE_FILE, c.saved()));
             }
             if let Some(c) = &city {
                 println!("place    {}", c.name);
+            }
+        }
+        // The owner's clock changed zone (a city, summer time): the apps that run hear it.
+        if (ticked || moved)
+            && let now_east = city.map_or(0, |c| c.offset(unix().as_secs() as i64))
+            && now_east != east
+        {
+            east = now_east;
+            for r in app.iter().chain(&kept) {
+                let _ = r.tell(&appproto::Msg::Zone(appproto::Zone { east }));
             }
         }
         // The sky's sun (D128), once a minute: where it stands at the owner's place; with no place, night.
@@ -1473,6 +1513,54 @@ fn run(a: Args) -> Result<(), String> {
             p.debugged = stays_awake(cfg!(feature = "dev"), p.sleeps, ui.app().pin_state.as_ref());
             let c = p.sleep.tick(now);
             redraw |= p.apply(c, &mut screen);
+        }
+        // What rings (D153): the screen comes on and stays on, the motor goes once a second.
+        let was_ringing = ui.app.alarms.ringing().is_some();
+        if ui.app.alarms.next_at().is_some_and(|t| t <= unix().as_secs()) {
+            ui.with(|h| {
+                h.alarms_tick(unix().as_secs());
+            });
+        }
+        let ringing = ui.app.alarms.ringing().is_some();
+        if ringing && !was_ringing {
+            slog!("alarm: rings");
+            // A finger on the glass was for what was there before.
+            resample.flush();
+            ui.cancel_touch();
+            buzz_at = now;
+        }
+        if ringing {
+            if let Some(p) = &mut sleep {
+                let c = if p.off() { p.sleep.power_key(now) } else { p.sleep.activity(now).1 };
+                redraw |= p.apply(c, &mut screen);
+            }
+            if now >= buzz_at {
+                buzz_at = now + BUZZ;
+                // (A quiet one is felt once.)
+                if let Some(m) = motor.as_ref().filter(|_| !was_ringing || !ui.app.alarms.quiet()) {
+                    m.ring();
+                }
+            }
+        }
+        if ui.app.alarms != alarms_seen {
+            alarms_seen = ui.app.alarms.clone();
+            if !a.host {
+                let _ = errands.send(Errand::Keep(shell::alarms::FILE, alarms_seen.saved()));
+            }
+            for r in app.iter_mut().chain(&mut kept) {
+                tell_may(&ui, r);
+            }
+        }
+        // Set again each minute too: a wall clock that was put right moves the alarms with it.
+        let next = alarms_seen.next_at();
+        if (next != alarm_set || ticked)
+            && let Some(t) = &sources.alarm
+        {
+            alarm_set = next;
+            let after = next.map(|n| Duration::from_secs(n).saturating_sub(unix()));
+            if let Err(e) = t.set(after) {
+                slog!("alarm: timer: {e}");
+            }
         }
         let off = sleep.as_ref().is_some_and(Power::off);
         power_menu(&mut ui, sleep.as_mut(), off);
@@ -1841,6 +1929,9 @@ fn run(a: Args) -> Result<(), String> {
             if let Some(t) = app.as_ref().and_then(|r| r.renew) {
                 wait = wait.min(t.saturating_sub(now) as f64 / 1e9);
             }
+            if ringing {
+                wait = wait.min(buzz_at.saturating_sub(now) as f64 / 1e9);
+            }
             if let Some(n) = sleep.as_ref().and_then(|p| p.sleep.next_in(now)) {
                 wait = wait.min(n as f64 / 1e9);
             }
@@ -1975,6 +2066,15 @@ fn run(a: Args) -> Result<(), String> {
                 if let Some(f) = &mut floor {
                     let _ = f.touch(std::time::Instant::now());
                 }
+            }
+            // Any key while an alarm rings is Snooze: found in the dark, without looking.
+            if let Wake::Input(input::Event::Key { down, .. }) = &e
+                && ui.app.alarms.ringing().is_some()
+            {
+                if *down {
+                    ui.with(|h| h.alarm_tap(shell::alarms::Tap::Snooze, unix().as_secs()));
+                }
+                continue;
             }
             match route(&mut sleep, &mut screen, e, &mut redraw) {
                 // A move of the fingers that are down waits for the frame, which takes them at its own time
@@ -2364,6 +2464,7 @@ fn feed(
                 let Some(r) = kept.get_mut(i) else { return };
                 let got = from_app(r, got, gpu);
                 take_card(ui, r);
+                take_alarms(ui, r);
                 match got {
                     Ok(Some(shown)) => r.kept = Some(shown),
                     Ok(None) => {}
@@ -2377,6 +2478,7 @@ fn feed(
             let Some(r) = app.as_mut().filter(|r| r.started == n) else { return };
             let got = from_app(r, got, gpu);
             take_card(ui, r);
+            take_alarms(ui, r);
             match got {
                 Ok(Some(shown)) => {
                     r.drew = true;
@@ -2403,6 +2505,37 @@ fn feed(
 fn take_card(ui: &mut Ui<Home>, r: &mut Running) {
     if let Some(c) = r.card.take() {
         ui.with(|h| h.card(r.tile, &c, unix().as_secs()));
+    }
+}
+
+/// The alarms the app set go to the home, and the app hears whether they ring (D153).
+fn take_alarms(ui: &mut Ui<Home>, r: &mut Running) {
+    if r.alarms.is_empty() {
+        return;
+    }
+    let (set, tile) = (std::mem::take(&mut r.alarms), r.tile);
+    ui.with(|h| {
+        for m in &set {
+            if !h.alarm(tile, m, unix().as_secs()) {
+                println!("alarm    {}: too many, not set", r.name);
+            }
+        }
+    });
+    r.may_told.get_or_insert(None);
+    tell_may(ui, r);
+}
+
+/// Tells an app that sets alarms whether they ring, when that changed.
+fn tell_may(ui: &Ui<Home>, r: &mut Running) {
+    use shell::alarms::May;
+    let Some(told) = r.may_told else { return };
+    let may = ui.app.tiles.get(r.tile).and_then(home::Tile::app).map(|a| ui.app.alarms.may(&a));
+    let now = may.filter(|m| *m != May::Ask).map(|m| m == May::Yes);
+    if now != told
+        && let Some(yes) = now
+    {
+        r.may_told = Some(now);
+        let _ = r.tell(&appproto::Msg::AlarmsMay(appproto::AlarmsMay { yes }));
     }
 }
 
@@ -2548,6 +2681,11 @@ fn from_app(r: &mut Running, got: appproto::Got, gpu: &mut Surfacer) -> Result<O
         }
         Got::Msg(Msg::Card(c)) => {
             r.card = Some(c);
+            Ok(None)
+        }
+        // (As many as it may send in a frame: its budget.)
+        Got::Msg(Msg::Alarm(m)) => {
+            r.alarms.push(m);
             Ok(None)
         }
         Got::Msg(Msg::Surface(f)) => {
@@ -2761,8 +2899,14 @@ fn adopt(
         return;
     };
     // The window's room for the app's UI (units): the window less its margins and title lines.
-    let welcome =
-        appproto::Welcome { protocol: appproto::PROTOCOL, width: room[0] - 48.0, height: room[1] - 96.0 - 70.0, unit };
+    let zone = ui.app.city.map_or(0, |c| c.offset(unix().as_secs() as i64));
+    let welcome = appproto::Welcome {
+        protocol: appproto::PROTOCOL,
+        width: room[0] - 48.0,
+        height: room[1] - 96.0 - 70.0,
+        unit,
+        east: zone,
+    };
     if let Err(e) = proc.conn().send_now(&appproto::Msg::Welcome(welcome)) {
         println!("app      {}: {e}", t.name);
     }
@@ -2797,6 +2941,8 @@ fn adopt(
         ended: false,
         renew: None,
         drew: false,
+        alarms: vec![],
+        may_told: None,
         waiting: None,
         life: Default::default(),
         kept: None,
@@ -3009,6 +3155,8 @@ type NodeCentres = std::sync::Arc<std::sync::Mutex<HashMap<u32, (f32, f32)>>>;
 /// How long the UI stays still before the sky moves again (ns): two frames, so the UI's last frames have left the
 /// GPU (D74).
 const QUIET: u64 = 33_000_000;
+/// A ringing alarm's pulses start this far apart (ns).
+const BUZZ: u64 = 1_100_000_000;
 
 const SCRIPT_NODES: u32 = 32;
 /// The script's name for the picker's first file in the node map.

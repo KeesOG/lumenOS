@@ -180,6 +180,17 @@ pub struct Title {
     pub on: bool,
 }
 
+/// From the app.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Alarm {
+    pub id: u32,
+    pub title: String,
+    pub at: u64,
+    pub minute: u16,
+    pub days: u8,
+    pub quiet: bool,
+}
+
 /// From the system.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Welcome {
@@ -187,6 +198,7 @@ pub struct Welcome {
     pub width: f32,
     pub height: f32,
     pub unit: f32,
+    pub east: i32,
 }
 
 /// From the system.
@@ -243,6 +255,18 @@ pub struct Hidden {
 pub struct Shown {
 }
 
+/// From the system.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AlarmsMay {
+    pub yes: bool,
+}
+
+/// From the system.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Zone {
+    pub east: i32,
+}
+
 #[derive(Debug)]
 pub enum Msg {
     Hello(Hello),
@@ -265,6 +289,7 @@ pub enum Msg {
     Near(Near),
     Fold(Fold),
     Title(Title),
+    Alarm(Alarm),
     Welcome(Welcome),
     Tapped(Tapped),
     Close(Close),
@@ -274,6 +299,8 @@ pub enum Msg {
     Released(Released),
     Hidden(Hidden),
     Shown(Shown),
+    AlarmsMay(AlarmsMay),
+    Zone(Zone),
 }
 
 impl Msg {
@@ -299,6 +326,7 @@ impl Msg {
             Msg::Near(_) => 18,
             Msg::Fold(_) => 19,
             Msg::Title(_) => 20,
+            Msg::Alarm(_) => 21,
             Msg::Welcome(_) => 64,
             Msg::Tapped(_) => 65,
             Msg::Close(_) => 66,
@@ -308,6 +336,8 @@ impl Msg {
             Msg::Released(_) => 70,
             Msg::Hidden(_) => 71,
             Msg::Shown(_) => 72,
+            Msg::AlarmsMay(_) => 73,
+            Msg::Zone(_) => 74,
         }
     }
 
@@ -334,6 +364,7 @@ impl Msg {
             Msg::Near(_) => true,
             Msg::Fold(_) => true,
             Msg::Title(_) => true,
+            Msg::Alarm(_) => true,
             Msg::Welcome(_) => false,
             Msg::Tapped(_) => false,
             Msg::Close(_) => false,
@@ -343,6 +374,8 @@ impl Msg {
             Msg::Released(_) => false,
             Msg::Hidden(_) => false,
             Msg::Shown(_) => false,
+            Msg::AlarmsMay(_) => false,
+            Msg::Zone(_) => false,
         }
     }
 
@@ -484,11 +517,21 @@ impl Msg {
                 w.bool(2, m.on);
                 let _ = m;
             }
+            Msg::Alarm(m) => {
+                w.u32(1, m.id);
+                w.string(2, &m.title);
+                w.u64(3, m.at);
+                w.u16(4, m.minute);
+                w.u8(5, m.days);
+                w.bool(6, m.quiet);
+                let _ = m;
+            }
             Msg::Welcome(m) => {
                 w.u32(1, m.protocol);
                 w.f32(2, m.width);
                 w.f32(3, m.height);
                 w.f32(4, m.unit);
+                w.i32(5, m.east);
                 let _ = m;
             }
             Msg::Tapped(m) => {
@@ -527,6 +570,14 @@ impl Msg {
                 let _ = m;
             }
             Msg::Shown(m) => {
+                let _ = m;
+            }
+            Msg::AlarmsMay(m) => {
+                w.bool(1, m.yes);
+                let _ = m;
+            }
+            Msg::Zone(m) => {
+                w.i32(1, m.east);
                 let _ = m;
             }
         }
@@ -853,6 +904,24 @@ impl Msg {
                 }
                 Ok(Msg::Title(m))
             }
+            21 => {
+                let mut m = Alarm::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.id = r.u32()?,
+                        (2, ty::STRING) => m.title = r.string()?,
+                        (3, ty::U64) => m.at = r.u64()?,
+                        (4, ty::U16) => m.minute = r.u16()?,
+                        (5, ty::U8) => m.days = r.u8()?,
+                        (6, ty::BOOL) => m.quiet = r.bool()?,
+                        (1 | 2 | 3 | 4 | 5 | 6, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Alarm(m))
+            }
             64 => {
                 let mut m = Welcome::default();
                 while !r.is_empty() {
@@ -863,7 +932,8 @@ impl Msg {
                         (2, ty::F32) => m.width = r.f32()?,
                         (3, ty::F32) => m.height = r.f32()?,
                         (4, ty::F32) => m.unit = r.f32()?,
-                        (1 | 2 | 3 | 4, t) => return Err(Error::Type { field: n, got: t }),
+                        (5, ty::I32) => m.east = r.i32()?,
+                        (1 | 2 | 3 | 4 | 5, t) => return Err(Error::Type { field: n, got: t }),
                         (_, t) => r.skip(t)?,
                     }
                 }
@@ -975,6 +1045,32 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Shown(m))
+            }
+            73 => {
+                let mut m = AlarmsMay::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::BOOL) => m.yes = r.bool()?,
+                        (1, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::AlarmsMay(m))
+            }
+            74 => {
+                let mut m = Zone::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::I32) => m.east = r.i32()?,
+                        (1, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Zone(m))
             }
             id => Err(Error::UnknownMessage(id)),
         }

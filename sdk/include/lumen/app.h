@@ -153,12 +153,22 @@
 #define LUMEN_TITLE_ID 1 /* u32 */
 #define LUMEN_TITLE_ON 2 /* bool */
 
+/* Alarm (from the app) */
+#define LUMEN_MSG_ALARM 21
+#define LUMEN_ALARM_ID 1 /* u32 */
+#define LUMEN_ALARM_TITLE 2 /* string */
+#define LUMEN_ALARM_AT 3 /* u64 */
+#define LUMEN_ALARM_MINUTE 4 /* u16 */
+#define LUMEN_ALARM_DAYS 5 /* u8 */
+#define LUMEN_ALARM_QUIET 6 /* bool */
+
 /* Welcome (from the system) */
 #define LUMEN_MSG_WELCOME 64
 #define LUMEN_WELCOME_PROTOCOL 1 /* u32 */
 #define LUMEN_WELCOME_WIDTH 2 /* f32 */
 #define LUMEN_WELCOME_HEIGHT 3 /* f32 */
 #define LUMEN_WELCOME_UNIT 4 /* f32 */
+#define LUMEN_WELCOME_EAST 5 /* i32 */
 
 /* Tapped (from the system) */
 #define LUMEN_MSG_TAPPED 65
@@ -197,5 +207,13 @@
 
 /* Shown (from the system) */
 #define LUMEN_MSG_SHOWN 72
+
+/* AlarmsMay (from the system) */
+#define LUMEN_MSG_ALARMS_MAY 73
+#define LUMEN_ALARMS_MAY_YES 1 /* bool */
+
+/* Zone (from the system) */
+#define LUMEN_MSG_ZONE 74
+#define LUMEN_ZONE_EAST 1 /* i32 */
 
 #endif

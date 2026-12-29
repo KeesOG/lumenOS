@@ -161,6 +161,18 @@ message 20 Title app {
     1 id: u32
     2 on: bool
 }
+# The system rings for the app at a time (D153), whether the app runs or not: a full screen under the app's own name and
+# icon. `id` is the app's own number; a later Alarm with it replaces it. Either `at` (seconds since 1970, once), or
+# `minute` of the owner's day on `days` (so a change of zone or of summer time needs no app). Neither: it is taken away.
+# The first one an app sets asks the owner; AlarmsMay tells the answer. At most 32 an app.
+message 21 Alarm app {
+    1 id: u32
+    2 title: string     # cut to 48 characters
+    3 at: u64
+    4 minute: u16
+    5 days: u8          # bit 0 Monday ... bit 6 Sunday
+    6 quiet: bool       # a reminder: felt once, and not again when nobody answers
+}
 
 # ---- from the system ----
 message 64 Welcome system {
@@ -168,6 +180,7 @@ message 64 Welcome system {
     2 width: f32         # the app's room, units
     3 height: f32
     4 unit: f32          # pixels per unit on this screen
+    5 east: i32          # seconds the owner's clock is ahead of UTC now (never where they are)
 }
 message 65 Tapped system {
     1 tag: u32
@@ -209,4 +222,12 @@ message 71 Hidden system {
 }
 # The app is in sight again, as it left off.
 message 72 Shown system {
+}
+# Whether the app's alarms ring: sent when it sets one, and when the owner changes it.
+message 73 AlarmsMay system {
+    1 yes: bool
+}
+# The owner's clock is this many seconds ahead of UTC from now on: they moved, or summer time began or ended.
+message 74 Zone system {
+    1 east: i32
 }

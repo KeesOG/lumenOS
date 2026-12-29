@@ -17,8 +17,11 @@ use std::sync::mpsc::{Sender, channel};
 
 /// The AOSP name of the motor in the LED class and in timed output.
 pub const NAME: &str = "vibrator";
-/// The longest pulse played (ms): feedback, never a ring.
+/// The longest pulse of feedback (ms).
 pub const LONGEST: u16 = 100;
+/// The longest pulse of a ring (ms): an alarm is felt through a pillow (D153).
+pub const RING: u16 = 600;
+const FULL: Pulse = Pulse { ms: RING, strength: 1.0 };
 
 const EV_FF: u16 = 0x15;
 const FF_RUMBLE: u16 = 0x50;
@@ -111,9 +114,19 @@ impl Vibrator {
         }
     }
 
-    /// Plays one pulse now (a running one is replaced). Returns when the kernel has taken it, not when it ends.
+    /// Plays one pulse of feedback now (a running one is replaced), [`LONGEST`] at most. Returns when the kernel has
+    /// taken it, not when it ends.
     pub fn play(&mut self, p: Pulse) -> io::Result<()> {
-        let ms = p.ms.clamp(1, LONGEST);
+        self.pulse(Pulse { ms: p.ms.min(LONGEST), ..p })
+    }
+
+    /// Plays one full pulse of a ring now (D153).
+    pub fn ring(&mut self) -> io::Result<()> {
+        self.pulse(FULL)
+    }
+
+    fn pulse(&mut self, p: Pulse) -> io::Result<()> {
+        let ms = p.ms.clamp(1, RING);
         match self {
             Vibrator::Ff(f, id) => {
                 let strong = (p.strength.clamp(0.0, 1.0) * 65535.0) as u16;
@@ -158,7 +171,7 @@ impl Vibrator {
                     p = newer;
                 }
                 // A motor that refuses says so once (the log is not flooded at every tap).
-                if let Err(e) = self.play(p)
+                if let Err(e) = self.pulse(p)
                     && !said
                 {
                     said = true;
@@ -175,9 +188,14 @@ impl Vibrator {
 pub struct Player(Sender<Pulse>);
 
 impl Player {
-    /// Plays a pulse; never waits.
+    /// Plays a pulse of feedback; never waits.
     pub fn play(&self, p: Pulse) {
-        let _ = self.0.send(p);
+        let _ = self.0.send(Pulse { ms: p.ms.min(LONGEST), ..p });
+    }
+
+    /// Plays one full pulse of a ring; never waits.
+    pub fn ring(&self) {
+        let _ = self.0.send(FULL);
     }
 }
 
@@ -225,6 +243,8 @@ mod tests {
         assert_eq!(Vibrator::files(&c), vec![l.join("duration"), l.join("activate")]);
         v.play(Pulse { ms: 5000, strength: 1.0 }).unwrap();
         assert_eq!(fs::read_to_string(l.join("duration")).unwrap(), LONGEST.to_string(), "never a ring");
+        v.ring().unwrap();
+        assert_eq!(fs::read_to_string(l.join("duration")).unwrap(), RING.to_string());
         assert_eq!(fs::read_to_string(l.join("activate")).unwrap(), "1");
         fs::remove_dir_all(&c).unwrap();
         fs::remove_dir_all(&none).unwrap();

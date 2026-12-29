@@ -264,6 +264,7 @@ impl Home {
             Tap::Remove(_) => {}
             Tap::RemoveSure(id) => {
                 s.page = Page::Apps;
+                self.alarms.forget(id);
                 self.usage_ask = Some(Ask::Remove(id.clone()));
                 if let Some(Ok(all)) = &mut self.usage {
                     all.retain(|a| a.id != *id);
@@ -577,6 +578,14 @@ impl Home {
             fact(APPS + 57, "Internet", "No".into()),
             fact(APPS + 58, "Your files", "Only ones you pick".into()),
         ];
+        // Only for an app that wanted to ring: a switch, once it has been answered (D153).
+        let may = self.alarms.may(id);
+        if may != crate::alarms::May::Ask {
+            let yes = may == crate::alarms::May::Yes;
+            let to = |on: bool| crate::alarms::Tap::Allow(id.into(), on);
+            let v = fact(APPS + 65, "Alarms", if yes { "On · tap to turn off" } else { "Off · tap to turn on" }.into());
+            rows.push(v.on_tap(Msg::Alarm(to(!yes))));
+        }
         if a.run != Run::No {
             rows.insert(2, fact(APPS + 59, "Memory now", bytes(a.memory)));
         }

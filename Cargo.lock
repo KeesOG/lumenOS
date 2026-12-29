@@ -363,6 +363,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "clock"
+version = "0.1.0"
+dependencies = [
+ "lumenapp",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1339,6 +1346,7 @@ name = "lumenapp"
 version = "0.1.0"
 dependencies = [
  "lumenc",
+ "place",
  "style",
 ]
 

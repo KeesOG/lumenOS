@@ -8,6 +8,7 @@ Each app has everything in its own folder: `manifest` (name, id, what it may do)
 | App | What it is |
 |---|---|
 | [calculator](calculator) | Calculator |
+| [clock](clock) | Alarms, world clock, timers and a stopwatch; the system rings |
 | [phone](phone) | Phone; calls come later |
 | [messages](messages) | Messages; texts come later |
 | [reader](reader) | Shows a text file you hand it |
