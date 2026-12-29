@@ -553,21 +553,34 @@ impl Shown {
         self.build(0, Passed { carded: self.custom, ..Default::default() }, lk, &mut (0, 0), (tap, pull.as_ref()))
     }
 
-    /// The cursor of the field typed in, or the marked words with a grip at each end.
-    fn cursor<M: Clone + 'static>(&self, t: &Typing, ink: style::Color, grip: fn(bool, usize) -> M) -> Vec<View<M>> {
+    /// The cursor of the field typed in, or the marked words with a grip at each end: what of it stands in the part of
+    /// the text drawn from byte `start` to `end`, the `last` one or not.
+    fn cursor<M: Clone + 'static>(
+        &self,
+        t: &Typing,
+        ink: style::Color,
+        grip: fn(bool, usize) -> M,
+        (start, end, last): (usize, usize, bool),
+    ) -> Vec<View<M>> {
+        // (Where two parts meet is the start of the second.)
+        let here = |at: usize| at.checked_sub(start).filter(|_| at < end || last && at == end);
         // (Keys no node has: nodes are 32 bits.)
         let key = |n: u64| key(self.tile, 0) | n << 33;
         let at = t.drawn(t.cursor);
         // (Still, as everything on a screen nobody touches.)
         let bar = |at: usize| row(vec![]).width(Size::Fixed(2.0)).fill(ink, 1.0, 0.0).at_char(at);
         let Some((from, to)) = t.marked().map(|(a, b)| (t.drawn(a), t.drawn(b))) else {
-            return vec![bar(at).show(t.stands()).key(key(1))];
+            return here(at).map(|at| bar(at).show(t.stands()).key(key(1))).into_iter().collect();
         };
         let mark = style::color::alpha(ink, 0.3);
-        let mut v: Vec<_> = (0..3)
-            .map(|i| row(vec![]).fill(mark, 2.0, 0.0).over_chars(from, to, i).key(key(2 + u64::from(i))))
-            .collect();
+        let mut v = vec![];
+        if from < end && to > start {
+            let (a, b) = (from.max(start) - start, to.min(end) - start);
+            let piece = |i| row(vec![]).fill(mark, 2.0, 0.0).over_chars(a, b, i).key(key(2 + u64::from(i)));
+            v.extend((0..3).map(piece));
+        }
         for (last, at) in [(false, from), (true, to)] {
+            let Some(at) = here(at) else { continue };
             // The knob hangs under the line; the finger has more room than the eye.
             let knob = column(vec![spacer().grow(1.0), row(vec![]).size(18.0, 18.0).fill(ink, 9.0, 0.0)])
                 .cross(ui::Cross::Center)
@@ -656,16 +669,39 @@ impl Shown {
             let typing = pull.and_then(|p| Some((p.typing.filter(|t| t.id == Some(id))?, p.grip)));
             let field = typing.map(|t| &t.0.field).or(n.field.as_ref());
             let (words, color) = match field {
-                Some(f) if f.text.is_empty() => (f.hint.clone(), lk.ink(Role::OnSurfaceDim, here)),
+                Some(f) if f.text.is_empty() => {
+                    // (On a bar all words take one ink: a hint is fainter there too, or it reads as typed.)
+                    let ink = lk.ink(Role::OnSurfaceDim, here);
+                    (f.hint.clone(), if here.bar { style::color::alpha(ink, 0.55) } else { ink })
+                }
                 Some(f) => (Typing::shown(f), color),
                 None => (l.text.clone(), color),
             };
-            let mut t = text(words, lk.fonts.weight(weight), size).color(color).align(a);
-            t.children = v.children;
-            if let Some((typing, grip)) = typing {
-                t.children.extend(self.cursor(typing, lk.ink(Role::Accent, here), grip));
+            let line = |words: String| text(words, lk.fonts.weight(weight), size).color(color).align(a);
+            let cursor = |part| typing.map(|(t, grip)| self.cursor(t, lk.ink(Role::Accent, here), grip, part));
+            if field.is_some_and(|f| f.many && !f.text.is_empty()) {
+                // A long text is drawn in parts: a key lays out and paints one.
+                let parts = parts(&words);
+                let all = parts.len();
+                let part = |(n, (from, to)): (usize, (usize, usize))| {
+                    let last = n + 1 == all;
+                    let mine = words.get(from..to).unwrap_or_default();
+                    // (The next part is on a line of its own as it is.)
+                    let mut t = line(mine.strip_suffix('\n').filter(|_| !last).unwrap_or(mine).to_string());
+                    t.children = cursor((from, to, last)).unwrap_or_default();
+                    // The lines after one that wraps are where they belong at once, as in one text.
+                    t.part(from).spring(ui::Spring::NONE).key(n as u64)
+                };
+                let kids = v.children;
+                v = column(parts.into_iter().enumerate().map(part).collect());
+                v.children.extend(kids);
+            } else {
+                let end = words.len();
+                let mut t = line(words);
+                t.children = v.children;
+                t.children.extend(cursor((0, end, true)).unwrap_or_default());
+                v = t;
             }
-            v = t;
         }
         let size = |(k, x): (u8, f32)| match k {
             1 => Size::Fixed(x),
@@ -759,6 +795,28 @@ impl Shown {
         v = v.disabled(n.disabled);
         v
     }
+}
+
+/// Bytes of a part of a long text: from the first on it may end where a paragraph does, at the second it does.
+const PART: (usize, usize) = (256, 1024);
+
+/// A long text cut between paragraphs. Whether it is cut after one depends on that paragraph, so that a change in the
+/// text moves the cuts near it and no others.
+fn parts(s: &str) -> Vec<(usize, usize)> {
+    let (mut all, mut from, mut line) = (vec![], 0, 0);
+    for (at, _) in s.match_indices('\n') {
+        let (end, words) = (at + 1, s.get(line..at).unwrap_or_default());
+        line = end;
+        let sum = words.bytes().fold(0u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into()));
+        let long = end - from;
+        // (Nothing after it: its last, empty line is its own.)
+        if end < s.len() && (long >= PART.1 || long >= PART.0 && sum % 4 == 0) {
+            all.push((from, end));
+            from = end;
+        }
+    }
+    all.push((from, s.len()));
+    all
 }
 
 #[cfg(test)]
@@ -1165,5 +1223,21 @@ mod tests {
         t.apply(Msg::Remove(Remove { id: 1 })).unwrap();
         t.apply(Msg::Remove(Remove { id: 65 })).unwrap();
         assert_eq!(t.held, MAX_HELD - MAX_FIELD);
+    }
+
+    #[test]
+    fn a_long_text_is_cut_between_paragraphs_and_a_change_moves_only_the_cuts_near_it() {
+        let long: String = (0..400).map(|i| format!("paragraph {i} {}\n", "word ".repeat(i % 13))).collect();
+        for s in ["", "a", "a\n", "\n\n", &long, &"\n".repeat(9000), &"x".repeat(9000)] {
+            let p = parts(s);
+            assert_eq!((p[0].0, p[p.len() - 1].1), (0, s.len()));
+            assert!(p.windows(2).all(|w| w[0].1 == w[1].0 && s[..w[0].1].ends_with('\n')));
+            assert!(p.len() <= s.len() / PART.0 + 1);
+        }
+        let old: std::collections::HashSet<&str> = parts(&long).iter().map(|p| &long[p.0..p.1]).collect();
+        let mut new = long.clone();
+        new.insert_str(long.len() / 2, "typed\n");
+        let changed = parts(&new).iter().filter(|p| !old.contains(&new[p.0..p.1])).count();
+        assert!(old.len() > 20 && changed <= 4, "{changed} of {}", old.len());
     }
 }

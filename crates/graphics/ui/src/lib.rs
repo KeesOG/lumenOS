@@ -65,6 +65,7 @@ struct Item<M> {
     on_long: Option<M>,
     on_text: Option<view::OnText<M>>,
     on_grip: Option<view::OnGrip<M>>,
+    part: Option<usize>,
     show: Option<u64>,
     near: Option<u64>,
     fold: Option<Folded>,
@@ -640,8 +641,22 @@ impl<A: App> Ui<A> {
         Rect::new(it.centre[0] - w * 0.5 + o[0], it.centre[1] - h * 0.5 + o[1], w, h)
     }
 
-    /// The byte of the text of `it` that a finger at (x, y) on the screen means.
+    /// The byte of the text of `it` that a finger at (x, y) on the screen means; of a text in parts, held by `it` or with
+    /// `it` one of them, the byte of the whole.
     fn char_in(&self, it: &Item<A::Msg>, x: f32, y: f32) -> usize {
+        let above = |it: &Item<A::Msg>| it.line.iter().rev().nth(1).copied();
+        let whole = if it.part.is_some() { above(it) } else { it.label.is_none().then_some(it.path) };
+        let Some(whole) = whole else { return self.char_of(it, x, y) };
+        let mut parts = self.items.iter().filter(|p| p.part.is_some() && above(p) == Some(whole));
+        // The last that starts over the finger, else the first.
+        let Some(mut part) = parts.next() else { return 0 };
+        for p in parts.take_while(|p| self.seen(p).y <= y) {
+            part = p;
+        }
+        part.part.unwrap_or(0).saturating_add(self.char_of(part, x, y))
+    }
+
+    fn char_of(&self, it: &Item<A::Msg>, x: f32, y: f32) -> usize {
         let Some((label, r)) = it.label.as_ref() else { return 0 };
         let (on, k) = (self.seen(it), it.scale.max(0.01));
         // (The text's own box in the view: its padding.)
@@ -2070,6 +2085,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], marks: 
         on_long: v.on_long.clone(),
         on_text: v.on_text.clone(),
         on_grip: v.on_grip.clone(),
+        part: v.part,
         show: v.show,
         near: v.near,
         fold,
@@ -3703,5 +3719,65 @@ mod tests {
         u.frame(520 * MS);
         let now = u.rect(9).unwrap();
         assert!((now.y - 10.0 - line).abs() < 1.0 && (now.x - c.x).abs() < 12.0, "{c:?} to {now:?}");
+    }
+
+    /// Three texts that are one in parts, a cursor in the part it is in, with a grip.
+    struct Cut(usize, FontRef);
+
+    const PARTS: [&str; 3] = ["one two", "three four", "five six"];
+
+    impl App for Cut {
+        type Msg = usize;
+        fn update(&mut self, m: usize) {
+            self.0 = m;
+        }
+        fn view(&self) -> View<usize> {
+            let mut from = 0;
+            let parts = PARTS.iter().map(|w| {
+                let mut t = text(*w, &self.1, 16.0).part(from).spring(Spring::NONE);
+                if let Some(at) = self.0.checked_sub(from).filter(|a| *a <= w.len()) {
+                    let knob = row(vec![]).size(40.0, 60.0).on_grip(|b| b).key(11);
+                    let bar = row(vec![]).width(Size::Fixed(2.0)).fill([1.0; 4], 1.0, 0.0).at_char(at).key(9);
+                    t.children = vec![bar, stack(vec![knob]).width(Size::Fixed(40.0)).at_char(at)];
+                }
+                // (The line's end lies between them.)
+                from += w.len() + 1;
+                t
+            });
+            let whole = column(parts.collect()).padding(10.0).height(Size::Fixed(300.0));
+            column(vec![whole.on_text(|b, _| b)])
+        }
+    }
+
+    #[test]
+    fn a_text_in_parts_is_one_for_a_finger_and_a_grip() {
+        let finger = |x: f32, y: f32| [input::Point { id: 0, x, y, pressure: 1.0 }];
+        let mut u = Ui::new(Cut(0, inter()), [300.0, 400.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        let line = u.rect(9).unwrap().h;
+        // Over the first, in the second and the third, and in the room under all.
+        for (i, (x, y, at)) in
+            [(11.0, 2.0, 0), (11.0, 10.0 + line * 1.5, 8), (290.0, 10.0 + line * 2.5, 27), (290.0, 280.0, 27)]
+                .into_iter()
+                .enumerate()
+        {
+            let t = 100 * (i as u64 + 1);
+            u.touch(t * MS, &finger(x, y));
+            u.touch((t + 40) * MS, &[]);
+            u.frame((t + 60) * MS);
+            assert_eq!(u.app().0, at, "{x} {y}");
+        }
+        // From the third part up into the first.
+        let k = u.rect(11).unwrap();
+        let (x, y) = (k.x + 20.0, k.y + 50.0);
+        u.touch(1000 * MS, &finger(x, y));
+        for i in 1..=20 {
+            u.touch((1000 + i * 16) * MS, &finger(x, y - line * 2.0 * i as f32 / 20.0));
+            u.frame((1000 + i * 16) * MS);
+        }
+        u.touch(1400 * MS, &[]);
+        u.frame(1420 * MS);
+        let c = u.rect(9).unwrap();
+        assert!(u.app().0 <= PARTS[0].len() && (c.y - 10.0).abs() < 1.0, "{} {c:?}", u.app().0);
     }
 }

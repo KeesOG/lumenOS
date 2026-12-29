@@ -191,6 +191,8 @@ pub struct View<M> {
     pub spot: Option<Spot>,
     /// A finger on this text says at which byte ([`View::on_text`]).
     pub on_text: Option<OnText<M>>,
+    /// It is a part of a longer text, from this byte on ([`View::part`]).
+    pub part: Option<usize>,
     /// Dragged, it says which byte of the text it is in the finger means ([`View::on_grip`]).
     pub on_grip: Option<OnGrip<M>>,
     /// Scrolled into sight when it comes and whenever this number changes ([`View::show`]).
@@ -246,6 +248,7 @@ impl<M> View<M> {
             spot: None,
             on_text: None,
             on_grip: None,
+            part: None,
             show: None,
             cover: false,
             fold: None,
@@ -383,6 +386,14 @@ impl<M> View<M> {
     /// For a text: a tap or a long press on it sends what `f` makes of the byte under the finger.
     pub fn on_text(mut self, f: impl Fn(usize, Press) -> M + 'static) -> Self {
         self.on_text = Some(Rc::new(f));
+        self
+    }
+
+    /// For a text that is one of several under each other which together are a longer one: it starts at byte `from` of
+    /// that. A change is then laid out and painted in its own part. [`View::on_text`] goes on what holds them, and it
+    /// and [`View::on_grip`] say bytes of the longer text; what stands in a part counts from the part's start.
+    pub fn part(mut self, from: usize) -> Self {
+        self.part = Some(from);
         self
     }
 

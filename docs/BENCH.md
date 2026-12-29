@@ -573,3 +573,5 @@ start-up light 0 late of 22, its first frame 19 ms after it starts.
 | a key in a text of 16 KiB: toolkit / drawing | 38 ms / not taken | 14 / 18 ms |
 | a row of four buttons over the keyboard is there after | over 4 s | under 0.3 s (host), before the first shot (phone) |
 | the same swipes and switcher, late frames | 2 of 997 | 0 of 823 |
+| a key in a note of 13 KiB (text in parts): toolkit, longest / late frames | 14 ms / every key | 8 ms / 0 of 104 |
+| the edit row over that note, late frames | about 7 | 0 of 79 |

@@ -1,0 +1,13 @@
+[package]
+name = "notes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Notes: text, checklists, folders, reminders and search (N1, D155) on the app kit."
+
+[dependencies]
+lumenapp.workspace = true
+
+[lints]
+workspace = true

@@ -32,7 +32,7 @@ pub use lumenc::{Fold, Layout};
 pub use style::{Elevation, Motion, Radius, Role, Space, TextRole};
 
 /// The app's own data folder (D64; installed apps only): kept across restarts and reboots, removed at uninstall.
-/// `data::read(name, max)` and `data::write(name, bytes)`: plain names, whole files (old or new after a crash).
+/// `data::read(name, max)`, `data::write(name, bytes)` and `data::remove(name)`: plain names, whole files (old or new after a crash).
 pub use lumenc::data;
 
 /// A node of the app's tree.

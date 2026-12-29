@@ -810,6 +810,6 @@ Asked by the maintainer: a neat project, for GitHub too.
 ## Typing (N1, 2026-12-29)
 | # | Found | State |
 |---|---|---|
-| T1 | A text is set whole for every key: 8 ms at 4 KiB, 33 ms (a frame late each key) at the limit of 16 KiB | Open, with Notes: set and paint by paragraph |
-| T2 | The edit row coming up over a text of several KiB: about 7 late frames (the page and its long card painted anew as the room changes, GPU 27–35 ms) | Open, with Notes |
+| T1 | A text was set whole for every key: 33 ms at 16 KiB | Closed 12-29: set and painted by paragraphs (`remote::parts`); one paragraph of many KiB is still whole |
+| T2 | The edit row over a text of several KiB: about 7 late frames | Closed 12-29 by the same: 0 late of 79 over 13 KiB |
 | T3 | The keyboard has no letters with accents and no emoji | Open: a held key offers them |

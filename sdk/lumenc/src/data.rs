@@ -16,6 +16,7 @@ unsafe extern "C" {
     fn openat(dir: i32, path: *const c_char, flags: i32, ...) -> i32;
     fn renameat(old_dir: i32, old: *const c_char, new_dir: i32, new: *const c_char) -> i32;
     fn fsync(fd: i32) -> i32;
+    fn unlinkat(dir: i32, path: *const c_char, flags: i32) -> i32;
 }
 
 const O_WRONLY: i32 = 1;
@@ -85,6 +86,17 @@ pub fn write_in(dir: BorrowedFd, n: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes file `n` of `dir`; one that is not there is no error.
+pub fn remove_in(dir: BorrowedFd, n: &str) -> io::Result<()> {
+    let n = name(n)?;
+    // SAFETY: a NUL-terminated plain name and a live directory descriptor.
+    if unsafe { unlinkat(dir.as_raw_fd(), n.as_ptr(), 0) } != 0 {
+        let e = io::Error::last_os_error();
+        return if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) };
+    }
+    Ok(())
+}
+
 fn no_folder() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "this app has no data folder (only installed apps have one)")
 }
@@ -97,6 +109,11 @@ pub fn read(n: &str, max: usize) -> io::Result<Option<Vec<u8>>> {
 /// [`write_in`] the app's own folder.
 pub fn write(n: &str, bytes: &[u8]) -> io::Result<()> {
     write_in(dir().ok_or_else(no_folder)?, n, bytes)
+}
+
+/// [`remove_in`] the app's own folder.
+pub fn remove(n: &str) -> io::Result<()> {
+    remove_in(dir().ok_or_else(no_folder)?, n)
 }
 
 #[cfg(test)]
@@ -116,6 +133,11 @@ mod tests {
         assert_eq!(read_in(dir, "count", 16).unwrap().as_deref(), Some(&b"12"[..]));
         assert!(!base.join(".lumen-count").exists(), "no half file left");
         assert!(read_in(dir, "count", 1).is_err(), "over the limit");
+        write_in(dir, "gone", b"x").unwrap();
+        remove_in(dir, "gone").unwrap();
+        remove_in(dir, "gone").unwrap();
+        assert_eq!(read_in(dir, "gone", 16).unwrap(), None);
+        assert!(remove_in(dir, "../count").is_err());
         for bad in ["", ".", "..", "../x", "a/b", ".lumen-x", "a\0b", &"n".repeat(MAX_NAME + 1)] {
             assert!(write_in(dir, bad, b"x").is_err(), "{bad:?}");
             assert!(read_in(dir, bad, 9).is_err(), "{bad:?}");

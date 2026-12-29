@@ -152,6 +152,8 @@ fn shape(font: &Font, text: &str, start: usize, scale: f32, memo: &mut Option<Me
 
 /// Lays `text` out at `size` pixels per em in lines no wider than `max_width` (`f32::INFINITY`: no wrapping).
 pub fn layout(font: &Font, text: &str, size: f32, max_width: f32) -> Layout {
+    // (A width that was measured, had padding added and taken off again can come back a hair less: no reason to break.)
+    let max_width = max_width + 1.0 / 64.0;
     let m = font.metrics;
     let scale = size / m.units_per_em as f32;
     let (asc, desc) = (m.ascender as f32 * scale, -(m.descender as f32) * scale);
@@ -283,5 +285,17 @@ mod tests {
             }
         }
         assert!(lines.next().is_none());
+    }
+
+    #[test]
+    fn a_word_fits_in_its_own_width_after_padding_was_added_and_taken_off() {
+        let f = Font::new(include_bytes!("../../../../data/fonts/inter/Inter-SemiBold.ttf").to_vec()).unwrap();
+        for i in 0..2000 {
+            let (size, pad) = (10.0 + i as f32 * 0.013, 31.5 + i as f32 * 0.37);
+            for word in ["Home", "Done", "Pin", "+ List"] {
+                let w = layout(&f, word, size, f32::INFINITY).width;
+                assert_eq!(layout(&f, word, size, w + pad + pad - pad - pad).lines.len(), 1, "{word} {size}");
+            }
+        }
     }
 }

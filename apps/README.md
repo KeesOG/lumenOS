@@ -9,6 +9,7 @@ Each app has everything in its own folder: `manifest` (name, id, what it may do)
 |---|---|
 | [calculator](calculator) | Calculator |
 | [clock](clock) | Alarms, world clock, timers and a stopwatch; the system rings |
+| [notes](notes) | Notes with checklists, folders, reminders and search |
 | [phone](phone) | Phone; calls come later |
 | [messages](messages) | Messages; texts come later |
 | [reader](reader) | Shows a text file you hand it |

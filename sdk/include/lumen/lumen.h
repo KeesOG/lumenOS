@@ -236,6 +236,7 @@ int lumen_present(lumen_app *a, uint32_t id);
 int lumen_data_dir(void);                     /* its descriptor, or -1 when there is none */
 int64_t lumen_data_read(const char *name, size_t name_len, void *buf, size_t cap); /* length, -1 none, -2 error */
 int lumen_data_write(const char *name, size_t name_len, const void *data, size_t len); /* 0, or -1 */
+int lumen_data_remove(const char *name, size_t name_len); /* 0 (also when there is none), or -1 */
 
 #ifdef __cplusplus
 }

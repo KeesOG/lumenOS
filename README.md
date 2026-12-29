@@ -44,8 +44,11 @@
 | Lock screen with PIN, encrypted storage | Sound and camera |
 | Wi-Fi, battery, sleep and wake | Bluetooth |
 | Quick settings, Settings, light and dark look | Notifications |
-| Switching between apps, app cards on the home screen | Typing inside apps |
-| 7 small apps, among them Calculator, Reader and a game | An app store |
+| Switching between apps, app cards on the home screen | Locked notes, drawing in notes |
+| Notes with lists, folders, search and reminders | A simple web reader |
+| Clock: alarms, timers, stopwatch, other cities | An app store |
+| A keyboard with copy and paste in every app | |
+| Calculator, a text reader and a small game | |
 
 ## Try it
 

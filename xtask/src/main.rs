@@ -306,7 +306,7 @@ fn ndk() -> R<PathBuf> {
     v.pop().ok_or_else(|| "no NDK found".into())
 }
 
-const STATIC_CRATES: [&str; 15] = [
+const STATIC_CRATES: [&str; 16] = [
     "testkeys",
     "lumen-init",
     "lumd",
@@ -320,6 +320,7 @@ const STATIC_CRATES: [&str; 15] = [
     "wifid",
     "calculator",
     "clock",
+    "notes",
     "phone",
     "messages",
 ];

@@ -1,0 +1,13 @@
+lumen-icon 1
+# Notes: a sheet with lines, a ticked box and a pencil.
+back ffd15c f29a2e
+fill ffffff
+rect 10 8 28 32 5
+fill f2a83b
+rect 14.5 13.5 5 5 1.6
+fill d98a1f99
+line 23 16 33 16 2
+line 15 24 33 24 2
+line 15 30 27 30 2
+fill 4a3a8c
+line 36.5 25 28.5 35.5 3.4

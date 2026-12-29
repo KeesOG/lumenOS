@@ -465,6 +465,29 @@ pub fn choices<M>(names: &[&str], used: usize, m: impl Fn(usize) -> M) -> View<M
     all.height(Size::Fixed(56.0)).padding(4.0).spacing(4.0).fill(Role::Veil, Radius::Full)
 }
 
+/// Choices side by side, any number of them, the one in use lit; more than fit are scrolled to. `m` says what a tap on
+/// choice `i` means.
+pub fn chips<M>(names: &[&str], used: usize, m: impl Fn(usize) -> M) -> View<M> {
+    let one = |(i, name): (usize, &&str)| {
+        let word = text(*name).style(TextRole::Label).bold().align(Align::Center);
+        let v = |ink| column(vec![word.color(ink)]).main(Main::Center).padding_each(18.0, 0.0, 18.0, 0.0).on_tap(m(i));
+        match i == used {
+            true => v(Role::OnAccentSoft).fill(Role::AccentSoft, Radius::Full),
+            false => v(Role::OnSurface).fill(Role::Veil, Radius::Full),
+        }
+    };
+    let all = row(names.iter().enumerate().map(one).collect()).cross(Cross::Stretch).spacing(8.0);
+    all.height(Size::Fixed(48.0)).scroll()
+}
+
+/// The round box of a line on a list: ticked or not; `m` says what a tap means (it does not change by itself).
+pub fn check<M>(on: bool, m: M) -> View<M> {
+    let tick = text(if on { "✓" } else { "" }).text_size(15.0).bold().color(Role::OnAccent).align(Align::Center);
+    let fill = if on { Role::Accent } else { Role::Veil };
+    let ring = column(vec![tick]).main(Main::Center).size(26.0, 26.0).fill(fill, Radius::Full);
+    column(vec![ring]).cross(Cross::Center).main(Main::Center).size(48.0, 48.0).on_tap(m)
+}
+
 /// A text field with `words` in it, `hint` where there are none. `m` says what the typing means: keep the text it is
 /// given ([`Typed`]). [`View::typed`] makes one of any look.
 pub fn field<M>(words: &str, hint: &str, m: impl Fn(Typed) -> M + 'static) -> View<M> {

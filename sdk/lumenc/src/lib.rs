@@ -901,6 +901,18 @@ pub unsafe extern "C" fn lumen_data_write(name: *const u8, name_len: usize, data
     if data::write(n, bytes).is_ok() { 0 } else { -1 }
 }
 
+/// Removes file `name` of the app's data folder: 0 (also when there is none), or -1 on failure.
+///
+/// # Safety
+/// `name` points at `name_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_data_remove(name: *const u8, name_len: usize) -> i32 {
+    match name_arg(name, name_len).map(data::remove) {
+        Some(Ok(())) => 0,
+        _ => -1,
+    }
+}
+
 /// Asks for something outside the app (D40, D64): kind 1 ([`ASK_FILE`]) is a file the user picks. `why` is shown
 /// above the picker. The answer comes later through [`lumen_wait`] as Granted or Denied with this `ask` number.
 ///

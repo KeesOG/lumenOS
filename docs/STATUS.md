@@ -2,7 +2,7 @@
 
 **Updated:** 2026-12-29 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D155
 ## What runs today (reference phone only, unless a line says otherwise)
-- Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
+- Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 9 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
 - 0 late frames of 4,219 (SPEED.md part 6); a finger is followed evenly since 12-29 (D151). Late apps: uncounted.
 - Corpus: 393 phones (378 Lineage) read; 396 gaps, 378 of them no full policy. No second phone has run it.
@@ -16,7 +16,7 @@
    (D139); the switcher; home cards from apps (D140). SDK step 5: `lumenapp::kit` (only changes sent), 6 apps
    on it, their cards glass with no code; bars, sheets, menus, tabs (D126); live reload 0.8 s. Settings > Apps
    shows what apps hold and did in the background (D152). Clock and alarms work (A6.md; real sleep untried).
-   Any app has text fields and the keyboard (N1.md, reference phone). Next: N1 step 4, Notes.
+   Typing in every app, and Notes (N1.md, reference phone). Next: N1 step 5, locked notes.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.
