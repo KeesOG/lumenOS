@@ -178,6 +178,8 @@ pub struct View<M> {
     pub disabled: bool,
     /// A finger on it reaches nothing behind it, no tap and no scrolling ([`View::solid`]).
     pub solid: bool,
+    /// It and what it holds come and go by themselves, never out of or into another view ([`View::apart`]).
+    pub apart: bool,
     /// Units a scrolling view inside it that ends at its foot goes on showing below that ([`View::spill`]).
     pub spill: f32,
     /// The thing this view stands for (D122): a view that arrives with the id of one already there grows out of
@@ -241,6 +243,7 @@ impl<M> View<M> {
             across: false,
             disabled: false,
             solid: false,
+            apart: false,
             spill: 0.0,
             morph: None,
             unfold: false,
@@ -346,6 +349,13 @@ impl<M> View<M> {
     /// What it is in still does.
     pub fn solid(mut self) -> Self {
         self.solid = true;
+        self
+    }
+    /// When a screen changes, what leaves becomes what comes (D156): a card the nearest card like it, words the nearest
+    /// words. This view and what it holds do not: they fade where they are. (To say which becomes which: [`View::morph`]
+    /// with one id on both.)
+    pub fn apart(mut self) -> Self {
+        self.apart = true;
         self
     }
     /// What scrolls in it, down to its foot, is not cut off there but `units` lower (past a bar that floats over the

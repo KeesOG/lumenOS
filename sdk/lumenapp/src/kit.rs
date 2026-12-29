@@ -204,6 +204,7 @@ struct Props {
     near: u64,
     fold: Option<Fold>,
     title: bool,
+    apart: bool,
     field: Option<Field>,
 }
 
@@ -255,6 +256,7 @@ fn stacked<M>(axis: u8, children: Vec<View<M>>) -> View<M> {
         near: 0,
         fold: None,
         title: false,
+        apart: false,
         field: None,
     };
     View { key: None, props, tap: None, held: None, pulled: None, typed: None, children }
@@ -709,6 +711,13 @@ impl<M> View<M> {
         self.props.fold = Some(f);
         self
     }
+    /// When a screen changes, what leaves flows into what comes by itself: a card into a card like it, words into words
+    /// (the same [`View::morph`] on two says which into which). This view and what it holds do not: they come and go
+    /// where they are.
+    pub fn apart(mut self) -> Self {
+        self.props.apart = true;
+        self
+    }
     /// The page's own title: the window shows none above the page while there is one.
     pub fn is_title(mut self) -> Self {
         self.props.title = true;
@@ -768,6 +777,7 @@ trait Wire {
     fn near(&mut self, n: Node, thing: u64) -> io::Result<()>;
     fn fold(&mut self, n: Node, f: Option<Fold>) -> io::Result<()>;
     fn title(&mut self, n: Node, on: bool) -> io::Result<()>;
+    fn apart(&mut self, n: Node, on: bool) -> io::Result<()>;
     fn field(&mut self, n: Node, f: &Field) -> io::Result<()>;
 }
 
@@ -842,6 +852,9 @@ impl Wire for crate::App {
     }
     fn title(&mut self, n: Node, on: bool) -> io::Result<()> {
         crate::App::title(self, n, on)
+    }
+    fn apart(&mut self, n: Node, on: bool) -> io::Result<()> {
+        crate::App::apart(self, n, on)
     }
 }
 
@@ -1000,6 +1013,10 @@ impl<M: Clone> Screen<M> {
         }
         if props.title != was.title {
             w.title(node, props.title)?;
+            self.sent += 1;
+        }
+        if props.apart != was.apart {
+            w.apart(node, props.apart)?;
             self.sent += 1;
         }
         if let Some(f) = props.field.as_ref().filter(|_| props.field != was.field) {
@@ -1288,6 +1305,10 @@ mod tests {
             self.at(n, "title").0.title = on;
             Ok(())
         }
+        fn apart(&mut self, n: Node, on: bool) -> io::Result<()> {
+            self.at(n, "apart").0.apart = on;
+            Ok(())
+        }
     }
 
     /// Shows `v` and returns the edits it took.
@@ -1351,7 +1372,7 @@ mod tests {
         assert_eq!(turn.len(), 4, "{turn:?}");
         assert!(turn.iter().all(|e| e.starts_with("layout") || e.starts_with("label")));
         let v: View<u8> = titled("Notes", vec![], vec![text("words")], None);
-        assert!(v.props.title);
+        assert!(v.props.title && !v.props.apart && column::<u8>(vec![]).apart().props.apart);
         let st = style::Theme::default().resolve(&style::Choices::default(), None);
         let ratio = st.text(TextRole::Subheading).size / st.text(TextRole::Title).size;
         assert!((SMALLER - ratio).abs() < 0.01, "{ratio}");

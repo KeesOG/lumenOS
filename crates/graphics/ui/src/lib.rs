@@ -7,6 +7,7 @@
 // The shell runs this: a panic here ends the shell (it starts again at the lock screen). Tests exempt (O9).
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
 
+mod flow;
 pub mod gesture;
 pub mod layout;
 pub mod scroll;
@@ -75,6 +76,8 @@ struct Item<M> {
     spill: f32,
     /// A finger on it is not on what lies behind it.
     solid: bool,
+    /// It, or what it is in, does not flow into other views ([`View::apart`]).
+    apart: bool,
     /// Disabled, or inside a disabled view: takes no tap, hold or press, and stops them going further out.
     inert: bool,
     /// The things it stands for or is part of (D122), the outermost first.
@@ -202,6 +205,24 @@ struct Live {
     /// The opacity it goes to, once the box that opens (or closes) over it is ready to move: what a page replaces
     /// does not fade before the page is there.
     held: Option<(f32, Spring)>,
+    /// How wide the words will be that are made ready for it ([`Fresh`]): its place is theirs already.
+    wide: Option<f32>,
+    /// It became another view's and is on its way there (D156).
+    flows: bool,
+}
+
+/// Where words are held in their box, from its left (0) to its right (1).
+fn share(p: &Paint) -> f32 {
+    match p {
+        Paint::Text { align: render::Align::Center, .. } => 0.5,
+        Paint::Text { align: render::Align::End, .. } => 1.0,
+        _ => 0.0,
+    }
+}
+
+/// The corner of words of size `own` in the place of others of size `size` with their corner at `at`.
+fn beside(at: [f32; 2], size: [f32; 2], own: [f32; 2], share: f32) -> [f32; 2] {
+    [at[0] + (size[0] - own[0]) * share, at[1] + (size[1] - own[1]) * 0.5]
 }
 
 /// How solid a view is that grows out of (or shrinks into) a thing `k` times its size, at `r` of its full size:
@@ -311,6 +332,8 @@ impl Group {
 /// colour, so the two together show the colour between them; nothing is repainted while it moves (D30).
 struct Ghost {
     id: LayerId,
+    /// The old words, where the new ones say something else: they turn into them, in size too.
+    words: bool,
     /// How much of the old colour shows, 1 to 0.
     fade: Value,
 }
@@ -330,6 +353,8 @@ struct Fresh {
     passed: bool,
     /// The renderer has not painted it yet ([`Ui::waiting`]).
     waiting: bool,
+    /// Of something that became another (D156): shown as soon as all of these are painted, not with the others.
+    alone: bool,
 }
 
 /// A paint's colour, if it is one a change can animate (cards and text).
@@ -547,15 +572,20 @@ impl<A: App> Ui<A> {
     /// Colour changes made ready take their layers' places, all in one frame, once every one is painted (and has
     /// been through the renderer at all): the old layers stay over them and fade out.
     fn swap_fresh(&mut self, t: f64) {
-        if self.fresh.is_empty() || !self.fresh.values().all(|f| f.age >= 1 && !f.waiting) {
-            return;
-        }
-        for (key, f) in std::mem::take(&mut self.fresh) {
+        let ready = |f: &Fresh| f.age >= 1 && !f.waiting;
+        // (Those of one kind together: words that turned as each was ready did so one by one down the page.)
+        let all = |alone: bool| self.fresh.values().all(|f| f.alone != alone || ready(f));
+        let done = [all(false), all(true)];
+        let now: Vec<_> =
+            self.fresh.iter().filter(|(_, f)| if f.alone { done[1] } else { done[0] }).map(|(k, _)| *k).collect();
+        for key in now {
+            let Some(f) = self.fresh.remove(&key) else { continue };
             let Some(l) = self.live.get_mut(&key) else {
                 self.scene.remove(f.id);
                 continue;
             };
             let old = std::mem::replace(&mut l.id, f.id);
+            l.wide = None;
             // A change still fading when the next one lands ends there: one old layer fades at a time.
             if let Some(g) = self.ghosts.remove(&key) {
                 self.scene.remove(g.id);
@@ -563,8 +593,40 @@ impl<A: App> Ui<A> {
             }
             let mut fade = Value::new(1.0);
             fade.retarget(0.0, f.spring, t);
-            self.ghosts.insert(key, Ghost { id: old, fade });
+            let said = |id: LayerId| match self.scene.get(id).map(|l| l.paint()) {
+                Some(Paint::Text { text, .. }) => Some(text.clone()),
+                _ => None,
+            };
+            self.ghosts.insert(key, Ghost { id: old, words: said(old) != said(f.id), fade });
         }
+    }
+
+    /// The layer of a view that leaves becomes that of one that comes: from here on it is that one's, where it is seen
+    /// (`shift`: from the old one's scrolled content to the new one's) and as fast as it moves. Whether it did.
+    fn hand_over(&mut self, from: (u64, Role), to: (u64, Role), shift: [f32; 2], t: f64) -> bool {
+        let busy = |g: LayerId| self.groups.iter().any(|x| x.id == g && !(x.faded(t) && !x.leaving));
+        let Some(l) = self.live.get(&from) else { return false };
+        // (Still in the picture of something that comes or goes: it is shown by that.)
+        if l.group.or(l.boxed).is_some_and(busy) || l.shrink.is_some() || self.live.contains_key(&to) {
+            return false;
+        }
+        let Some(mut l) = self.live.remove(&from) else { return false };
+        (l.group, l.boxed, l.grow, l.kept, l.flows) = (None, None, None, None, true);
+        for (v, d) in l.v.iter_mut().zip(shift) {
+            v.shift(d);
+        }
+        let ghost = self.ghosts.remove(&from);
+        let fresh = self.fresh.remove(&from);
+        let ids = [Some(l.id), ghost.as_ref().map(|g| g.id), fresh.as_ref().map(|f| f.id)];
+        for id in ids.into_iter().flatten() {
+            if let Some(layer) = self.scene.place(id) {
+                layer.group = None;
+            }
+        }
+        self.live.insert(to, l);
+        ghost.map(|g| self.ghosts.insert(to, g));
+        fresh.map(|f| self.fresh.insert(to, f));
+        true
     }
 
     /// Keeps each colour change in the making exactly under the layer it will replace, hidden.
@@ -574,6 +636,11 @@ impl<A: App> Ui<A> {
             let Some(o) = owner.map(|o| (o.at, o.size, o.scale, o.clip)) else { continue };
             let Some(layer) = self.scene.place(f.id) else { continue };
             (layer.at, layer.scale, layer.opacity, layer.clip) = (o.0, o.2, 0.0, o.3);
+            layer.glides = f.alone;
+            if k.1 == Role::Label {
+                layer.at = beside(layer.at, o.1, layer.size, share(layer.paint()));
+                continue;
+            }
             self.scene.resize(f.id, o.1);
         }
         for f in self.fresh.values_mut() {
@@ -1051,9 +1118,12 @@ impl<A: App> Ui<A> {
             (moving, self.dirty) = (true, true);
         }
         for l in self.live.values_mut().chain(self.dying.iter_mut().map(|(_, l)| l)) {
+            let mut moves = false;
             for v in &mut l.v {
-                moving |= v.rest(t);
+                moves |= v.rest(t);
             }
+            l.flows &= moves;
+            moving |= moves;
         }
         moving |= self.scrolls.values().any(|s| s.s.moving(t));
         moving |= self.groups.iter().any(|g| g.stage < 2 || !g.faded(t));
@@ -1104,6 +1174,8 @@ impl<A: App> Ui<A> {
             let [cx, cy, w, h, o, s] = l.v.map(|v| v.at(t).0);
             let Some(layer) = self.scene.place(l.id) else { continue };
             let (w, h) = if role == Role::Label { (layer.size[0], layer.size[1]) } else { (w.max(0.0), h.max(0.0)) };
+            // (Words that wait for the new ones: their place is worked out for those.)
+            let wait = l.wide.map_or(0.0, |new| (new - w) * (share(layer.paint()) - 0.5));
             let mut o = o;
             if let Some((k, full)) = l.grow.filter(|g| g.1 > 0.0) {
                 o *= solid(s / full, k);
@@ -1129,9 +1201,10 @@ impl<A: App> Ui<A> {
                 off = [off[0] + d[0], off[1] + d[1]];
                 clip = clip.map(|q| Rect::new(q.x + d[0], q.y + d[1], q.w, q.h));
             }
-            layer.at = [cx - w * 0.5 + off[0], cy - h * 0.5 + off[1]];
+            layer.at = [cx + wait - w * 0.5 + off[0], cy - h * 0.5 + off[1]];
             layer.clip = clip;
             layer.scale = s;
+            layer.glides = l.flows;
             if let Some(f) = l.fold {
                 let pos = self.scrolls.get(&f.page).map_or(0.0, |s| s.s.at(t).0 / self.unit.max(f32::EPSILON));
                 let (p, seen) = f.fold.at(pos);
@@ -1187,13 +1260,38 @@ impl<A: App> Ui<A> {
         let mut ended = vec![];
         for (k, g) in &self.ghosts {
             let owner = self.live.get(k).and_then(|l| self.scene.get(l.id));
-            let Some(o) = owner.map(|o| (o.at, o.size, o.scale, o.opacity, o.clip)) else { continue };
+            let Some(o) = owner.map(|o| (o.at, o.size, o.scale, o.opacity, o.clip, o.glides)) else { continue };
             let f = g.fade.at(t).0.clamp(0.0, 1.0);
             if g.fade.settled(t) {
                 ended.push(*k);
             }
             let Some(layer) = self.scene.place(g.id) else { continue };
             (layer.at, layer.scale, layer.opacity, layer.clip) = (o.0, o.2, o.3 * f, o.4);
+            layer.glides = o.5;
+            if k.1 == Role::Label {
+                // Other words are as wide as they are: they start, or have their middle, where the new ones do.
+                let (held, own) = (share(layer.paint()), layer.size);
+                layer.at = beside(layer.at, o.1, own, held);
+                if g.words {
+                    // One turns into the other: both are as tall as what lies between them, and what one loses the
+                    // other gains, so there is no moment without words and none where their size jumps.
+                    let tall = o.1[1] + (own[1] - o.1[1]) * f;
+                    let turn = |layer: &mut render::Layer| {
+                        let by = tall / layer.size[1].max(1.0);
+                        layer.at[0] += (held - 0.5) * layer.size[0] * o.2 * (1.0 - by);
+                        layer.scale = o.2 * by;
+                    };
+                    let gone = 1.0 - f;
+                    let come = gone * gone * (3.0 - 2.0 * gone);
+                    layer.opacity = o.3 * (1.0 - come);
+                    turn(layer);
+                    if let Some(l) = self.live.get(k).and_then(|l| self.scene.place(l.id)) {
+                        l.opacity = o.3 * come;
+                        turn(l);
+                    }
+                }
+                continue;
+            }
             self.scene.resize(g.id, o.1);
         }
         for k in &ended {
@@ -1369,6 +1467,7 @@ impl<A: App> Ui<A> {
             under: None,
             list: None,
             inert: false,
+            apart: false,
             spill: None,
             fold: None,
         };
@@ -1494,6 +1593,40 @@ impl<A: App> Ui<A> {
                 }
             }
         }
+        // What leaves becomes what comes, where they are alike (D156).
+        let flows = if first || mode != Mode::Beautiful {
+            vec![]
+        } else {
+            let after = self.scroll_fx(t);
+            let carried = |it: &Item<A::Msg>, new: bool| match new {
+                true => Way::of(&it.marks, &comes, &is, &was).is_some(),
+                false => Way::of(&it.marks, &goes, &was, &is).is_some(),
+            };
+            let free = |it: &Item<A::Msg>, new: bool| {
+                !carried(it, new) && !it.list.is_some_and(|l| old.contains(&l) && stays.contains(&l))
+            };
+            let olds = flow::sides(&self.items, &|p| !stays.contains(&p), &|it| free(it, false), &before, self.size);
+            let news = flow::sides(&items, &|p| comes(p), &|it| free(it, true), &after, self.size);
+            if olds.is_empty() || news.is_empty() {
+                vec![]
+            } else {
+                flow::pairs(&olds, &news, &flow::lists(&self.items, &items), self.size[1])
+            }
+        };
+        let mut flowed: FastSet<(u64, Role)> = FastSet::default();
+        for f in &flows {
+            for &role in f.roles {
+                self.hand_over((f.from, role), (f.to, role), f.shift, t).then(|| flowed.insert((f.to, role)));
+            }
+        }
+        if !flowed.is_empty() {
+            // (What has flown is not new: it is in no group that fades in.)
+            sizes.clear();
+            for it in items.iter().filter(|it| !old_lines.contains_key(&it.path) && fades(it)) {
+                let have = [Role::Shadow, Role::Fill, Role::Label].iter().filter(|r| flowed.contains(&(it.path, **r)));
+                *sizes.entry(top_new(it).unwrap_or(it.path)).or_default() += layers_of(it).saturating_sub(have.count());
+            }
+        }
         let mut grouped = FastSet::default();
         let shade = self.app.shade().clamp(0.0, 1.0);
         // A lifted view's layers go over all others (under what is leaving).
@@ -1569,14 +1702,30 @@ impl<A: App> Ui<A> {
                             l.v[0].kick(vx, t);
                             l.v[1].kick(vy, t);
                         }
-                        if role == Role::Label {
-                            self.scene.resize(l.id, size);
-                        }
                         (l.under, l.list, l.fold) = (it.under, it.list, it.fold);
                         let old = self.scene.get(l.id).map(|x| x.paint().clone());
-                        let recolour = old.as_ref().filter(|o| **o != paint).is_some_and(|o| {
-                            color_of(o).is_some() && color_of(&paint).is_some_and(|now| with_color(o, now) == paint)
-                        });
+                        // On a page that flows into another, words that change do so over the same time, painted ahead.
+                        // (Words that change again and again meanwhile, a running clock, are set as they are.)
+                        let turns = old.as_ref().is_some_and(|o| *o != paint)
+                            && !self.fresh.get(&key).is_some_and(|f| f.passed)
+                            && (flowed.contains(&key)
+                                || role == Role::Label
+                                    && !it.apart
+                                    && (!flowed.is_empty() || self.fresh.contains_key(&key)));
+                        if role == Role::Label && !turns {
+                            self.scene.resize(l.id, size);
+                            l.wide = None;
+                        } else if role == Role::Label {
+                            // It starts (or has its middle) where the old words did.
+                            let was = l.wide.or(self.scene.get(l.id).map(|x| x.size[0])).unwrap_or(size[0]);
+                            l.v[0].shift((was - size[0]) * (share(&paint) - 0.5));
+                            l.v[0].retarget(target[0], it.spring, t);
+                            l.wide = Some(size[0]);
+                        }
+                        let recolour = turns
+                            || old.as_ref().filter(|o| **o != paint).is_some_and(|o| {
+                                color_of(o).is_some() && color_of(&paint).is_some_and(|now| with_color(o, now) == paint)
+                            });
                         if recolour {
                             // Only its colour changed: the new paint is made ready in a hidden layer under it
                             // ([`Fresh`]); this layer shows the old one until then, and then fades out over it.
@@ -1586,14 +1735,25 @@ impl<A: App> Ui<A> {
                                         self.scene.set_paint(f.id, paint);
                                         (f.age, f.passed) = (0, true);
                                     }
+                                    if role == Role::Label {
+                                        self.scene.resize(f.id, size);
+                                    }
                                     f.spring = it.spring;
+                                    f.alone |= turns;
                                 }
                                 None => {
                                     let id = self.scene.add([0.0; 2], size, paint);
                                     if let Some(layer) = self.scene.place(id) {
                                         (layer.group, layer.opacity) = (l.group, 0.0);
                                     }
-                                    let f = Fresh { id, spring: it.spring, age: 0, passed: false, waiting: false };
+                                    let f = Fresh {
+                                        id,
+                                        spring: it.spring,
+                                        age: 0,
+                                        passed: false,
+                                        waiting: false,
+                                        alone: turns,
+                                    };
                                     self.fresh.insert(key, f);
                                 }
                             }
@@ -1714,6 +1874,8 @@ impl<A: App> Ui<A> {
                                 grow,
                                 boxed,
                                 held,
+                                wide: None,
+                                flows: false,
                             },
                         );
                         order.push(id);
@@ -1909,6 +2071,7 @@ struct Ctx {
     under: Option<u64>,
     list: Option<u64>,
     inert: bool,
+    apart: bool,
     /// Where the foot is that scrolling views show past, and how far (layout pixels).
     spill: Option<(f32, f32)>,
     fold: Option<Folded>,
@@ -2092,6 +2255,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], marks: 
         on_drag: v.on_drag.clone(),
         across: v.across,
         inert: cx.inert || v.disabled,
+        apart: cx.apart || v.apart,
         solid: v.solid,
         spill: 0.0,
         marks: marks.clone(),
@@ -2111,6 +2275,7 @@ fn flatten<M: Clone>(v: &View<M>, sibling: usize, cx: Ctx, line: &[u64], marks: 
         under: if scrolls { Some(path) } else { cx.under },
         list: if v.lazy.is_some() { Some(path) } else { cx.list },
         inert: cx.inert || v.disabled,
+        apart: cx.apart || v.apart,
         spill: if v.spill > 0.0 { Some((f.y + f.h, v.spill * unit)) } else { cx.spill },
         fold,
     };
@@ -3516,7 +3681,7 @@ mod tests {
         type Msg = ();
         fn update(&mut self, _: ()) {}
         fn view(&self) -> View<()> {
-            let words = |k: u64| column(vec![text("a", &self.2, 20.0), text("b", &self.2, 20.0)]).key(k);
+            let words = |k: u64| column(vec![text("a", &self.2, 20.0), text("b", &self.2, 20.0)]).key(k).apart();
             let page = words(self.0).grow(1.0).spring(Spring::QUICK);
             column(vec![page, words(100 + self.1).height(Size::Fixed(60.0))]).cross(Cross::Stretch)
         }
@@ -3779,5 +3944,100 @@ mod tests {
         u.frame(1420 * MS);
         let c = u.rect(9).unwrap();
         assert!(u.app().0 <= PARTS[0].len() && (c.y - 10.0).abs() < 1.0, "{} {c:?}", u.app().0);
+    }
+
+    /// Two pages of cards at other places, with other words; and a list that loses a row and gains one.
+    struct Turns {
+        page: usize,
+        apart: bool,
+        font: FontRef,
+    }
+
+    impl App for Turns {
+        type Msg = usize;
+        fn update(&mut self, m: usize) {
+            self.page = m;
+        }
+        fn view(&self) -> View<usize> {
+            let card = |k: u64, h: f32, words: &str| {
+                let v = column(vec![text(words, &self.font, 16.0)]).padding(10.0).height(Size::Fixed(h));
+                let v = v.fill([0.2, 0.2, 0.3, 1.0], 12.0, 0.0).key(k);
+                if self.apart { v.apart() } else { v }
+            };
+            column(match self.page {
+                0 => vec![card(1, 60.0, "Wake up"), card(2, 60.0, "Work")],
+                1 => vec![text("Cities", &self.font, 30.0).key(9), card(11, 100.0, "Tokyo"), card(12, 60.0, "Work")],
+                // One row gone and one new: a list that changed.
+                _ => vec![card(1, 60.0, "Wake up"), card(3, 60.0, "Gym")],
+            })
+            .spacing(10.0)
+            .padding(20.0)
+        }
+    }
+
+    fn turns(apart: bool) -> Ui<Turns> {
+        let mut u = Ui::new(Turns { page: 0, apart, font: inter() }, [360.0, 640.0], 1.0, Mode::Beautiful);
+        u.frame(0);
+        u.frame(16 * MS);
+        u
+    }
+
+    /// The top and height of each card seen, from the top.
+    fn cards_of(u: &Ui<Turns>) -> Vec<(f32, f32)> {
+        let cards = u.scene.layers().filter(|(_, l)| matches!(l.paint(), Paint::Card { .. }) && l.opacity > 0.0);
+        let mut v: Vec<_> = cards.map(|(_, l)| (l.at[1], l.size[1])).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    }
+
+    #[test]
+    fn a_page_that_leaves_becomes_the_one_that_comes() {
+        let mut u = turns(false);
+        assert_eq!(cards_of(&u), [(20.0, 60.0), (90.0, 60.0)]);
+        let ids: Vec<_> =
+            u.scene.layers().filter(|(_, l)| matches!(l.paint(), Paint::Card { .. })).map(|l| l.0).collect();
+        u.send(1);
+        u.frame(32 * MS);
+        // The same two cards, where they were, solid, on their way to the new places; no third one.
+        assert_eq!(cards_of(&u), [(20.0, 60.0), (90.0, 60.0)]);
+        u.frame(48 * MS);
+        u.frame(110 * MS);
+        let half = cards_of(&u);
+        assert!(half.len() == 2 && half[0].0 > 21.0 && half[0].1 > 61.0 && half[1].0 > 91.0, "{half:?}");
+        assert!(ids.iter().all(|i| u.scene.get(*i).is_some_and(|l| l.opacity == 1.0)));
+        // Words that stay the same are the same layer; the others show both, one fading into the other.
+        let words = |u: &Ui<Turns>, s: &str| {
+            let is = |l: &render::Layer| matches!(l.paint(), Paint::Text { text, .. } if text == s);
+            u.scene.layers().filter(|(_, l)| is(l)).map(|(_, l)| (l.at[1], l.opacity)).collect::<Vec<_>>()
+        };
+        assert_eq!((words(&u, "Work").len(), words(&u, "Work")[0].1), (1, 1.0));
+        let (old, new) = (words(&u, "Wake up"), words(&u, "Tokyo"));
+        assert!(old.len() == 1 && new.len() == 1 && (old[0].0 - new[0].0).abs() < 1.0, "{old:?} {new:?}");
+        // What one loses the other gains: there is no moment without words.
+        assert!(old[0].1 > 0.0 && new[0].1 > 0.0 && (old[0].1 + new[0].1 - 1.0).abs() < 0.01, "{old:?} {new:?}");
+        // Turned round half way: from where they are, and at rest nothing is left over.
+        u.send(0);
+        u.frame(126 * MS);
+        let turned = cards_of(&u);
+        assert!(turned.len() == 2 && (turned[0].0 - half[0].0).abs() < 12.0, "{half:?} {turned:?}");
+        for i in 0..200 {
+            u.frame((142 + i * 16) * MS);
+        }
+        assert_eq!(cards_of(&u), [(20.0, 60.0), (90.0, 60.0)]);
+        assert_eq!(u.scene.layers().count(), 4);
+        assert!(!u.frame(4000 * MS), "at rest");
+    }
+
+    #[test]
+    fn a_row_that_goes_is_not_the_row_that_comes_and_what_is_apart_stays_so() {
+        for (apart, page) in [(false, 2), (true, 1)] {
+            let mut u = turns(apart);
+            let gone = u.scene.layers().filter(|(_, l)| matches!(l.paint(), Paint::Card { .. })).last().unwrap().0;
+            u.send(page);
+            for i in 2..200 {
+                u.frame(i * 16 * MS);
+            }
+            assert!(u.scene.get(gone).is_none(), "it went");
+        }
     }
 }

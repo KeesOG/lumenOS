@@ -226,6 +226,12 @@ impl App {
     pub fn morph(&mut self, n: Node, thing: u64) -> io::Result<()> {
         ok(lumenc::lumen_set_morph(self.0, n.0, thing))
     }
+
+    /// Comes and goes where it is, with what it holds: see `lumen_set_apart`.
+    pub fn apart(&mut self, n: Node, on: bool) -> io::Result<()> {
+        ok(lumenc::lumen_set_apart(self.0, n.0, on))
+    }
+
     /// Tags for a long press and for a node pulled down (0: neither): see `lumen_set_reach`.
     pub fn reach(&mut self, n: Node, held: u32, pulled: u32) -> io::Result<()> {
         ok(lumenc::lumen_set_reach(self.0, n.0, held, pulled))

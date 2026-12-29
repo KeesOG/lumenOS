@@ -289,6 +289,13 @@ pub extern "C" fn lumen_set_morph(a: *mut LumenApp, id: u32, thing: u64) -> i32 
     app(a).map_or(-1, |a| status(a.conn.send(&Msg::Morph(appproto::Morph { id, thing }))))
 }
 
+/// The node and what it holds come and go where they are; else what leaves flows into what comes when a screen changes, a
+/// card into a card like it, words into words. (The same `lumen_set_morph` on two says which into which.)
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_set_apart(a: *mut LumenApp, id: u32, on: bool) -> i32 {
+    app(a).map_or(-1, |a| status(a.conn.send(&Msg::Apart(appproto::Apart { id, on }))))
+}
+
 /// Fingers beyond a tap: a Tapped event with `held` when one has rested on the node, with `pulled` when the node was
 /// dragged down and let go (0: neither).
 #[unsafe(no_mangle)]

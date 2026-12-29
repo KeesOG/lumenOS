@@ -591,3 +591,17 @@ start-up light 0 late of 22, its first frame 19 ms after it starts.
 | the same swipes and switcher, late frames | 2 of 997 | 0 of 823 |
 | a key in a note of 13 KiB (text in parts): toolkit, longest / late frames | 14 ms / every key | 8 ms / 0 of 104 |
 | the edit row over that note, late frames | about 7 | 0 of 79 |
+
+## One screen flows into the next (D156, 2026-12-30, reference phone)
+Settings opened, Apps, back, closed, five times over: 20 movements, 436 to 584 frames
+(the second row: 16 movements were logged). "Back" is the step with most on its way: eight panes, their words, a panel that leaves.
+| build | late frames, all / one "back" | longest on the glass | GPU, mean of one "back" / longest |
+|---|---|---|---|
+| before D156 (pages faded) | 1 / 0 | 33.7 ms | 8.5 / 13 ms |
+| flowing, each pane with a backdrop of its own | 30 / 9 to 10 | 49.7 ms | 16 / 38 ms |
+| one backdrop for all panes on the sky | 59 / 10 | 34.1 ms | 16 / 34 ms |
+| panes nobody sees through others not painted | 36 / 6 | 34.1 ms | 14 / 25 ms |
+| glass shows what its box lies on, not what is beside it | 20 / 3 | 34.1 ms | 15 / 22 ms |
+| a card on its way is stretched, painted at its place | 2 / 0 to 1 | 33.6 ms | 14.5 / 19 ms |
+
+Clock (eight changes of tab) and Notes (opened, a note, home): 1 late of 774. The GPU has less room than when pages faded.

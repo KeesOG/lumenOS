@@ -813,3 +813,13 @@ Asked by the maintainer: a neat project, for GitHub too.
 | T1 | A text was set whole for every key: 33 ms at 16 KiB | Closed 12-29: set and painted by paragraphs (`remote::parts`); one paragraph of many KiB is still whole |
 | T2 | The edit row over a text of several KiB: about 7 late frames | Closed 12-29 by the same: 0 late of 79 over 13 KiB |
 | T3 | The keyboard has no letters with accents and no emoji | Open: a held key offers them |
+
+## One screen flows into the next (D156, 2026-12-30)
+| # | Found | State |
+|---|---|---|
+| W1 | Glass on the move made a backdrop for each pane in every frame, and was painted for panes that do not show it | Closed: one backdrop shared, rows beside each other are not behind each other, a moving card is stretched (BENCH.md) |
+| W2 | Words that change turned one by one, each when it was painted, with a moment without any | Closed: all in one frame, painted first, each into the other in size too |
+| W3 | `xtask install` took the factory's dm-verity values when the phone did not answer: this phone's other system was then refused, no screen came | Closed: an install without the phone's own values is refused, nothing written (tried both ways) |
+| W4 | A page that first says "Asking the system…" (Phone health) has no cards to flow into; its own come later and fade in | Open: ask before the page is shown |
+| W5 | "Back" from Apps leaves the GPU 14.5 ms of 16.7 used: little room on a phone as slow with more pixels | Open: the panel that leaves is drawn under all the panes on their way |
+| W6 | Security: pairs are made of an app's own views in its window, or the shell's own; no app's words reach another's | Nothing found |

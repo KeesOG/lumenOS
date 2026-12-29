@@ -1131,3 +1131,13 @@ note opens out of its card; it locks again when it is left, the app goes out of 
 is encrypted, not only hidden (D90: someone with the unlocked phone in hand, or a copy of the app's folder).
 Confirmed by prompt the same day: one PIN opens one note, in the list; with the PIN lost a locked note is lost too, and Notes
 says so once, before the first one is locked. Not chosen: one locked folder; one PIN for all; hidden without encryption.
+
+**D156 · 2026-12-30 · One screen flows into the next, everywhere.** Maintainer saw parts of the Clock's tabs turn into each
+other and asked for it "for all ui elements, where they flow into each other where possible", in the SDK too. When a build
+of the screen takes views away and brings others, the toolkit pairs them: cards with cards like them, in the order of the
+page and over the shortest way, and the words on them with the words of the other. A pair keeps its layers, which move,
+grow and change colour from where they are seen; words that differ turn into each other in place, all in the same frame. No
+app does anything for it. Not paired, so they come and go as before: whole pages, what opens out of a place (D122), rows
+of a list that lost or gained some (another thing, not the same one changed), and what would have to fly far. In the SDK:
+the same `morph` id on two views says which becomes which; `apart` keeps a view out of it. Glass on its way shows only what
+is under all glass, and glass shows what its own box lies on, not what is beside it (the frames have no time for more).

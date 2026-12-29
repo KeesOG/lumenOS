@@ -171,7 +171,8 @@ impl Keyboard {
             key("space".into(), 5.0, KEY, Key::Space, regular, word),
             key(enter.into(), 2.5, enter_look, Key::Enter, semibold, word),
         ]);
-        column(vec![row1, row2, row3, row4]).cross(Cross::Stretch).padding_each(2.0, 1.0, 2.0, 9.0)
+        // (Its keys change at once: a finger is already on its way to the next.)
+        column(vec![row1, row2, row3, row4]).cross(Cross::Stretch).padding_each(2.0, 1.0, 2.0, 9.0).apart()
     }
 }
 

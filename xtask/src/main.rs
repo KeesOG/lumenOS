@@ -569,6 +569,9 @@ struct Extra {
     /// D103: the programs of `/lumen/bin` go into an image of their own (`lumen-system.img`, for the partition
     /// `lumen`) with a hash tree; the ramdisk carries its root in the signed pin file and an empty `/lumen/bin`.
     split: bool,
+    /// The image goes on the phone that answers now: its own values, or none is made. (The backup's describe the factory's
+    /// partitions: with a system put in their place later, the phone starts with no system partition, so no screen.)
+    installs: bool,
 }
 
 /// What a release image must not contain (D42): the open bridge (its dev build logs this line) and the
@@ -782,11 +785,16 @@ fn factory_pin_lines(device: &str) -> R<Vec<String>> {
 
 /// D47 (1): the pinned values come from the phone the image is for, when it runs Lumen (`lum`); else from the
 /// stock backup, which is only right while `super` is unchanged since it was taken (said when used).
-fn pins(device: &str) -> R<String> {
+fn pins(device: &str, installs: bool) -> R<String> {
     let lum = root().join("target/debug/lum");
     quiet("build-lum", Command::new("cargo").args(["build", "-q", "-p", "lum"]))?;
     let phone = Command::new(&lum).arg("info").stdout(Stdio::null()).stderr(Stdio::null()).status();
     if !phone.is_ok_and(|s| s.success()) {
+        if installs {
+            return Err(
+                "the phone does not answer: its partitions' dm-verity values cannot be read, nothing installed".into(),
+            );
+        }
         println!("no Lumen phone on USB: dm-verity values from the stock backup (right only if `super` is unchanged)");
         let prof = profile(device)?;
         let dir = root().join(&prof["install.stock_backup"]);
@@ -928,7 +936,7 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
         a.file(path, 0o644, bytes);
     }
     a.file("lumen/boot.conf", 0o644, conf.as_bytes());
-    let signed_pins = if extra.phone_values { String::new() } else { pins(device)? } + &programs_pin;
+    let signed_pins = if extra.phone_values { String::new() } else { pins(device, extra.installs)? } + &programs_pin;
     a.file("lumen/verity", 0o644, signed_pins.as_bytes());
     // D48: the key images are signed with, for the updater that will check the next one on the phone.
     let (secret, public) = image_key()?;
@@ -1148,7 +1156,7 @@ fn random<const N: usize>() -> R<[u8; N]> {
 /// D4 install: Lumen on `boot` (only through our own bridge: the phone must be running Lumen).
 fn install(device: &str) -> R<()> {
     let lum = root().join("target/debug/lum");
-    let img = image(device, "0", Some("boot"), &Extra::default())?;
+    let img = image(device, "0", Some("boot"), &Extra { installs: true, ..Extra::default() })?;
     check_signed(&img)?;
     let bdir = root().join(".private/backup");
     fs::create_dir_all(&bdir).map_err(|e| e.to_string())?;

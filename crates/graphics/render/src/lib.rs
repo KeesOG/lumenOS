@@ -301,9 +301,14 @@ pub struct Layer {
     /// For a group: whether it is shown in place of its members. A group that is not live draws nothing; its
     /// cache is painted all the same (ahead of the frame it goes live).
     pub live: bool,
+    /// On its way to another place (D156), or what something there turns into: glass shows only what is under all glass
+    /// through it, it does not show through other glass, and it is painted before all else that is painted ahead.
+    pub glides: bool,
     paint: Paint,
     /// Bumped on every paint change: the cache key with `size` and the mode.
     version: u64,
+    /// The version its paint last changed at (later ones are other sizes of it).
+    look: u64,
 }
 
 impl Layer {
@@ -312,6 +317,10 @@ impl Layer {
     }
     pub fn version(&self) -> u64 {
         self.version
+    }
+    /// Whether what was painted at `version` is this paint, if maybe at another size.
+    pub fn looks_as(&self, version: u64) -> bool {
+        (self.look..=self.version).contains(&version)
     }
     /// The box on screen (placement applied, paint margin excluded).
     pub fn bounds(&self) -> Rect {
@@ -455,7 +464,19 @@ impl Scene {
     pub fn add(&mut self, at: [f32; 2], size: [f32; 2], paint: Paint) -> LayerId {
         let id = LayerId(self.next);
         self.next += 1;
-        let l = Layer { size, at, scale: 1.0, opacity: 1.0, clip: None, group: None, live: true, paint, version: 0 };
+        let l = Layer {
+            size,
+            at,
+            scale: 1.0,
+            opacity: 1.0,
+            clip: None,
+            group: None,
+            live: true,
+            glides: false,
+            paint,
+            version: 0,
+            look: 0,
+        };
         self.index.insert(id, self.layers.len() as u32);
         self.layers.push((id, l));
         self.changed();
@@ -489,6 +510,7 @@ impl Scene {
         if let Some(l) = self.place(id).filter(|l| l.paint != paint) {
             l.paint = paint;
             l.version += 1;
+            l.look = l.version;
         }
     }
 
@@ -601,6 +623,7 @@ impl Scene {
             placed: l.extent(self.mode),
             version: self.version_of(id, l),
             opacity: l.opacity,
+            glides: l.glides,
             reach: if self.mode == Mode::Beautiful { glass_reach(&l.paint) } else { 0.0 },
         };
         let mut out = vec![];
@@ -640,6 +663,8 @@ pub struct Drawn {
     pub placed: Rect,
     pub version: u64,
     pub opacity: f32,
+    /// On its way: at its place it is drawn anew, sharp, though nothing else of it changed.
+    pub glides: bool,
     /// For glass: how far around it a change shows in it ([`glass_reach`]); 0 for everything else.
     pub reach: f32,
 }

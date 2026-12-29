@@ -194,6 +194,12 @@ message 23 Keys app {
     1 on: bool
     2 enter: u8         # as Field's
 }
+# When a screen changes, what leaves flows into what comes (D156): a card into a card like it, words into words. The node
+# and what it holds do not: they come and go where they are. (Which into which: the same `thing` on both, see Morph.)
+message 24 Apart app {
+    1 id: u32
+    2 on: bool
+}
 
 # ---- from the system ----
 message 64 Welcome system {

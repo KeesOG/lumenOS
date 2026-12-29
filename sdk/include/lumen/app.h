@@ -180,6 +180,11 @@
 #define LUMEN_KEYS_ON 1 /* bool */
 #define LUMEN_KEYS_ENTER 2 /* u8 */
 
+/* Apart (from the app) */
+#define LUMEN_MSG_APART 24
+#define LUMEN_APART_ID 1 /* u32 */
+#define LUMEN_APART_ON 2 /* bool */
+
 /* Welcome (from the system) */
 #define LUMEN_MSG_WELCOME 64
 #define LUMEN_WELCOME_PROTOCOL 1 /* u32 */

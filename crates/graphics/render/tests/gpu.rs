@@ -1140,7 +1140,7 @@ fn panes_made_in_one_frame_each_show_only_what_lies_behind_them() {
     s.add([30.0, 90.0], [140.0, 140.0], glass.clone());
     s.add([190.0, 90.0], [140.0, 140.0], glass);
     let (_, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
-    assert_eq!(r.backdrops_made(), 2);
+    assert_eq!(r.backdrops_made(), 1, "both lie on what is under all glass: one backdrop, each shows its part");
     for (x, red) in [(100, true), (40, true), (160, true), (260, false), (200, false), (320, false)] {
         let p = px(&shot, x, 160);
         let (mine, other) = if red { (p[0], p[2]) } else { (p[2], p[0]) };
@@ -1276,6 +1276,72 @@ fn a_thin_bright_line_behind_frosted_glass_blurs_to_one_soft_hump_not_copies() {
     {
         assert!(w[1] <= w[0] + 1, "a second hump beside the first (copies): {row:?}");
     }
+}
+
+#[test]
+fn panes_that_glide_share_one_backdrop_and_none_is_painted_for_nobody() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let (mut s, _, _) = home(Mode::Beautiful);
+    let glass = Paint::Glass { radius: 16.0, tint: [1.0, 1.0, 1.0, 0.05], blur: 12.0, bend: 8.0 };
+    let ids = [80.0, 150.0, 220.0].map(|y| s.add([20.0, y], [300.0, 60.0], glass.clone()));
+    for id in ids {
+        s.place(id).unwrap().glides = true;
+    }
+    for _ in 0..4 {
+        draw(&ctx, &mut screen, &mut r, &s, None);
+    }
+    let before = r.backdrops_made();
+    for step in 1..6 {
+        // On their way over each other, and growing.
+        for (n, id) in ids.iter().enumerate() {
+            s.place(*id).unwrap().at[1] += 7.0 * n as f32;
+            s.resize(*id, [300.0, 60.0 + step as f32]);
+        }
+        let (st, _) = draw(&ctx, &mut screen, &mut r, &s, None);
+        assert_eq!((st.glass, st.painted), (3, 0), "step {step}");
+    }
+    assert_eq!(r.backdrops_made(), before, "what is under all glass did not change");
+}
+
+#[test]
+fn a_card_on_its_way_is_stretched_and_sharp_again_at_its_place() {
+    let ctx = match Context::headless() {
+        Ok(c) => c,
+        Err(e) => return eprintln!("no host GL ({e}): skipped"),
+    };
+    let mut screen = Screen::open(&ctx, Want::Memory(W, H)).unwrap();
+    let mut r = Gles::new(&ctx).unwrap();
+    let card = Paint::Card { color: [1.0, 0.5, 0.0, 1.0], radius: 16.0, elevation: 0.0, lit: false };
+    let (mut s, _, _) = home(Mode::Beautiful);
+    let id = s.add([20.0, 300.0], [280.0, 60.0], card);
+    for _ in 0..3 {
+        draw(&ctx, &mut screen, &mut r, &s, None);
+    }
+    s.place(id).unwrap().glides = true;
+    for w in [283.3, 290.1, 300.0] {
+        s.resize(id, [w, 60.0]);
+        assert_eq!(draw(&ctx, &mut screen, &mut r, &s, None).0.painted, 0, "{w}");
+    }
+    let going = s.record();
+    s.place(id).unwrap().glides = false;
+    assert!(
+        !render::damage(&going, &s.record(), render::Rect::new(0.0, 0.0, W as f32, H as f32)).is_empty(),
+        "it is drawn again at its place"
+    );
+    let (st, shot) = draw(&ctx, &mut screen, &mut r, &s, None);
+    assert_eq!(st.painted, 1);
+    let shot = shot.to_vec();
+    let mut fresh = Gles::new(&ctx).unwrap();
+    assert!(shot == draw(&ctx, &mut screen, &mut fresh, &s, None).1.to_vec(), "as one made at that size");
+    // Much bigger: painted on the way as well.
+    s.place(id).unwrap().glides = true;
+    s.resize(id, [300.0, 120.0]);
+    assert_eq!(draw(&ctx, &mut screen, &mut r, &s, None).0.painted, 1);
 }
 
 #[test]

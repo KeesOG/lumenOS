@@ -41,6 +41,8 @@ struct Node {
     fold: Option<ui::Fold>,
     /// The page's own title.
     title: bool,
+    /// It flows into nothing and nothing into it.
+    apart: bool,
     parent: u32,
     depth: usize,
     children: Vec<u32>,
@@ -428,6 +430,7 @@ impl Tree {
                 self.node(f.id)?.fold = (fold.by > 0.0).then_some(fold);
             }
             Msg::Title(t) => self.node(t.id)?.title = t.on,
+            Msg::Apart(m) => self.node(m.id)?.apart = m.on,
             Msg::Morph(m) => self.node(m.id)?.thing = (m.thing != 0).then_some(m.thing),
             Msg::State(st) => {
                 let n = self.node(st.id)?;
@@ -570,13 +573,13 @@ impl Shown {
         // (Still, as everything on a screen nobody touches.)
         let bar = |at: usize| row(vec![]).width(Size::Fixed(2.0)).fill(ink, 1.0, 0.0).at_char(at);
         let Some((from, to)) = t.marked().map(|(a, b)| (t.drawn(a), t.drawn(b))) else {
-            return here(at).map(|at| bar(at).show(t.stands()).key(key(1))).into_iter().collect();
+            return here(at).map(|at| bar(at).show(t.stands()).key(key(1)).apart()).into_iter().collect();
         };
         let mark = style::color::alpha(ink, 0.3);
         let mut v = vec![];
         if from < end && to > start {
             let (a, b) = (from.max(start) - start, to.min(end) - start);
-            let piece = |i| row(vec![]).fill(mark, 2.0, 0.0).over_chars(a, b, i).key(key(2 + u64::from(i)));
+            let piece = |i| row(vec![]).fill(mark, 2.0, 0.0).over_chars(a, b, i).key(key(2 + u64::from(i))).apart();
             v.extend((0..3).map(piece));
         }
         for (last, at) in [(false, from), (true, to)] {
@@ -587,8 +590,12 @@ impl Shown {
                 .size(style::TOUCH_MIN, KNOB)
                 .on_grip(move |b| grip(last, b))
                 .key(1);
-            let hold = stack(vec![knob]).width(Size::Fixed(style::TOUCH_MIN)).at_char(at).key(key(5 + u64::from(last)));
-            v.push(bar(at).show(at as u64).key(key(7 + u64::from(last))));
+            let hold = stack(vec![knob])
+                .width(Size::Fixed(style::TOUCH_MIN))
+                .at_char(at)
+                .key(key(5 + u64::from(last)))
+                .apart();
+            v.push(bar(at).show(at as u64).key(key(7 + u64::from(last))).apart());
             v.push(hold);
         }
         v
@@ -690,7 +697,7 @@ impl Shown {
                     let mut t = line(mine.strip_suffix('\n').filter(|_| !last).unwrap_or(mine).to_string());
                     t.children = cursor((from, to, last)).unwrap_or_default();
                     // The lines after one that wraps are where they belong at once, as in one text.
-                    t.part(from).spring(ui::Spring::NONE).key(n as u64)
+                    t.part(from).spring(ui::Spring::NONE).key(n as u64).apart()
                 };
                 let kids = v.children;
                 v = column(parts.into_iter().enumerate().map(part).collect());
@@ -765,6 +772,9 @@ impl Shown {
         }
         if let Some(f) = n.fold {
             v = v.fold(f);
+        }
+        if n.apart {
+            v = v.apart();
         }
         if let Some(m) = n.spring {
             v = v.spring(st.spring(m).into());
@@ -862,6 +872,8 @@ mod tests {
         assert!(sheet.on_drag.is_some() && sheet.solid && sheet.offset == [0.0, 30.0]);
         assert_eq!(menu.near, Some(thing(0, 5)));
         t.apply(Msg::Title(Title { id: 1, on: true })).unwrap();
+        t.apply(Msg::Apart(appproto::Apart { id: 1, on: true })).unwrap();
+        assert!(t.apply(Msg::Apart(appproto::Apart { id: 9, on: true })).is_err(), "no node 9");
         t.apply(Msg::Commit(Commit { frame: 2 })).unwrap();
         assert!(t.shown().titled());
     }

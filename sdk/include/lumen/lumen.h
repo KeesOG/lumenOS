@@ -71,6 +71,9 @@ int lumen_remove(lumen_app *a, uint32_t id);
  * out of the smaller when it comes and closes into it when it goes: a row and the page it opens. Keep the row's list
  * under the page at opacity 0 (lumen_set_look): it takes no touch there, and is where it was when the page closes. */
 int lumen_set_morph(lumen_app *a, uint32_t id, uint64_t thing);
+/* When a screen changes, what leaves flows into what comes by itself: a card into a card like it, words into words; the same
+ * `thing` on two says which into which. On: the node and what it holds do not, they come and go where they are. */
+int lumen_set_apart(lumen_app *a, uint32_t id, bool on);
 /* Fingers beyond a tap, as TAPPED events: `held` once when a finger has rested on the node (a long press; no tap follows),
  * `pulled` when the node was dragged down and let go (a sheet; the system moves it meanwhile). 0: neither. */
 int lumen_set_reach(lumen_app *a, uint32_t id, uint32_t held, uint32_t pulled);
