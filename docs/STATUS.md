@@ -1,14 +1,13 @@
 # Status (≤ 40 lines of ≤ 120 characters, newest only; history: HISTORY.md, tasks/, DRIVERS.md, AUDIT.md)
 
-**Updated:** 2026-12-29 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D151
+**Updated:** 2026-12-29 · **Milestone:** M4 phone basics (M3 apps core done) · Decisions D1–D153
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 7 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
 - 0 late frames of 4,219 (SPEED.md part 6); a finger is followed evenly since 12-29 (D151). Late apps: uncounted.
 - Corpus: 393 phones (378 Lineage) read; 396 gaps, 378 of them no full policy. No second phone has run it.
 ## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md)
-- Glass and one light for every app, one-space navigation with morphs, home cards + library, living type,
-  haptics/sound tokens, colour from the sun; declarative SDK with live reload, four signature parts.
+- Glass, one light, morphs, home cards + library, living type, haptics, sun colour, SDK with live reload.
 - Built, on the phone: living glass (lit lip, own shadow), smooth light from the tilt (D130), new home (Today card,
   search, library), quick settings (D131), living type (step 2), one space begun (step 3: windows and Settings
   grow out of their tiles), feel (step 6: motor; LED class), sky and accent by the sun, city picked in Settings (D138).
@@ -16,7 +15,8 @@
 1. V1 step 1 built (glass, rim, shadows by one light, tier by GPU time). Apps stay open, frozen 5 s after hiding
    (D139); the switcher; home cards from apps (D140). SDK step 5: `lumenapp::kit` (only changes sent), 5 apps on
    it; the system lays them on the sky, their cards glass, with no code; glass bars over
-   content; morphs; sheet, menu, folding title, tab bar (D126). Live reload: 0.8 s. Next: jobs.
+   content; morphs; sheet, menu, folding title, tab bar (D126). Live reload: 0.8 s. Settings > Apps shows what
+   apps hold and did in the background (D152). Next: alarms, timers and a Clock app (D153).
 2. W2 (D120): asleep, the radio passes on only this phone's packets (reference phone, on the charger: Wi-Fi
    wakes 40 → 3 per 100 s). Left: off the charger, second phone. Seen 12-20: screen off, no answer (not even
    ARP) for 8+ min, until the power key. A debugged phone stays awake (D135): flat in ~2 days off the charger.

@@ -1,7 +1,7 @@
 //! One event loop instead of a thread per thing (D39): epoll over fds, with children, timers and wake-ups as fds
 //! too. Kernel interfaces every arm64 phone has (epoll, signalfd, timerfd, eventfd: Linux 2.6.27+). pidfd would
 //! be nicer for children but needs 5.3; the reference phone runs 4.9 (D15: the generic path first), so children
-//! come as SIGCHLD (a handler writes to an eventfd) and are reaped with `waitpid(WNOHANG)` until none is left.
+//! come as SIGCHLD (a handler writes to an eventfd) and are reaped with `wait4(WNOHANG)` until none is left.
 use std::ffi::c_void;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -51,7 +51,7 @@ unsafe extern "C" {
     fn timerfd_create(clock: i32, flags: i32) -> i32;
     fn timerfd_settime(fd: i32, flags: i32, new: *const ITimerSpec, old: *mut ITimerSpec) -> i32;
     fn eventfd(init: u32, flags: i32) -> i32;
-    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    fn wait4(pid: i32, status: *mut i32, options: i32, used: *mut [i64; 18]) -> i32;
     fn waitid(idtype: i32, id: u32, info: *mut u8, options: i32) -> i32;
     fn read(fd: i32, buf: *mut c_void, n: usize) -> isize;
     fn write(fd: i32, buf: *const c_void, n: usize) -> isize;
@@ -175,19 +175,28 @@ impl Children {
     }
 
     /// Every child that ended since the last call: (pid, wait status). SIGCHLDs merge, so after the fd is cleared
-    /// every ended child is collected with `waitpid` until none is left (also those that ended before `new`).
+    /// every ended child is collected with `wait4` until none is left (also those that ended before `new`).
     pub fn reap(&self) -> Vec<(i32, i32)> {
+        self.reap_used().into_iter().map(|(pid, st, _)| (pid, st)).collect()
+    }
+
+    /// [`Children::reap`], with the processor time each used in all (the kernel's own count).
+    pub fn reap_used(&self) -> Vec<(i32, i32, Duration)> {
         let mut n = [0u8; 8];
         let _ = read_record(&self.fd, &mut n);
         let mut out = Vec::new();
         loop {
             let mut st = 0;
-            // SAFETY: `st` is a valid out pointer.
-            let pid = unsafe { waitpid(-1, &mut st, WNOHANG) };
+            // `struct rusage` on a 64-bit kernel: two times (seconds, microseconds: user, system), then 14 longs.
+            let mut used = [0i64; 18];
+            // SAFETY: `st` and `used` are valid out pointers of the sizes the kernel fills.
+            let pid = unsafe { wait4(-1, &mut st, WNOHANG, &mut used) };
             if pid <= 0 {
                 return out; // 0: children left, none ended; -1: no children (ECHILD)
             }
-            out.push((pid, st));
+            let [us, uu, ss, su, ..] = used.map(|n| u64::try_from(n).unwrap_or(0));
+            let cpu = Duration::from_secs(us.saturating_add(ss)) + Duration::from_micros(uu.saturating_add(su));
+            out.push((pid, st, cpu));
         }
     }
 }

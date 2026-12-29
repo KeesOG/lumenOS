@@ -115,7 +115,7 @@ impl Home {
     }
 
     /// Ends the app of `tile`: its card goes, the main loop ends the process.
-    fn end_app(&mut self, tile: usize) {
+    pub(crate) fn end_app(&mut self, tile: usize) {
         self.taps += 1;
         self.feel = Some(style::Motion::Spatial);
         self.end_ask.push(tile);

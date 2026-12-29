@@ -1,6 +1,6 @@
 # appd's protocol (D50 (2), D54): what a client says to `appd` over /dev/lumen/appd (SOCK_SEQPACKET) and what it
 # answers. `cargo xtask gen` writes crates/proto/appproto/src/appd.rs from this file (same format and rules as
-# app.schema). Clients: the shell (List, Start, Stop) and root tools over the bridge (Install, Uninstall); appd
+# app.schema). Clients: the shell (List, Start, Stop, Usage, Uninstall) and root tools over the bridge (Install); appd
 # knows which from the socket's peer credentials (D40). Every request gets one answer, Refused when it fails; List
 # answers one App per installed app, then Listed.
 
@@ -40,6 +40,15 @@ message 8 Freeze client {
 }
 message 9 Thaw client {
     1 pid: i32
+}
+
+# The app `pid` (one this client started) is out of sight: from here its time counts as background (D152). Thaw, sent
+# also when it was not frozen, says it is in sight again.
+message 10 Hide client {
+    1 pid: i32
+}
+# What every installed app holds and used (D152): one Use per app, then Listed.
+message 11 Usage client {
 }
 
 # ---- from appd ----
@@ -83,4 +92,14 @@ message 71 Grant appd {
 # copy make place for the new one (D125).
 message 72 Changed appd {
     1 id: string
+}
+message 73 Use appd {
+    1 id: string
+    2 version: u64
+    3 run: u8           # 0 not running, 1 in sight, 2 out of sight, 3 frozen
+    4 memory: u64       # bytes it holds now
+    5 app: u64          # bytes of storage: the app itself, and what it keeps
+    6 data: u64
+    7 more: bool        # it keeps more files than were counted: `data` is the least it is
+    8 hours: string     # what it used (appproto::usage): "hour front back front_cpu back_cpu" a line, ms
 }

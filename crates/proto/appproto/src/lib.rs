@@ -19,6 +19,7 @@ pub mod conn;
 pub mod conn;
 #[rustfmt::skip]
 pub mod msgs;
+pub mod usage;
 pub mod wire;
 
 pub use conn::{Conn, Got};

@@ -18,6 +18,8 @@ pub const MOUNTS: &str = "/apps";
 
 /// The user's files, the ones a picker offers (D64).
 pub const USER_FILES: &str = "/data/files";
+/// What apps used, hour by hour (D152).
+pub const USAGE: &str = "/data/apps/usage";
 /// The grant log (D40: every grant in one place; the dashboard of D23 reads it).
 pub const GRANTS: &str = "/data/apps/grants";
 /// The most files a picker is offered.
@@ -36,14 +38,22 @@ pub fn grant_line(secs: u64, app: &str, file: &str) -> String {
 /// Each installed app's own data folder, `<APP_DATA>/<id>` (D64): owned by the app's uid, 0700.
 pub const APP_DATA: &str = "/data/app-data";
 
-/// Who may ask what, by the uid the kernel gives for the client (D40). Installing and removing apps: root only
-/// (tools over the bridge in developer mode, D62). Listing, starting and stopping: root, and the shell's uid (D83).
+/// Who may ask what, by the uid the kernel gives for the client (D40). Installing apps: root only (tools
+/// over the bridge in developer mode, D62). Listing, starting, stopping and removing (the owner's button in Settings,
+/// D152): root, and the shell's uid (D83).
 pub fn may(uid: u32, shell_uid: Option<u32>, m: &Msg) -> bool {
     match m {
-        Msg::Install(_) | Msg::Uninstall(_) => uid == 0,
-        Msg::List(_) | Msg::Start(_) | Msg::Stop(_) | Msg::Files(_) | Msg::Pick(_) | Msg::Freeze(_) | Msg::Thaw(_) => {
-            uid == 0 || Some(uid) == shell_uid
-        }
+        Msg::Install(_) => uid == 0,
+        Msg::List(_)
+        | Msg::Start(_)
+        | Msg::Stop(_)
+        | Msg::Files(_)
+        | Msg::Pick(_)
+        | Msg::Freeze(_)
+        | Msg::Thaw(_)
+        | Msg::Hide(_)
+        | Msg::Usage(_)
+        | Msg::Uninstall(_) => uid == 0 || Some(uid) == shell_uid,
         _ => false, // appd's own answers
     }
 }

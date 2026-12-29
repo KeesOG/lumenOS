@@ -7,8 +7,9 @@
 // Apps are not trusted and talk to this daemon: no index, no unwrap.
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
 
-use appd::{APP_DATA, DATA, GRANTS, MAX_FILES, MOUNTS, SOCKET, USER_FILES, image, launch, life, store};
+use appd::{APP_DATA, DATA, GRANTS, MAX_FILES, MOUNTS, SOCKET, USAGE, USER_FILES, image, launch, life, store};
 use appproto::appd::{self as p, Msg};
+use appproto::usage::Ledger;
 use appproto::{Conn, Got, Listener};
 use std::collections::HashMap;
 use std::fs::File;
@@ -57,6 +58,43 @@ struct Daemon {
     serial: u64,
     /// Apps installed, updated or removed that the shell has not been told of.
     news: Vec<String>,
+    /// What apps used (D152), and since when (ms) it holds more than its file.
+    ledger: Ledger,
+    unkept: Option<u64>,
+}
+
+/// How long what apps used may wait to be written: at most this much is lost when the power goes (ms).
+const KEEP_AFTER: u64 = 60_000;
+/// The most files looked at to say what one app keeps, and what all of them do.
+const COUNTED: usize = 2_000;
+const COUNTED_ALL: usize = 20_000;
+
+fn now_ms() -> u64 {
+    lsys::monotonic_ns() / 1_000_000
+}
+
+fn unix_ms() -> u64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    t.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+/// The storage the files under `dir` take (blocks, so a file full of holes is not bigger than it is), looking at no more
+/// than `most` of them, and whether there were more. An app fills this folder as it likes: links are not followed.
+fn held(dir: &str, most: &mut usize) -> (u64, bool) {
+    use std::os::unix::fs::MetadataExt;
+    let (mut dirs, mut bytes) = (vec![std::path::PathBuf::from(dir)], 0u64);
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let Some(left) = most.checked_sub(1) else { return (bytes, true) };
+            *most = left;
+            let Ok(m) = e.metadata() else { continue };
+            bytes = bytes.saturating_add(m.blocks().saturating_mul(512));
+            if m.is_dir() {
+                dirs.push(e.path());
+            }
+        }
+    }
+    (bytes, false)
 }
 
 fn list_path() -> std::path::PathBuf {
@@ -209,6 +247,8 @@ impl Daemon {
         // Its data goes with it (D64), and so does a running copy, frozen or not: the uid may later be someone
         // else's.
         self.end_where("uninstalled", |r| r.id == id);
+        self.ledger.forget(id);
+        self.unkept.get_or_insert(now_ms());
         let data = format!("{APP_DATA}/{id}");
         if let Err(e) = std::fs::remove_dir_all(&data)
             && e.kind() != std::io::ErrorKind::NotFound
@@ -230,11 +270,16 @@ impl Daemon {
     /// Stops app `pid` where it is, or lets it go on (D139). Every app is one process (its filter lets it make
     /// threads only), so a stop signal holds all of it, on every kernel, and a stopped app can still be ended.
     fn hold(&mut self, pid: i32, freeze: bool) -> Result<(), String> {
+        // Counted while it still stands as it was.
+        self.count(pid, None);
         let r = self.running.get_mut(&pid).filter(|r| !r.ending);
         let r = r.ok_or_else(|| format!("pid {pid} is not an app appd started"))?;
         lsys::signal(pid, if freeze { lsys::SIGSTOP } else { lsys::SIGCONT }).map_err(|e| format!("{}: {e}", r.id))?;
         if !freeze {
-            r.frozen = None;
+            r.meter.hidden = false;
+            if r.frozen.take().is_none() {
+                return Ok(()); // it was only out of sight
+            }
         } else if r.frozen.is_none() {
             self.freezes += 1;
             r.frozen = Some(self.freezes);
@@ -263,6 +308,68 @@ impl Daemon {
         self.end_where(&format!("memory is low ({} MiB free)", free / 1024), |r| end.contains(&r.serial()));
     }
 
+    /// Counts what app `pid` used up to now; `cpu`: its processor time in ms when known (it ended), else read. A
+    /// frozen app runs nothing, and what the freeze itself took is counted when it goes on.
+    fn count(&mut self, pid: i32, cpu: Option<u64>) {
+        let Some(r) = self.running.get_mut(&pid) else { return };
+        let read = || life::cpu(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?);
+        let (ran, used) = r.meter.count(now_ms(), cpu.or_else(read).unwrap_or(r.meter.cpu));
+        let ran = if r.frozen.is_some() { 0 } else { ran };
+        // (An app removed while it ran is still collected: nothing is kept of it.)
+        if (ran, used) != (0, 0) && self.list.iter().any(|e| e.id == r.id) {
+            self.ledger.ran(&r.id, !r.meter.hidden, unix_ms(), ran, used);
+            self.unkept.get_or_insert(now_ms());
+        }
+    }
+
+    /// Writes down what apps used when it has waited long enough; how long until then.
+    fn keep(&mut self) -> Option<Duration> {
+        let due = self.unkept?.saturating_add(KEEP_AFTER);
+        if let left @ 1.. = due.saturating_sub(now_ms()) {
+            return Some(Duration::from_millis(left));
+        }
+        self.unkept = None;
+        if let Err(e) = store::write_whole(std::path::Path::new(USAGE), self.ledger.text().as_bytes()) {
+            log(&format!("{USAGE}: {e}"));
+        }
+        None
+    }
+
+    /// What every installed app holds and used (D152).
+    fn usage(&mut self) -> Vec<Msg> {
+        for pid in self.running.keys().copied().collect::<Vec<_>>() {
+            self.count(pid, None);
+        }
+        let mut all = COUNTED_ALL;
+        let mut out = vec![];
+        for e in &self.list {
+            let run = self.running.iter().find(|(_, r)| r.id == e.id && !r.ending);
+            let status = run.and_then(|(pid, _)| std::fs::read_to_string(format!("/proc/{pid}/status")).ok());
+            let kib = status.and_then(|t| life::kib(&t, "VmRSS:")).unwrap_or(0);
+            let mut most = COUNTED.min(all);
+            let before = most;
+            let (data, more) = held(&format!("{APP_DATA}/{}", e.id), &mut most);
+            all = all.saturating_sub(before.saturating_sub(most));
+            out.push(Msg::Use(p::Use {
+                id: e.id.clone(),
+                version: e.version,
+                run: run.map_or(0, |(_, r)| match (r.frozen, r.meter.hidden) {
+                    (Some(_), _) => 3,
+                    (None, true) => 2,
+                    (None, false) => 1,
+                }),
+                memory: kib.saturating_mul(1024),
+                app: std::fs::metadata(format!("{DATA}/{}/app.lum", e.id)).map_or(0, |m| m.len()),
+                data,
+                more,
+                hours: self.ledger.of(&e.id),
+            }));
+        }
+        let count = out.len() as u32;
+        out.push(Msg::Listed(p::Listed { count }));
+        out
+    }
+
     fn start(&mut self, id: &str, client: u64) -> Result<p::Started, String> {
         self.make_room();
         let a = self.apps.get(id).ok_or_else(|| format!("{id} is not installed"))?;
@@ -272,7 +379,8 @@ impl Daemon {
         let files = launch::Files { image: &a.mounted.dir, data: &data };
         let r = launch::start_in(&program, Some(files), a.uid, false).map_err(|e| format!("{id}: {e}"))?;
         log(&format!("{id}: started (pid {}, uid {}) in {:.1} ms", r.pid, a.uid, lsys::ms(lsys::now_ns() - t)));
-        self.running.insert(r.pid, life::Run { id: id.to_string(), client, frozen: None, ending: false });
+        let meter = life::Meter { at: now_ms(), ..Default::default() };
+        self.running.insert(r.pid, life::Run { id: id.to_string(), client, frozen: None, ending: false, meter });
         Ok(p::Started { id: id.into(), pid: r.pid, conn: Some(r.conn.into_fd()) })
     }
 
@@ -401,6 +509,17 @@ impl Daemon {
                     Err(e) => refused(e),
                 }
             }
+            Msg::Hide(p::Hide { pid }) => {
+                self.count(pid, None);
+                match self.running.get_mut(&pid) {
+                    Some(r) => {
+                        r.meter.hidden = true;
+                        vec![Msg::Done(p::Done {})]
+                    }
+                    None => refused(format!("pid {pid} is not an app appd started")),
+                }
+            }
+            Msg::Usage(_) => self.usage(),
             Msg::Files(_) => self.files().unwrap_or_else(refused),
             Msg::Pick(k) => match self.pick(k.pid, &k.name) {
                 Ok(g) => vec![Msg::Grant(g)],
@@ -438,6 +557,8 @@ fn daemon() -> Result<(), String> {
         freezes: 0,
         serial: lsys::now_ns(),
         news: vec![],
+        ledger: Ledger::default(),
+        unkept: None,
     };
     let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(DATA);
     match made.map_err(|e| format!("{DATA}: {e}")).and_then(|()| store::load(&list_path())) {
@@ -445,6 +566,14 @@ fn daemon() -> Result<(), String> {
         // Without its list appd installs nothing (it could hand out a uid another app holds) but still runs.
         Err(e) => log(&format!("{e}: no apps this boot")),
     }
+    // (Text, so a part of a torn character ends the reading there: what does not read is left out.)
+    let kept = File::open(USAGE).map(|f| {
+        let mut b = vec![];
+        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, store::MAX_LIST * 4), &mut b);
+        b
+    });
+    d.ledger =
+        Ledger::read(&String::from_utf8_lossy(&kept.unwrap_or_default()), |id| d.list.iter().any(|e| e.id == id));
     image::clear_old();
     for e in d.list.clone() {
         match d.mount_installed(&e) {
@@ -478,7 +607,8 @@ fn daemon() -> Result<(), String> {
     let mut next = 2u64;
     let mut ready = Vec::new();
     loop {
-        poller.wait(&mut ready, None).map_err(|e| e.to_string())?;
+        let wait = d.keep();
+        poller.wait(&mut ready, wait).map_err(|e| e.to_string())?;
         for r in ready.clone() {
             match r.token {
                 0 => {
@@ -493,7 +623,8 @@ fn daemon() -> Result<(), String> {
                     }
                 }
                 1 => {
-                    for (pid, status) in children.reap() {
+                    for (pid, status, cpu) in children.reap_used() {
+                        d.count(pid, Some(u64::try_from(cpu.as_millis()).unwrap_or(0)));
                         if let Some(r) = d.running.remove(&pid) {
                             log(&format!("{}: ended (pid {pid}, status {status:#x})", r.id));
                         }

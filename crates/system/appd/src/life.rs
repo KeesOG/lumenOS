@@ -13,6 +13,37 @@ pub struct Run {
     pub frozen: Option<u64>,
     /// Sent its end already.
     pub ending: bool,
+    /// What it uses, as far as it is counted.
+    pub meter: Meter,
+}
+
+/// How far an app's use is counted (D152).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Meter {
+    /// Out of sight.
+    pub hidden: bool,
+    /// Counted up to then (CLOCK_MONOTONIC, ms: it stands still while the phone sleeps, and so do apps).
+    pub at: u64,
+    /// The processor time counted, in ms.
+    pub cpu: u64,
+}
+
+impl Meter {
+    /// Counts on to `now`, the app having used `cpu` in all: (ms it ran, ms of processor) since the last count.
+    pub fn count(&mut self, now: u64, cpu: u64) -> (u64, u64) {
+        let new = (now.saturating_sub(self.at), cpu.saturating_sub(self.cpu));
+        (self.at, self.cpu) = (now, self.cpu.max(cpu));
+        new
+    }
+}
+
+/// The processor time in ms a `/proc/<pid>/stat` line tells: all its threads, those that ended too. The name in it
+/// is the program's to choose, so the fields are counted from the last `)`.
+pub fn cpu(stat: &str) -> Option<u64> {
+    let mut w = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let ticks = w.next()?.parse::<u64>().ok()?.checked_add(w.next()?.parse().ok()?)?;
+    // The kernel tells them in hundredths of a second to every program (USER_HZ).
+    ticks.checked_mul(10)
 }
 
 impl Run {
@@ -75,8 +106,23 @@ pub fn memory(meminfo: &str) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn processor_time_is_read_whatever_the_program_is_called() {
+        let stat = |name: &str| format!("71 ({name}) S 1 71 71 0 -1 4194560 100 0 0 0 12 3 0 0 20 0 1 0 99 1000 50\n");
+        assert_eq!(cpu(&stat("main")), Some(150));
+        assert_eq!(cpu(&stat("a) S 9 9 9 9 9 9 9 9 9 9 9 9 9 (b")), Some(150));
+        for bad in ["", "71 (main", "71 (main) S 1 2", "71 (main) S 1 2 3 4 5 6 7 8 9 10 x 3", ")"] {
+            assert_eq!(cpu(bad), None, "{bad:?}");
+        }
+        let mut m = Meter { at: 1000, ..Meter::default() };
+        assert_eq!(m.count(1500, 40), (500, 40));
+        assert_eq!(m.count(1400, 30), (0, 0), "never backwards");
+        assert_eq!(m.cpu, 40);
+    }
+
     fn apps(list: &[(i32, Option<u64>)]) -> HashMap<i32, Run> {
-        let run = |f: Option<u64>| Run { id: "a.b.c".into(), client: 2, frozen: f, ending: false };
+        let run =
+            |f: Option<u64>| Run { id: "a.b.c".into(), client: 2, frozen: f, ending: false, meter: Meter::default() };
         list.iter().map(|(pid, f)| (*pid, run(*f))).collect()
     }
 

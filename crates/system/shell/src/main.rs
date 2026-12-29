@@ -880,13 +880,17 @@ impl Running {
             Some(Do::Hide) => {
                 println!("app      {}: hidden (pid {})", self.name, self.proc.pid());
                 let _ = self.tell(&appproto::Msg::Hidden(appproto::Hidden {}));
+                if let (Proc::Appd { pid, .. }, Some(d)) = (&self.proc, appd) {
+                    d.ask(Ask::Hide { pid: *pid });
+                }
             }
             Some(Do::Freeze) => {
                 println!("app      {}: frozen (pid {})", self.name, self.proc.pid());
                 self.proc.hold(true, appd);
             }
             Some(Do::Show { thaw }) => {
-                if thaw {
+                // (appd also counts by it: one that was not frozen is in sight again. D152.)
+                if thaw || matches!(self.proc, Proc::Appd { .. }) {
                     self.proc.hold(false, appd);
                 }
                 println!("app      {}: shown again (pid {})", self.name, self.proc.pid());
@@ -2040,6 +2044,15 @@ fn run(a: Args) -> Result<(), String> {
                 Err(e) => println!("appd     no list of installed apps: {e}"),
             }
         }
+        // Settings' Apps pages (D152). A PC run has a few apps of its own.
+        if let Some(ask) = ui.app.usage_ask.take() {
+            match (&appd, ask) {
+                (Some(d), shell::apps::Ask::Usage) => d.ask(Ask::Usage),
+                (Some(d), shell::apps::Ask::Remove(id)) => d.ask(Ask::Remove { id }),
+                (None, _) if a.host => {}
+                (None, _) => ui.with(|h| h.took_usage(Err("appd is not running".into()))),
+            }
+        }
         // A window pushed up and held still: the open apps (D139).
         if pause.tick(ui.app.push, lsys::monotonic_ns()) == Some(0) {
             ui.send(home::Msg::PushPaused);
@@ -2167,6 +2180,20 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
                             "san".chars().for_each(|c| h.update(Msg::Key(shell::keyboard::Key::Char(c))));
                         }
                     }
+                    "apps" | "apps-activity" | "apps-week" | "app" | "app-activity" | "app-remove" => {
+                        use shell::apps::Tap;
+                        h.tiles = home::tiles(&repo_apps(), &[], &[], false);
+                        h.update(Msg::SettingsRow(7));
+                        let ids: Vec<String> = repo_apps().into_iter().map(|o| o.id).collect();
+                        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                        h.took_usage(Ok(shell::apps::fake(&ids, unix().as_secs() as i64)));
+                        h.update(Msg::Apps(Tap::Activity(what.contains("activity") || what == "apps-week")));
+                        h.update(Msg::Apps(Tap::Week(what == "apps-week")));
+                        if what.starts_with("app-") || what == "app" {
+                            h.update(Msg::Apps(Tap::App(ids.first().map_or(String::new(), |i| i.to_string()))));
+                        }
+                        h.update(Msg::Apps(Tap::Remove(what == "app-remove")));
+                    }
                     "about-lit" => {
                         h.update(Msg::SettingsRow(3));
                         (0..8).for_each(|_| h.update(Msg::AboutTap));
@@ -2187,9 +2214,22 @@ fn show(ui: &mut Ui<Home>, what: &str) -> Result<(), String> {
     });
     match what {
         "lock" | "lock-pad" | "settings" | "change-pin" | "developer" | "about" | "about-lit" | "health" | "place"
-        | "place-found" | "health-item" | "first-wifi" | "first-ready" | "try" | "try-end" | "try-settings" => Ok(()),
+        | "apps" | "apps-activity" | "apps-week" | "app" | "app-activity" | "app-remove" | "place-found"
+        | "health-item" | "first-wifi" | "first-ready" | "try" | "try-end" | "try-settings" => Ok(()),
         w => Err(format!("--show: no screen {w}")),
     }
+}
+
+/// The apps of this repository, for shots on a PC (run from its root): their icons and names, not running.
+fn repo_apps() -> Vec<home::Own> {
+    let mut all = vec![];
+    for d in std::fs::read_dir("apps").into_iter().flatten().flatten() {
+        let Ok(icon) = std::fs::read(d.path().join("icon")) else { continue };
+        let name = d.file_name().to_string_lossy().into_owned();
+        let title = name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect();
+        all.push(home::Own { id: format!("org.lumen.{name}"), name: title, icon: home::read_icon(&icon) });
+    }
+    all
 }
 
 /// Asks init about the PIN off the UI thread (a check runs the chip chain, over a second); a PC run answers itself.
@@ -2830,9 +2870,22 @@ fn appd_answers(
                 }
             }
             Answer::Held { pid, result } => {
+                if ui.app.apps_open() {
+                    d.ask(Ask::Usage); // one paused while it is looked at
+                }
                 if let Err(e) = result {
                     println!("appd     hold {pid}: {e}");
                 }
+            }
+            Answer::Usage(r) => {
+                let r = r.map(|all| all.into_iter().map(Into::into).collect());
+                ui.with(|h| h.took_usage(r));
+            }
+            Answer::Removed(r) => {
+                if let Err(e) = r {
+                    println!("appd     not removed: {e}");
+                }
+                d.ask(Ask::Usage); // the list as it is, whatever came of it
             }
             Answer::Files { app: n, ask, why, result } => {
                 // An answer for an app that is gone, or for an ask that ended when it was hidden, is dropped.

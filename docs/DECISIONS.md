@@ -1102,3 +1102,16 @@ over the travel, at 125 to 550 units a second) shows the finger 14 ms before the
 about one of its cycles, so what it holds back and what it catches up with cancel out. Cost: some 10 ms more behind the finger.
 A panel that reports evenly is followed as before, once known. Let go, content goes on from where it is seen. Not
 chosen: a line or curve through the reports (as even, but overshoots a finger that stops), a longer mean (little gained).
+
+**D152 · 2026-12-29 · Settings shows every app, and what apps did in the background.** Maintainer: "make app page in
+settings, and also a tab to see when and how much apps run in background", for all apps and for each one. Settings > Apps
+has two tabs, Apps and Activity; an app's page has Details and Activity at the same place, with the same chart for that app
+alone. Time on the screen and time in the background are told apart, by hour for 24 hours and by day for seven, with the
+processor time in each. appd measures (it starts, freezes and collects every app; an app has no say in it) and keeps eight
+days on the encrypted data partition; nothing leaves the phone. From an app's page the owner opens, stops or removes it,
+so the shell may now ask appd to remove an app; installing stays with the approved bridge (D62). Shown as time, not as a
+share of the battery: the phone cannot tell which app drew the current. Attacker stopped (D90): an app that works unseen.
+
+**D153 · 2026-12-29 · Alarms and timers are the first jobs (D139 (2)); an app asks once.** Maintainer chose both as prompts.
+The system keeps the time and rings, so no app has to run; a Clock app comes with it; silent (screen and vibration) until
+sound is built. The first alarm an app sets asks the owner; after that it may, until switched off on the app's page (D152).

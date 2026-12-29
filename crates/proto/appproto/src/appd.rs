@@ -58,6 +58,17 @@ pub struct Thaw {
     pub pid: i32,
 }
 
+/// From the client.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Hide {
+    pub pid: i32,
+}
+
+/// From the client.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Usage {
+}
+
 /// From the appd.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct App {
@@ -124,6 +135,19 @@ pub struct Changed {
     pub id: String,
 }
 
+/// From the appd.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Use {
+    pub id: String,
+    pub version: u64,
+    pub run: u8,
+    pub memory: u64,
+    pub app: u64,
+    pub data: u64,
+    pub more: bool,
+    pub hours: String,
+}
+
 #[derive(Debug)]
 pub enum Msg {
     List(List),
@@ -135,6 +159,8 @@ pub enum Msg {
     Pick(Pick),
     Freeze(Freeze),
     Thaw(Thaw),
+    Hide(Hide),
+    Usage(Usage),
     App(App),
     Listed(Listed),
     Started(Started),
@@ -144,6 +170,7 @@ pub enum Msg {
     UserFile(UserFile),
     Grant(Grant),
     Changed(Changed),
+    Use(Use),
 }
 
 impl Msg {
@@ -158,6 +185,8 @@ impl Msg {
             Msg::Pick(_) => 7,
             Msg::Freeze(_) => 8,
             Msg::Thaw(_) => 9,
+            Msg::Hide(_) => 10,
+            Msg::Usage(_) => 11,
             Msg::App(_) => 64,
             Msg::Listed(_) => 65,
             Msg::Started(_) => 66,
@@ -167,6 +196,7 @@ impl Msg {
             Msg::UserFile(_) => 70,
             Msg::Grant(_) => 71,
             Msg::Changed(_) => 72,
+            Msg::Use(_) => 73,
         }
     }
 
@@ -182,6 +212,8 @@ impl Msg {
             Msg::Pick(_) => true,
             Msg::Freeze(_) => true,
             Msg::Thaw(_) => true,
+            Msg::Hide(_) => true,
+            Msg::Usage(_) => true,
             Msg::App(_) => false,
             Msg::Listed(_) => false,
             Msg::Started(_) => false,
@@ -191,6 +223,7 @@ impl Msg {
             Msg::UserFile(_) => false,
             Msg::Grant(_) => false,
             Msg::Changed(_) => false,
+            Msg::Use(_) => false,
         }
     }
 
@@ -230,6 +263,13 @@ impl Msg {
             }
             Msg::Thaw(m) => {
                 w.i32(1, m.pid);
+                let _ = m;
+            }
+            Msg::Hide(m) => {
+                w.i32(1, m.pid);
+                let _ = m;
+            }
+            Msg::Usage(m) => {
                 let _ = m;
             }
             Msg::App(m) => {
@@ -278,6 +318,17 @@ impl Msg {
             }
             Msg::Changed(m) => {
                 w.string(1, &m.id);
+                let _ = m;
+            }
+            Msg::Use(m) => {
+                w.string(1, &m.id);
+                w.u64(2, m.version);
+                w.u8(3, m.run);
+                w.u64(4, m.memory);
+                w.u64(5, m.app);
+                w.u64(6, m.data);
+                w.bool(7, m.more);
+                w.string(8, &m.hours);
                 let _ = m;
             }
         }
@@ -402,6 +453,30 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Thaw(m))
+            }
+            10 => {
+                let mut m = Hide::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::I32) => m.pid = r.i32()?,
+                        (1, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Hide(m))
+            }
+            11 => {
+                let mut m = Usage::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Usage(m))
             }
             64 => {
                 let mut m = App::default();
@@ -530,6 +605,26 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Changed(m))
+            }
+            73 => {
+                let mut m = Use::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::STRING) => m.id = r.string()?,
+                        (2, ty::U64) => m.version = r.u64()?,
+                        (3, ty::U8) => m.run = r.u8()?,
+                        (4, ty::U64) => m.memory = r.u64()?,
+                        (5, ty::U64) => m.app = r.u64()?,
+                        (6, ty::U64) => m.data = r.u64()?,
+                        (7, ty::BOOL) => m.more = r.bool()?,
+                        (8, ty::STRING) => m.hours = r.string()?,
+                        (1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Use(m))
             }
             id => Err(Error::UnknownMessage(id)),
         }

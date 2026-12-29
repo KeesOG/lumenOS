@@ -112,6 +112,9 @@ pub enum Page {
     /// Phone health (D111): the verdict, the protections and the system's numbers; one protection in depth.
     Health,
     HealthItem(health::Fact),
+    /// The installed apps and what they did (D152); one of them, by its id.
+    Apps,
+    App(String),
 }
 
 impl Page {
@@ -152,6 +155,8 @@ pub struct Settings {
     pub health: Option<health::Report>,
     /// Taps in a row on About's own line: from [`SPARK_AT`] it lights up ([`lumens`]).
     pub spark: u8,
+    /// How the Apps pages are looked at.
+    pub apps: crate::apps::Look,
 }
 
 /// The first-start screens the shell shows after the owner chose the PIN on init's screen (D106).
@@ -314,9 +319,11 @@ impl Home {
                     return true;
                 }
                 s.forget_armed = false;
+                s.apps.removing = false;
                 match s.page {
                     Page::Main => self.settings = None,
                     Page::HealthItem(_) => s.page = Page::Health,
+                    Page::App(_) => s.page = Page::Apps,
                     _ => {
                         s.page = Page::Main;
                         s.pad = None;
@@ -357,6 +364,10 @@ impl Home {
                         s.page = Page::About;
                         s.spark = 0;
                     }
+                    7 => {
+                        (s.page, s.apps) = (Page::Apps, Default::default());
+                        self.usage_ask = Some(crate::apps::Ask::Usage);
+                    }
                     6 => s.page = Page::Place { text: String::new(), keyboard: Default::default() },
                     5 => {
                         // Asked anew each time: the report is what holds now, not what held at the last look.
@@ -366,6 +377,7 @@ impl Home {
                     _ => {}
                 }
             }
+            Msg::Apps(t) => self.apps_tap(t),
             Msg::PlacePick(i) => {
                 self.taps += 1;
                 self.pick_place(*i);
@@ -745,7 +757,7 @@ impl Home {
 
     /// A pane of Settings on the sky (D132): clear glass in the dark look (its text the dark style's light ink),
     /// near-white frost in the light look (its text the light style's dark ink). `raised`: a button.
-    fn pane(&self, v: View<Msg>, r: Radius, raised: bool) -> View<Msg> {
+    pub(crate) fn pane(&self, v: View<Msg>, r: Radius, raised: bool) -> View<Msg> {
         let tint = crate::remote::Page::tint(&self.style, &self.night, raised);
         v.glass(tint, self.style.radius(r), style::GLASS[0], style::GLASS[1])
     }
@@ -766,6 +778,8 @@ impl Home {
             Page::Place { .. } => ("Place", "Back"),
             Page::Health => ("Phone health", "Back"),
             Page::HealthItem(_) => ("Protection", "Back"),
+            Page::Apps => ("Apps", "Back"),
+            Page::App(_) => ("App", "Back"),
         };
         let st = &self.style;
         let (ink, dim) = (st.color(Role::OnSurface), st.color(Role::OnSurfaceDim));
@@ -823,6 +837,7 @@ impl Home {
                     (true, n) => format!("On until restart · {n} asking"),
                 };
                 items.push(line(0, "Wi-Fi".into(), wifi, Some(Msg::SettingsRow(0))));
+                items.push(line(7, "Apps".into(), "Storage and background activity".into(), Some(Msg::SettingsRow(7))));
                 let look = if self.choices.dark { "Dark · until restart" } else { "Light · until restart" };
                 items.push(line(4, "Appearance".into(), look.into(), Some(Msg::SettingsRow(4))));
                 if state.try_left.is_some() {
@@ -977,6 +992,8 @@ impl Home {
             }
             Page::Health => items.push(self.health_page(s.health.as_ref())),
             Page::HealthItem(f) => items.push(self.health_item(*f, s.health.as_ref())),
+            Page::Apps => items.extend(self.apps_page(&s.apps)),
+            Page::App(id) => items.extend(self.app_page(id, &s.apps)),
         }
         let page = column(items).spacing(st.space(Space::M)).cross(Cross::Stretch);
         let Page::Place { text: typed, keyboard } = &s.page else {

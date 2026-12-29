@@ -33,6 +33,16 @@ pub enum Ask {
     Thaw {
         pid: i32,
     },
+    /// The app with this pid is out of sight (D152: from here its time counts as background).
+    Hide {
+        pid: i32,
+    },
+    /// What every app holds and used.
+    Usage,
+    /// Remove the app `id`, with all it saved.
+    Remove {
+        id: String,
+    },
     /// The user's files, for the picker of running app `app`'s ask `ask` (D64).
     Files {
         app: u64,
@@ -77,6 +87,8 @@ pub enum Answer {
         ask: u32,
         result: Result<appd::Grant, String>,
     },
+    Usage(Result<Vec<appd::Use>, String>),
+    Removed(Result<(), String>),
     /// Not asked: this app was installed, updated or removed.
     Changed(String),
 }
@@ -88,6 +100,8 @@ enum Open {
     Start { tile: usize },
     Stop { pid: i32 },
     Hold { pid: i32 },
+    Usage(Vec<appd::Use>),
+    Remove,
     Files { app: u64, ask: u32, why: String, files: Vec<(String, u64)> },
     Pick { app: u64, ask: u32 },
 }
@@ -100,6 +114,8 @@ impl Open {
             Open::Start { tile } => Answer::Started { tile, result: Err(e) },
             Open::Stop { pid } => Answer::Stopped { pid, result: Err(e) },
             Open::Hold { pid } => Answer::Held { pid, result: Err(e) },
+            Open::Usage(_) => Answer::Usage(Err(e)),
+            Open::Remove => Answer::Removed(Err(e)),
             Open::Files { app, ask, why, .. } => Answer::Files { app, ask, why, result: Err(e) },
             Open::Pick { app, ask } => Answer::Picked { app, ask, result: Err(e) },
         }
@@ -124,6 +140,12 @@ impl Open {
             // Any answer but a refusal: the app is ended.
             (Open::Stop { pid }, _) => Ok(Answer::Stopped { pid, result: Ok(()) }),
             (Open::Hold { pid }, Ad::Done(_)) => Ok(Answer::Held { pid, result: Ok(()) }),
+            (Open::Usage(mut all), Ad::Use(u)) => {
+                all.push(u);
+                Err(Open::Usage(all))
+            }
+            (Open::Usage(all), Ad::Listed(_)) => Ok(Answer::Usage(Ok(all))),
+            (Open::Remove, Ad::Done(_)) => Ok(Answer::Removed(Ok(()))),
             (Open::Files { app, ask, why, mut files }, Ad::UserFile(f)) => {
                 files.push((f.name, f.size));
                 Err(Open::Files { app, ask, why, files })
@@ -159,6 +181,9 @@ impl Link {
             Ask::Stop { pid } => (Ad::Stop(appd::Stop { pid }), Open::Stop { pid }),
             Ask::Freeze { pid } => (Ad::Freeze(appd::Freeze { pid }), Open::Hold { pid }),
             Ask::Thaw { pid } => (Ad::Thaw(appd::Thaw { pid }), Open::Hold { pid }),
+            Ask::Hide { pid } => (Ad::Hide(appd::Hide { pid }), Open::Hold { pid }),
+            Ask::Usage => (Ad::Usage(appd::Usage {}), Open::Usage(vec![])),
+            Ask::Remove { id } => (Ad::Uninstall(appd::Uninstall { id }), Open::Remove),
             Ask::Files { app, ask, why } => (Ad::Files(appd::Files {}), Open::Files { app, ask, why, files: vec![] }),
             Ask::Pick { app, ask, pid, name } => (Ad::Pick(appd::Pick { pid, name }), Open::Pick { app, ask }),
         };

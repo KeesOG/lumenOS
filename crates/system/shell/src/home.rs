@@ -203,6 +203,9 @@ pub struct Home {
     pub cards_kept: crate::cards::Cards,
     /// Apps the owner ended, for the main loop: their tiles.
     pub end_ask: Vec<usize>,
+    /// What appd last said every app holds and used (D152), and what the main loop is to ask it.
+    pub usage: Option<Result<Vec<crate::apps::AppUse>, String>>,
+    pub usage_ask: Option<crate::apps::Ask>,
     /// What the last message made land (D124), until the toolkit asks.
     pub feel: Option<style::Motion>,
     /// Taps handled (for logs).
@@ -829,6 +832,8 @@ pub enum Msg {
     PlacePick(usize),
     /// Phone health (D111): a protection's row tapped (its place in `health::Fact::ALL`).
     HealthRow(usize),
+    /// Settings' Apps pages (D152).
+    Apps(crate::apps::Tap),
     /// About: the system's own line tapped (several in a row light it up).
     AboutTap,
     Allow(usize),
@@ -1092,6 +1097,7 @@ impl App for Home {
             | Msg::SettingsOpen
             | Msg::SettingsBack
             | Msg::SettingsRow(_)
+            | Msg::Apps(_)
             | Msg::PlacePick(_)
             | Msg::HealthRow(_)
             | Msg::AboutTap
@@ -1537,6 +1543,8 @@ pub(crate) mod tests {
             switcher: None,
             cards_kept: Default::default(),
             end_ask: vec![],
+            usage: None,
+            usage_ask: None,
             power_menu: false,
             power_choice: None,
             battery: None,

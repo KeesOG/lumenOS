@@ -3,6 +3,7 @@
 
 #[cfg(unix)]
 pub mod appdlink;
+pub mod apps;
 pub mod budget;
 pub mod cards;
 pub mod frames;
@@ -69,6 +70,8 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         switcher: None,
         cards_kept: Default::default(),
         end_ask: vec![],
+        usage: None,
+        usage_ask: None,
         power_menu: false,
         power_choice: None,
         battery: None,
