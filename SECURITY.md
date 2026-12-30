@@ -1,14 +1,12 @@
 # Security
 
-Lumen is built to hold against an attacker with unlimited, automated bug finding. Reports are welcome and
-taken seriously.
+Lumen is built to hold against an attacker with unlimited, automated bug finding. Reports are welcome.
 
 ## Reporting a problem
 
-Please report in private first: on GitHub open the repository's **Security** tab and choose **Report a
-vulnerability**. Do not open a public issue for something that can be used against a phone.
-
-Say what you found, where (file or program), and how to trigger it. A test that fails is the best report.
+Report in private: on GitHub open the **Security** tab and choose **Report a vulnerability**. Do not open a public issue
+for something that can be used against a phone. Say what you found, where (file or program), and how to trigger it. A
+test that fails is the best report.
 
 ## What counts
 
@@ -21,11 +19,11 @@ Say what you found, where (file or program), and how to trigger it. A test that 
 
 ## What to know
 
-- Lumen is early: [docs/AUDIT.md](docs/AUDIT.md) lists the open findings we already know of. A report that
-  matches one is still useful if it adds a way to trigger it.
+- Lumen is early. The audit is public, open findings included: [docs/AUDIT.md](docs/AUDIT.md). A report that matches one
+  is still useful if it adds a way to trigger it.
 - Developer builds carry an open USB link by design; release builds do not. Report against release behaviour.
-- The phone maker's own drivers and firmware are outside what Lumen can fix, but tell us: Lumen can often
-  narrow who may reach them.
+- Lumen can fence in the maker's closed drivers and firmware but not fix them. Tell us anyway: Lumen can often narrow
+  who may reach them.
 
 ## What stands in the way of an attack
 
@@ -38,8 +36,8 @@ Say what you found, where (file or program), and how to trigger it. A test that 
 | A bug in one of the maker's closed helper programs | Fewer of them run at all, each with no more rights than its own file grants. The kernel refuses writes to 35 of the reference phone's 37 partitions. |
 | Bugs in cryptography | No self-written cryptography: formally verified libraries, pinned. |
 
-**Known limits, said plainly.** The audit is public, open findings included: [docs/AUDIT.md](docs/AUDIT.md). The
-reference phone's chip has a public boot-ROM weakness, so on that phone a long PIN is the real protection against
-someone holding it. Phones without a usable hardware key get a software-only PIN guard, and the phone says which
-protection it has. The partition lock and the replaced helper programs are proven on the reference phone only.
-The maker's drivers are closed code that Lumen can fence in but not fix.
+**Known limits.**
+- The reference phone's chip has a public boot-ROM weakness: there, a long PIN is the real protection against someone
+  holding the phone.
+- Phones without a usable hardware key get a software-only PIN guard, and the phone says which protection it has.
+- The partition lock and the replaced helper programs are proven on the reference phone only.

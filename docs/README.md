@@ -13,6 +13,6 @@
 | [LUMBRIDGE](LUMBRIDGE.md) | The developer link between PC and phone |
 | [BENCH](BENCH.md), [SPEED](SPEED.md) | Measurements |
 | [HISTORY](HISTORY.md) | An old status page, for the record |
-| [tasks/](tasks) | One file for each larger piece of work: plan, proof, what its audit found |
+| [tasks/](tasks) | One file per larger piece of work: plan, proof, what its audit found |
 
-Screenshots named as proof in these files are kept by the maintainer and are not in the repository.
+Screenshots named as proof are kept by the maintainer, not in the repository.

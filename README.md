@@ -27,9 +27,8 @@
 - **It is yours.** No account, no tracking, no ads.
 - **It is built to be safe.** Every app is locked in its own box and only gets the file you hand it. Your data is
   encrypted. There is little code to attack, now that AI finds bugs faster than people can fix them.
-- **It is fast on cheap phones.** Lumen is written in Rust, a language that rules out many common security bugs. The parts
-  where every millisecond counts, such as drawing letters, icons and the start-up light, are hand-written in assembly, the
-  processor's own language.
+- **It is fast on cheap phones.** Lumen is written in Rust, a language that rules out many common security bugs. Where
+  every millisecond counts, such as drawing letters and icons, it is hand-written in assembly, the processor's own language.
 - **It is meant to last.** The goal is one system for phones of every maker, also after the maker stops updating them.
 
 <p align="center">
