@@ -10,6 +10,7 @@ description = "The virtual phone's stand-in for a maker's key store and its secu
 binder.workspace = true
 crypto.workspace = true
 lsys.workspace = true
+pinproto.workspace = true
 vendorrc.workspace = true
 
 [lints]

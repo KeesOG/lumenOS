@@ -33,7 +33,7 @@ pub use style::{Elevation, Motion, Radius, Role, Space, TextRole};
 
 /// The app's own data folder (D64; installed apps only): kept across restarts and reboots, removed at uninstall.
 /// `data::read(name, max)`, `data::write(name, bytes)` and `data::remove(name)`: plain names, whole files (old or new after a crash).
-pub use lumenc::data;
+pub use lumenc::{data, secret::is_sealed};
 
 /// A node of the app's tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +58,8 @@ pub enum Event {
     Close,
     /// An ask was answered with this file (open for reading) and its name.
     Granted { ask: u32, file: std::fs::File, name: String },
+    /// The owner gave the PIN for this ask: [`App::seal`] and [`App::open`] work until [`App::forget`].
+    Secret(u32),
     /// An ask was turned down.
     Denied(u32),
     /// A surface's buffers arrived: [`App::frame`] gives one to draw into.
@@ -399,6 +401,7 @@ impl App {
                 buf.truncate(usize::try_from(n).unwrap_or(0));
                 Event::Granted { ask: e.tag, file, name: String::from_utf8_lossy(&buf).into_owned() }
             }
+            lumenc::EVENT_SECRET => Event::Secret(e.tag),
             lumenc::EVENT_GRANTED | lumenc::EVENT_DENIED => Event::Denied(e.tag),
             lumenc::EVENT_SURFACE => Event::Surface(Node(e.tag)),
             lumenc::EVENT_FRAME => Event::Frame(Node(e.tag)),
@@ -458,6 +461,40 @@ impl App {
     pub fn ask_file(&mut self, ask: u32, why: &str) -> io::Result<()> {
         // SAFETY: `why` is live for the call.
         ok(unsafe { lumenc::lumen_ask(self.0, ask, lumenc::ASK_FILE, why.as_ptr(), why.len()) })
+    }
+
+    /// Asks the owner for the PIN (D155), to seal or open this app's secrets; `why` is shown above the system's pad, and the
+    /// app never sees the PIN. The answer is a later [`Event::Secret`] or [`Event::Denied`] with this `ask`.
+    pub fn ask_secret(&mut self, ask: u32, why: &str) -> io::Result<()> {
+        // SAFETY: `why` is live for the call.
+        ok(unsafe { lumenc::lumen_ask(self.0, ask, lumenc::ASK_SECRET, why.as_ptr(), why.len()) })
+    }
+
+    /// `plain` sealed, to keep in a file: only this app opens it, only after the owner's PIN, only under the same `name`.
+    /// None without the PIN ([`App::ask_secret`]). With the PIN lost it is lost too: say so before the first.
+    pub fn seal(&mut self, name: &str, plain: &[u8]) -> Option<Vec<u8>> {
+        let mut out = vec![0u8; plain.len().checked_add(lumenc::secret::MORE)?];
+        let (n, p, o) = (name.as_ptr(), plain.as_ptr(), out.as_mut_ptr());
+        // SAFETY: all three are live for the call, with their own lengths.
+        let len = unsafe { lumenc::lumen_seal(self.0, n, name.len(), p, plain.len(), o, out.len()) };
+        out.truncate(usize::try_from(len).ok()?);
+        Some(out)
+    }
+
+    /// What [`App::seal`] sealed under `name`. None without the PIN, or when it is not that.
+    pub fn open(&mut self, name: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+        let mut out = vec![0u8; sealed.len()];
+        let (n, p, o) = (name.as_ptr(), sealed.as_ptr(), out.as_mut_ptr());
+        // SAFETY: all three are live for the call, with their own lengths.
+        let len = unsafe { lumenc::lumen_open(self.0, n, name.len(), p, sealed.len(), o, out.len()) };
+        out.truncate(usize::try_from(len).ok()?);
+        Some(out)
+    }
+
+    /// Locks this app's secrets again: call it when what was opened is closed. (Out of sight they lock by themselves, once
+    /// [`Event::Hidden`] was handled.)
+    pub fn forget(&mut self) {
+        lumenc::lumen_forget(self.0);
     }
 
     /// Pixels per unit on this screen.

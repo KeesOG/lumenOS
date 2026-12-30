@@ -230,7 +230,9 @@ pub struct Home {
     pub pulled: Option<(u32, f32, bool)>,
     /// The picker the running app asked for (D64), over its window.
     pub picker: Option<Picker>,
-    /// The user's answer to it, for the main loop: a file's index, or none (cancelled).
+    /// The owner's PIN asked for the running app (D155).
+    pub secrets: crate::secret::Secrets,
+    /// The user's answer to the picker, for the main loop: a file's index, or none (cancelled).
     pub picked: Option<Option<usize>>,
     /// The battery as the kernel reports it (None: the phone reports none, or not read yet).
     pub battery: Option<battery::Battery>,
@@ -519,7 +521,7 @@ impl Home {
     }
 
     /// The keyboard goes; what was typed stays on the page.
-    fn type_no_more(&mut self) {
+    pub(crate) fn type_no_more(&mut self) {
         let Some(t) = self.typing.take() else { return };
         match (t.id, &mut self.remote) {
             (Some(id), Some(r)) => r.typed(id, &t.field.text, t.field.seq),
@@ -899,6 +901,8 @@ pub enum Msg {
     LockBack,
     /// A PIN pad key (lock screen or Settings).
     Pin(crate::system::PinKey),
+    /// The sheet that asks for an app's PIN put away.
+    SecretCancel,
     /// Settings: opened, back (or closed), a row of the main page tapped, a computer allowed, all forgotten.
     SettingsOpen,
     SettingsBack,
@@ -1082,6 +1086,10 @@ impl App for Home {
                 }
                 Phase::End => self.push = None,
             },
+            Msg::SecretCancel => {
+                self.taps += 1;
+                self.no_secret();
+            }
             Msg::Pick(choice) => {
                 self.taps += 1;
                 self.picker = None;
@@ -1478,6 +1486,9 @@ impl App for Home {
                 .key(PICK_SHEET + 1);
             layers.push(shade);
         }
+        if let Some(s) = self.secrets.sheet.as_ref().filter(|_| self.switcher.is_none()) {
+            layers.push(self.secret_sheet(s));
+        }
         // Settings lies on the sky (D132) and takes the place of what was under it (the home's cards, a window):
         // not seen through its glass, not tapped.
         if let Some(s) = &self.settings {
@@ -1678,6 +1689,7 @@ pub(crate) mod tests {
             clip: String::new(),
             pulled: None,
             picker: None,
+            secrets: Default::default(),
             picked: None,
             quick: None,
             brightness: 1.0,

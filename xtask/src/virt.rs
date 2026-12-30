@@ -594,7 +594,7 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
         .arg(format!(
             "console=ttyAMA0 earlycon ignore_loglevel bootconfig panic=-1{}",
             match kind {
-                Disk::KeysAgain => " lumen.test.patch=2 lumen.test.fragile=1",
+                Disk::KeysAgain => " lumen.test.patch=2 lumen.test.fragile=1 lumen.test.ask=1",
                 Disk::KeysRetry | Disk::KeysElsewhere => " lumen.test.patch=2 lumen.test.phone=2",
                 _ => "",
             }
@@ -654,7 +654,9 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
                 let end = (line.contains("lumen-init: storage: done")
                     && !matches!(kind, Disk::Try | Disk::InDataEmpty)
                     && !kind.keys())
-                    || kind.keys() && line.contains("lumen-init: data: ")
+                    // (That phone goes on until its apps' keys were asked for.)
+                    || kind.keys() && kind != Disk::KeysAgain && line.contains("lumen-init: data: ")
+                    || line.contains("testkeys: secrets: ")
                     || kind.keys() && line.contains("reboot: Restarting system")
                     || line.contains("lumen-init: set-up mode (D105): waiting")
                     || line.contains("lumen-init: set-up: ") && !line.contains("(D107)")
@@ -749,8 +751,10 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
     };
     fs::write(logs.join(file), log.join("\n") + "\n").map_err(|e| e.to_string())?;
 
-    let ours: Vec<&String> =
-        log.iter().filter(|l| l.contains("lumen-init:") || l.contains("testkeys: counter:")).collect();
+    let ours: Vec<&String> = log
+        .iter()
+        .filter(|l| l.contains("lumen-init:") || l.contains("testkeys: counter:") || l.contains("testkeys: secrets:"))
+        .collect();
     let line = |what: &str, needles: &[&str]| -> R<String> {
         let found = ours.iter().find(|l| needles.iter().all(|n| l.contains(n)));
         let text = found.map(|l| l.split("lumen-init: ").nth(1).unwrap_or(l).to_string());
@@ -872,6 +876,10 @@ fn phone(dir: &Path, qemu: &Path, local: &Path, disk: &Path, kind: Disk) -> R<Ve
                 proof.push(line("the chip's wait kept", &["pin: the chip that counts wrong PINs takes none"])?);
                 proof.push(line("the key brought up to date", &["secure world: the PIN's key brought up to date"])?);
                 proof.push(line("the data opened", &["data: userdata", kept])?);
+                proof.push(line(
+                    "apps' keys given for the PIN only",
+                    &["testkeys: secrets: each app its own key true, wrong PIN counted true, none while locked true"],
+                )?);
             }
             Disk::KeysRetry | Disk::KeysElsewhere => {
                 proof.push(line(

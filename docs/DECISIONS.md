@@ -975,6 +975,8 @@ goes out of sight or the screen turns off. What it holds is encrypted, not only 
 lost too, and Notes says so once, before the first one is locked. Attacker stopped (D90): someone with the unlocked
 phone in hand, or a copy of the app's folder. Not chosen: one locked folder; one PIN for all; hidden without
 encryption.
+Built 2026-12-30: the key is made from the disk key and the app's id, so it needs the PIN each time and nothing more is
+stored; every app gets it through the SDK (tasks/N1.md).
 
 **D156 · 2026-12-30 · One screen flows into the next, everywhere.** For all UI elements where possible, with no work
 by the app. When a build of the screen takes views away and brings others, the toolkit pairs cards with cards like

@@ -1,6 +1,6 @@
 //! The PIN after boot (D84 lock screen, D87 Settings): the shell draws the pad and asks here; init checks the PIN
-//! with the boot guard and its wrong-PIN count (D61), changes it (D69), and turns developer mode on (D62). Only
-//! the shell's uid may ask. A check runs the chip chain (seconds), so this is a thread of its own, one request at
+//! with the boot guard and its wrong-PIN count (D61), changes it (D69), turns developer mode on (D62) and gives the key
+//! of an app's secrets (D155). Only the shell's uid may ask. A check runs the chip chain (seconds), so this is a thread of its own, one request at
 //! a time: a second asker waits its turn, which also keeps guesses from running side by side.
 
 use pinproto::{Reply, Request};
@@ -85,7 +85,10 @@ fn serve(mut s: UnixStream, gate: &mut Gate, tell: &impl Fn(Tell)) {
         Some(r) => answer(&r, gate, tell),
         None => Reply::Error("not a request".into()),
     };
-    let _ = s.write_all(reply.text().as_bytes());
+    // (A key may be in it.)
+    let mut text = reply.text().into_bytes();
+    let _ = s.write_all(&text);
+    lsys::wipe(&mut text);
 }
 
 fn answer(r: &Request, gate: &mut Gate, tell: &impl Fn(Tell)) -> Reply {
@@ -98,7 +101,7 @@ fn answer(r: &Request, gate: &mut Gate, tell: &impl Fn(Tell)) -> Reply {
             lock();
             return state();
         }
-        Request::Check(p) | Request::Developer(p) => (p, None),
+        Request::Check(p) | Request::Developer(p) | Request::Secret(p, _) => (p, None),
         Request::Change(p, n) => (p, Some(n.as_slice())),
         Request::State => return state(),
         Request::Health => return Reply::Ok(crate::health::lines()),
@@ -123,10 +126,21 @@ fn answer(r: &Request, gate: &mut Gate, tell: &impl Fn(Tell)) -> Reply {
     if left > 0 {
         return Reply::Wait(left);
     }
-    match crate::userdata::check_pin(pin, new) {
+    let mut key = None;
+    let checked = match r {
+        Request::Secret(_, id) => crate::userdata::app_key(pin, id).map(|(c, k)| {
+            key = k;
+            c
+        }),
+        _ => crate::userdata::check_pin(pin, new),
+    };
+    match checked {
         Ok(crate::userdata::Checked::Right) => {
             gate.until = None;
-            unlock();
+            // (Only the lock screen's question opens the phone: it may have been locked while another was checked.)
+            if matches!(r, Request::Check(_)) {
+                unlock();
+            }
             match r {
                 Request::Change(..) => crate::log("pin: changed (D69, from Settings)"),
                 Request::Developer(_) => {
@@ -135,6 +149,10 @@ fn answer(r: &Request, gate: &mut Gate, tell: &impl Fn(Tell)) -> Reply {
                     }
                     crate::log("developer: on for this boot (from Settings)");
                     tell(Tell::Developer);
+                }
+                Request::Secret(_, id) => {
+                    crate::log(&format!("pin: right, the key of {id}'s secrets given"));
+                    return key.map_or(Reply::Error("no key for the app".into()), Reply::Key);
                 }
                 _ => {}
             }

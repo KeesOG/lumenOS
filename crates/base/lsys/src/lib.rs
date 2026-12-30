@@ -277,7 +277,22 @@ fn cstr(s: &str) -> io::Result<CString> {
     CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a NUL byte in a path"))
 }
 
+/// In a browser: the page's own source of random bytes.
+#[cfg(target_os = "wasi")]
+pub fn random(buf: &mut [u8]) -> io::Result<()> {
+    #[link(wasm_import_module = "wasi_snapshot_preview1")]
+    unsafe extern "C" {
+        fn random_get(buf: *mut u8, len: usize) -> i32;
+    }
+    // SAFETY: it fills `buf.len()` bytes at `buf`.
+    match unsafe { random_get(buf.as_mut_ptr(), buf.len()) } {
+        0 => Ok(()),
+        n => Err(io::Error::other(format!("random bytes: {n}"))),
+    }
+}
+
 /// getrandom(2) with no flags: waits until the kernel's pool is seeded, then fills `buf`. Keys come from here.
+#[cfg(not(target_os = "wasi"))]
 pub fn random(buf: &mut [u8]) -> io::Result<()> {
     const SYS_GETRANDOM: i64 = if cfg!(target_arch = "aarch64") { 278 } else { 318 };
     let mut done = 0;

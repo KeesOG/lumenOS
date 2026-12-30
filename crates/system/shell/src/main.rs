@@ -844,8 +844,10 @@ struct Running {
     tree: shell::remote::Tree,
     tile: usize,
     name: String,
-    /// An ask (D64) not shown yet: its number and why.
-    asked: Option<(u32, String)>,
+    /// An ask (D64) not shown yet: its number, whether it is for the key of its secrets (D155; else a file), and why.
+    asked: Option<(u32, bool, String)>,
+    /// The ask the PIN pad is open for, and its number at the home.
+    secret: Option<(u32, u64)>,
     /// The ask the picker is open for, with the files it offers.
     picking: Option<(u32, Vec<(String, u64)>)>,
     started: u64,
@@ -2678,10 +2680,15 @@ fn from_app(r: &mut Running, got: appproto::Got, gpu: &mut Surfacer) -> Result<O
         }
         Got::Msg(_) if !r.hello => Err("spoke before hello".into()),
         Got::Msg(Msg::Ask(a)) => {
-            // One at a time, files only (D64 step 2); anything else is turned down at once.
-            if a.kind == 1 && r.asked.is_none() && r.picking.is_none() {
-                println!("app      {}: asks for a file ({:?})", r.name, a.why);
-                r.asked = Some((a.ask, a.why));
+            // One at a time; what this system does not know is turned down at once.
+            if matches!(a.kind, 1 | 2) && r.asked.is_none() && r.picking.is_none() && r.secret.is_none() {
+                println!(
+                    "app      {}: asks for {} ({:?})",
+                    r.name,
+                    ["a file", "its key"][usize::from(a.kind == 2)],
+                    a.why
+                );
+                r.asked = Some((a.ask, a.kind == 2, a.why));
             } else {
                 let _ = r.tell(&Msg::Denied(appproto::Denied { ask: a.ask }));
             }
@@ -2762,7 +2769,7 @@ fn tend_kept(
             sources.watch(r.proc.conn(), APPS + r.started, "app socket");
         }
         // Nobody can answer a picker for an app that is not in sight.
-        if let Some((ask, _)) = r.asked.take() {
+        if let Some((ask, ..)) = r.asked.take() {
             deny(r, ask);
         }
         r.live(false, now, appd);
@@ -2800,7 +2807,10 @@ fn tend_app(
     // A new build waits for its place (D125): the old one is done saving, or has had its time.
     if let Some(r) = app.take_if(|r| r.renew.is_some_and(|t| r.ended || lsys::monotonic_ns() >= t)) {
         println!("app      {}: makes place for its new build (pid {})", r.name, r.proc.pid());
-        ui.with(|h| h.picker = None);
+        ui.with(|h| {
+            h.picker = None;
+            h.no_secret();
+        });
         r.proc.stop(appd);
     }
     if let Some(r) = app.as_mut().filter(|r| r.deaf.get()) {
@@ -2818,15 +2828,21 @@ fn tend_app(
         if r.presents > 0 {
             println!("app      {}: {} surface frames presented", r.name, r.presents);
         }
-        ui.with(|h| h.picker = None);
+        ui.with(|h| {
+            h.picker = None;
+            h.no_secret();
+        });
         if r.ended {
             let status = r.proc.stop(appd);
             println!("app      {}: stopped (pid {pid}, status {status:?})", r.name);
         } else {
-            if let Some((ask, _)) = r.asked.take() {
+            if let Some((ask, ..)) = r.asked.take() {
                 deny(&r, ask);
             }
             r.picking = None;
+            if let Some((ask, _)) = r.secret.take() {
+                deny(&r, ask);
+            }
             if let Some(ask) = r.waiting.take() {
                 deny(&r, ask);
             }
@@ -2950,6 +2966,7 @@ fn adopt(
         tile,
         name: t.name,
         asked: None,
+        secret: None,
         picking: None,
         started: n,
         hello: false,
@@ -3092,12 +3109,44 @@ fn appd_answers(
     }
 }
 
+/// The owner's PIN for the app's key (D155): opens the pad for a new ask, and tells the app what one came to.
+fn answer_secret(ui: &mut Ui<Home>, r: &mut Running) {
+    use shell::secret::Came;
+    if let Some((ask, _, why)) = r.asked.take_if(|a| a.1) {
+        let mut n = None;
+        // (Not while a file is picked: one ask at a time.)
+        if r.waiting.is_none() {
+            ui.with(|h| n = h.ask_secret(r.tile, &why));
+        }
+        match n {
+            Some(n) => r.secret = Some((ask, n)),
+            None => deny(r, ask),
+        }
+    }
+    let Some((ask, n)) = r.secret else { return };
+    let mut came = ui.app.secret_came(n);
+    match &mut came {
+        Came::Waiting => return,
+        Came::No => deny(r, ask),
+        Came::Key(k) => {
+            println!("app      {}: given its key", r.name);
+            let m = appproto::Msg::Secret(appproto::Secret { ask, key: k.0.to_vec() });
+            let _ = r.tell(&m);
+            if let appproto::Msg::Secret(mut s) = m {
+                lsys::wipe(&mut s.key);
+            }
+        }
+    }
+    r.secret = None;
+}
+
 /// Asks appd for the files of a new ask's picker, and for the file the user picked (D64: appd opens and logs it).
 /// The answers come as events ([`appd_answers`]).
 fn answer_asks(ui: &mut Ui<Home>, r: &mut Running, appd: Option<&Appd>) {
+    answer_secret(ui, r);
     // Only installed apps ask through appd; a dev `--app` program has nobody to grant it anything.
     let appd = appd.filter(|_| matches!(r.proc, Proc::Appd { .. }));
-    if let Some((ask, why)) = r.asked.take() {
+    if let Some((ask, _, why)) = r.asked.take() {
         match appd {
             // One ask at a time: an app that asks again while appd is asked or its picker is open is refused
             // (it cannot make the shell queue questions without bound).

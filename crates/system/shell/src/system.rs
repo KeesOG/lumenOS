@@ -28,6 +28,8 @@ pub enum PinFor {
     Forget,
     /// The health report (D111).
     Health,
+    /// An app's key (D155), for this ask.
+    Secret(u64),
 }
 
 /// The PIN pad's state: what is typed (wiped when dropped), its title and the line under the dots.
@@ -204,7 +206,7 @@ pub const PLACE: u64 = 5450;
 pub const PLACE_MOST: usize = 12;
 
 /// What a request answered as a line for the pad, and the wait it asks for.
-fn wrong_line(r: &pinproto::Reply) -> String {
+pub(crate) fn wrong_line(r: &pinproto::Reply) -> String {
     match r {
         pinproto::Reply::Wrong { wrong, erase_at, wait } => {
             let left = erase_at.saturating_sub(*wrong);
@@ -221,7 +223,7 @@ fn wrong_line(r: &pinproto::Reply) -> String {
         pinproto::Reply::Wait(s) => format!("Too many wrong PINs: wait {}", seconds(*s)),
         pinproto::Reply::Erased => "All data is erased: the phone starts over".into(),
         pinproto::Reply::Error(e) => format!("Not checked: {e}"),
-        pinproto::Reply::Ok(_) => String::new(),
+        pinproto::Reply::Ok(_) | pinproto::Reply::Key(_) => String::new(),
     }
 }
 
@@ -264,6 +266,7 @@ impl Home {
         self.lock = Some(Lock::default());
         self.search = None;
         (self.switcher, self.push) = (None, None);
+        self.no_secret();
         // init holds the lock (it answers with the state, now locked): the shell only shows it.
         self.pin_ask = Some((PinFor::State, pinproto::Request::Lock));
     }
@@ -449,6 +452,9 @@ impl Home {
             }
             return;
         }
+        if self.secret_key(k) {
+            return;
+        }
         let Some(s) = &mut self.settings else { return };
         let Some(pad) = &mut s.pad else { return };
         let Some(mut pin) = pad.press(k) else { return };
@@ -501,6 +507,7 @@ impl Home {
     pub fn pin_answer(&mut self, f: PinFor, r: pinproto::Reply) {
         let ok = matches!(r, pinproto::Reply::Ok(_));
         match f {
+            PinFor::Secret(n) => self.secret_answer(n, r),
             PinFor::State => {
                 if let pinproto::Reply::Ok(lines) = &r {
                     self.take_state(pinproto::State::parse(lines));
@@ -567,7 +574,7 @@ impl Home {
 
     /// The PIN pad: title, a dot per digit, the note, then the keys (each cell ≥ 48 px).
     /// `glass`: over the wallpaper (the lock screen); otherwise on a page of the user's style (Settings).
-    fn pin_pad(&self, pad: &PinPad, base: u64, glass: bool) -> View<Msg> {
+    pub(crate) fn pin_pad(&self, pad: &PinPad, base: u64, glass: bool) -> View<Msg> {
         let k = pad.digits.len();
         let (st, ink, pane) = if glass {
             (&self.night, Role::OnGlass, Role::Glass)
@@ -1323,7 +1330,13 @@ pub fn fake_answer(r: &pinproto::Request, dev: &mut bool) -> pinproto::Reply {
             *dev = true;
             Reply::Ok(vec![])
         }
-        Request::Check(_) | Request::Change(..) | Request::Developer(_) => {
+        Request::Secret(p, id) if right(p) => {
+            // (One of its own for each app, as init's are.)
+            let mut k = pinproto::AppKey([0x5a; 32]);
+            k.0.iter_mut().zip(id.bytes()).for_each(|(k, b)| *k ^= b);
+            Reply::Key(k)
+        }
+        Request::Check(_) | Request::Change(..) | Request::Developer(_) | Request::Secret(..) => {
             Reply::Wrong { wrong: 1, erase_at: 20, wait: 0 }
         }
         Request::Allow(_) | Request::Forget => Reply::Ok(vec![]),

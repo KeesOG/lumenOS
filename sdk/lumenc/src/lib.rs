@@ -6,6 +6,7 @@
 //! nothing returned needs freeing except the app itself ([`lumen_free`]). One app per thread at a time.
 
 pub mod data;
+pub mod secret;
 
 use appproto::{Conn, Got, Msg};
 #[cfg(unix)]
@@ -37,6 +38,23 @@ pub struct LumenApp {
     next_tick: u64,
     /// Out of sight: no ticks.
     hidden: bool,
+    /// The key of this app's secrets (D155), from the owner's PIN until it is forgotten.
+    secret: Option<[u8; 32]>,
+}
+
+impl LumenApp {
+    fn forget(&mut self) {
+        if let Some(k) = &mut self.secret {
+            lsys::wipe(k);
+        }
+        self.secret = None;
+    }
+}
+
+impl Drop for LumenApp {
+    fn drop(&mut self) {
+        self.forget();
+    }
 }
 
 /// A surface's two buffers, mapped here, and which of them are the app's to draw into.
@@ -134,8 +152,12 @@ pub const KEY_BACK: u32 = 1;
 pub const KEY_ENTER: u32 = 2;
 pub const KEY_AWAY: u32 = 3;
 
+/// The owner gave the PIN (`tag`: the ask's number): [`lumen_seal`] and [`lumen_open`] work until [`lumen_forget`].
+pub const EVENT_SECRET: u32 = 15;
+
 /// [`lumen_ask`]'s kinds (crates/proto/appproto/schema/app.schema `Ask`).
 pub const ASK_FILE: u8 = 1;
+pub const ASK_SECRET: u8 = 2;
 
 /// The connection the system handed this process at its start.
 #[cfg(unix)]
@@ -185,6 +207,16 @@ unsafe fn text(p: *const u8, len: usize) -> Option<String> {
     std::str::from_utf8(b).ok().map(str::to_string)
 }
 
+/// # Safety
+/// `p` is NULL or points at `len` readable bytes, which stay as they are while the slice is used.
+unsafe fn bytes<'a>(p: *const u8, len: usize) -> Option<&'a [u8]> {
+    if p.is_null() {
+        return (len == 0).then_some(&[]);
+    }
+    // SAFETY: the caller's promise above.
+    Some(unsafe { std::slice::from_raw_parts(p, len) })
+}
+
 fn app<'a>(a: *mut LumenApp) -> Option<&'a mut LumenApp> {
     // SAFETY: a non-NULL pointer is one lumen_connect returned and lumen_free has not freed (the ABI's rule).
     unsafe { a.as_mut() }
@@ -225,6 +257,7 @@ pub unsafe extern "C" fn lumen_connect(name: *const u8, len: usize) -> *mut Lume
                     tick: 0,
                     next_tick: 0,
                     hidden: false,
+                    secret: None,
                 };
                 return Box::into_raw(Box::new(a));
             }
@@ -705,6 +738,10 @@ pub extern "C" fn lumen_commit(a: *mut LumenApp) -> i32 {
 pub unsafe extern "C" fn lumen_wait(a: *mut LumenApp, e: *mut Event) -> i32 {
     // SAFETY: the caller's promise.
     let (Some(a), Some(e)) = (app(a), unsafe { e.as_mut() }) else { return -1 };
+    // Out of sight, and what there was to save is saved: its secrets are locked again.
+    if a.hidden {
+        a.forget();
+    }
     loop {
         // (In the browser a call never waits: the page moves the app on.)
         #[cfg(unix)]
@@ -754,6 +791,14 @@ pub unsafe extern "C" fn lumen_wait(a: *mut LumenApp, e: *mut Event) -> i32 {
             Ok(Got::Msg(Msg::Zone(z))) => {
                 a.east = z.east;
                 *e = Event { kind: EVENT_ZONE, tag: 0, fd: -1 };
+            }
+            Ok(Got::Msg(Msg::Secret(mut m))) => {
+                let key = <[u8; 32]>::try_from(m.key.as_slice()).ok();
+                lsys::wipe(&mut m.key);
+                a.forget();
+                a.secret = key;
+                let kind = if a.secret.is_some() { EVENT_SECRET } else { EVENT_DENIED };
+                *e = Event { kind, tag: m.ask, fd: -1 };
             }
             Ok(Got::Msg(Msg::Denied(d))) => *e = Event { kind: EVENT_DENIED, tag: d.ask, fd: -1 },
             Ok(Got::Msg(Msg::Buffers(b))) => {
@@ -920,8 +965,9 @@ pub unsafe extern "C" fn lumen_data_remove(name: *const u8, name_len: usize) -> 
     }
 }
 
-/// Asks for something outside the app (D40, D64): kind 1 ([`ASK_FILE`]) is a file the user picks. `why` is shown
-/// above the picker. The answer comes later through [`lumen_wait`] as Granted or Denied with this `ask` number.
+/// Asks for something outside the app (D40, D64): kind 1 ([`ASK_FILE`]) is a file the user picks, kind 2 ([`ASK_SECRET`])
+/// the owner's PIN, for the key of this app's secrets (D155; the app never sees the PIN). `why` is shown above the picker or
+/// the pad. The answer comes later through [`lumen_wait`] as Granted, Secret or Denied with this `ask` number.
 ///
 /// # Safety
 /// `why` points at `len` readable bytes (or is NULL with `len` 0).
@@ -930,6 +976,79 @@ pub unsafe extern "C" fn lumen_ask(a: *mut LumenApp, ask: u32, kind: u8, why: *c
     // SAFETY: the caller's promise.
     let (Some(a), Some(why)) = (app(a), unsafe { text(why, len) }) else { return -1 };
     status(a.conn.send(&Msg::Ask(appproto::Ask { ask, kind, why })))
+}
+
+/// `len` bytes at `data` sealed with the key of this app's secrets into `out`: the length, -1 with no key (ask for it:
+/// [`ASK_SECRET`]) or too little room ([`secret::MORE`] more than `len`). They open only under the same `name`.
+///
+/// # Safety
+/// `name` and `data` point at their lengths of readable bytes, `out` at `cap` writable ones.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_seal(
+    a: *mut LumenApp,
+    name: *const u8,
+    name_len: usize,
+    data: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> i64 {
+    // SAFETY: the caller's promise.
+    let (Some(a), Some(name), Some(data)) = (app(a), unsafe { text(name, name_len) }, unsafe { bytes(data, len) })
+    else {
+        return -1;
+    };
+    let sealed = a.secret.as_ref().and_then(|k| secret::seal(k, &name, data));
+    // SAFETY: the caller's promise.
+    sealed.map_or(-1, |s| unsafe { copy_all(&s, out, cap) })
+}
+
+/// Opens what [`lumen_seal`] sealed under `name` into `out`: the length, -1 with no key, too little room, or when it is not
+/// what was sealed.
+///
+/// # Safety
+/// As [`lumen_seal`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumen_open(
+    a: *mut LumenApp,
+    name: *const u8,
+    name_len: usize,
+    data: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> i64 {
+    // SAFETY: the caller's promise.
+    let (Some(a), Some(name), Some(data)) = (app(a), unsafe { text(name, name_len) }, unsafe { bytes(data, len) })
+    else {
+        return -1;
+    };
+    let Some(mut plain) = a.secret.as_ref().and_then(|k| secret::open(k, &name, data)) else { return -1 };
+    // SAFETY: the caller's promise.
+    let n = unsafe { copy_all(&plain, out, cap) };
+    lsys::wipe(&mut plain);
+    n
+}
+
+/// Forgets the key of this app's secrets: the next secret is asked for anew.
+#[unsafe(no_mangle)]
+pub extern "C" fn lumen_forget(a: *mut LumenApp) {
+    if let Some(a) = app(a) {
+        a.forget();
+    }
+}
+
+/// # Safety
+/// `out` points at `cap` writable bytes.
+unsafe fn copy_all(b: &[u8], out: *mut u8, cap: usize) -> i64 {
+    if b.len() > cap || (out.is_null() && !b.is_empty()) {
+        return -1;
+    }
+    if !b.is_empty() {
+        // SAFETY: b.len() <= cap, which the caller promises writable; `b` is ours, so they do not overlap.
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len()) };
+    }
+    i64::try_from(b.len()).unwrap_or(-1)
 }
 
 /// The last granted file's name into `buf` (at most `cap` bytes, cut at a character): its length, -1 for NULL.

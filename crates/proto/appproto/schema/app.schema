@@ -77,12 +77,13 @@ message 8 Look app {
 message 9 Commit app {
     1 frame: u32
 }
-# Asks for something outside the app (D40, D64). Kind 1: a file the user picks (the pick is the grant, read-only).
-# Answered by Granted or Denied with the same `ask`.
+# Asks for something outside the app (D40, D64). Kind 1: a file the user picks (the pick is the grant, read-only): answered
+# by Granted. Kind 2: the owner's PIN, for the key that seals this app's secrets (D155): answered by Secret; the app never
+# sees the PIN. Turned down: Denied, with the same `ask`.
 message 10 Ask app {
     1 ask: u32          # chosen by the app
     2 kind: u8
-    3 why: string       # shown to the user above the picker
+    3 why: string       # shown to the user above the picker or the PIN pad
 }
 # The node shows pixels the app draws itself (D65): the system makes two buffers of `width` x `height` pixels and
 # sends them in Buffers; the node's box becomes that size. 0 x 0: the node stops showing them.
@@ -269,4 +270,10 @@ message 75 Typed system {
 message 76 Key system {
     1 kind: u8          # 0 `text` was typed or pasted, 1 the letter before goes, 2 Enter, 3 the keyboard was put away
     2 text: string
+}
+# The owner gave the PIN: the key for this app's secrets, 32 bytes, the same each time and no other app's. To be forgotten
+# as soon as what it opened is closed.
+message 77 Secret system {
+    1 ask: u32
+    2 key: bytes
 }

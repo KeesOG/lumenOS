@@ -251,4 +251,9 @@
 #define LUMEN_KEY_KIND 1 /* u8 */
 #define LUMEN_KEY_TEXT 2 /* string */
 
+/* Secret (from the system) */
+#define LUMEN_MSG_SECRET 77
+#define LUMEN_SECRET_ASK 1 /* u32 */
+#define LUMEN_SECRET_KEY 2 /* bytes */
+
 #endif

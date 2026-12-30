@@ -108,6 +108,22 @@ impl Sys<'_> {
     pub fn ask_file(&mut self, ask: u32, why: &str) -> io::Result<()> {
         self.app.ask_file(ask, why)
     }
+    /// [`crate::App::ask_secret`]: the owner's PIN, for this app's secrets.
+    pub fn ask_secret(&mut self, ask: u32, why: &str) -> io::Result<()> {
+        self.app.ask_secret(ask, why)
+    }
+    /// [`crate::App::seal`].
+    pub fn seal(&mut self, name: &str, plain: &[u8]) -> Option<Vec<u8>> {
+        self.app.seal(name, plain)
+    }
+    /// [`crate::App::open`].
+    pub fn open(&mut self, name: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+        self.app.open(name, sealed)
+    }
+    /// [`crate::App::forget`].
+    pub fn forget(&mut self) {
+        self.app.forget();
+    }
 }
 
 /// A colour: a role of the user's style, or a raw `0xRRGGBBAA`.

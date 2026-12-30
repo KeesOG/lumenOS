@@ -663,6 +663,12 @@ Audits of these fixes (D141):
 | T2 | The edit row over a text of several KiB: about 7 late frames | Closed 12-29 by the same: 0 late of 79 over 13 KiB |
 | T3 | The keyboard has no letters with accents and no emoji | Open: a held key offers them |
 
+## Secrets of apps (N1 step 5, 2026-12-30)
+- **T4, fixed:** a copy of an app's key stayed in the socket's buffers (shell and app). Packets as short as one with a
+  key are wiped after use (`appproto` `forget`).
+- **T5, open: an app can draw a pad that looks like the system's** and learn the PIN. It has no network and no way to
+  use it on the phone, but it could show or keep it. Next: a mark only the system can show with its own pad.
+
 ## One screen flows into the next (D156, 2026-12-30)
 | # | Found | State |
 |---|---|---|

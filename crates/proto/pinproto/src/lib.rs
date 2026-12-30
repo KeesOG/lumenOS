@@ -7,11 +7,12 @@
 //! on for this boot, D62), `state` (whether the phone has a PIN, developer mode's state and the computers asking or
 //! allowed), `allow <hex>` (a computer's key fingerprint), `forget` (every allowed computer), `lock` (the screen
 //! went off: the phone is locked until a right `check`; answered like `state`), `health` (the phone's health
-//! report, D111: which protections it has, the system's numbers; lines of the `health` crate).
+//! report, D111: which protections it has, the system's numbers; lines of the `health` crate), `secret <digits> <app id>`
+//! (D155: the key that seals this app's secrets).
 //! Whether the phone is locked is init's to know, not the shell's (a shell that ends and starts again asks; while
 //! locked init answers only `check`, `state` and `lock`).
 //! Replies: `ok` (and for `state` lines `pin on|off`, `locked on|off`, `developer on|off`, `asking <hex>`,
-//! `allowed <hex>`),
+//! `allowed <hex>`), `key <hex>` (for `secret`),
 //! `wrong <wrong PINs since the last right one> <the count that erases> <seconds to wait>`, `wait <seconds>`,
 //! `erased` (the last allowed wrong PIN erased the key: the phone restarts and starts over), `error <why>`.
 //! Both sides read what the other wrote as foreign bytes: checked parsing, never a panic.
@@ -27,8 +28,10 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 pub const SOCKET: &str = "/dev/socket/lumen-pin";
-/// The longest request line (two PINs of [`MAX_PIN`] digits and the word fit).
-pub const MAX_REQUEST: usize = 128;
+/// The longest request line (a PIN of [`MAX_PIN`] digits, an app's id of [`MAX_ID`] and the word fit).
+pub const MAX_REQUEST: usize = 192;
+/// The longest app id (as the app file allows).
+pub const MAX_ID: usize = 128;
 pub const MAX_REPLY: u64 = 16 * 1024;
 /// Longest PIN taken (as the boot screen's).
 pub const MAX_PIN: usize = 32;
@@ -51,12 +54,46 @@ pub enum Request {
     Welcomed,
     /// The phone's health report (D111): answered with the `health` crate's lines, never while locked.
     Health,
+    /// The key that seals this app's secrets (D155), for the PIN and the app's id.
+    Secret(Vec<u8>, String),
+}
+
+/// A key on its way to an app: never shown, wiped when dropped.
+#[derive(PartialEq, Eq)]
+pub struct AppKey(pub [u8; 32]);
+
+impl Drop for AppKey {
+    fn drop(&mut self) {
+        lsys::wipe(&mut self.0);
+    }
+}
+
+impl std::fmt::Debug for AppKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "AppKey(…)")
+    }
+}
+
+impl AppKey {
+    fn parse(hex: &str) -> Option<AppKey> {
+        let mut k = AppKey([0; 32]);
+        let digits = hex.as_bytes();
+        if digits.len() != 64 {
+            return None;
+        }
+        let digit = |b: &u8| char::from(*b).to_digit(16).and_then(|d| u8::try_from(d).ok());
+        for (out, two) in k.0.iter_mut().zip(digits.as_chunks::<2>().0) {
+            let [a, b] = two;
+            *out = (digit(a)? << 4) | digit(b)?;
+        }
+        Some(k)
+    }
 }
 
 impl Drop for Request {
     fn drop(&mut self) {
         match self {
-            Request::Check(p) | Request::Developer(p) => lsys::wipe(p),
+            Request::Check(p) | Request::Developer(p) | Request::Secret(p, _) => lsys::wipe(p),
             Request::Change(a, b) => {
                 lsys::wipe(a);
                 lsys::wipe(b);
@@ -79,6 +116,7 @@ impl std::fmt::Debug for Request {
             Request::Lock => write!(f, "Lock"),
             Request::Welcomed => write!(f, "Welcomed"),
             Request::Health => write!(f, "Health"),
+            Request::Secret(_, id) => write!(f, "Secret(…, {id})"),
         }
     }
 }
@@ -90,6 +128,11 @@ fn pin(s: &str) -> Option<Vec<u8>> {
 /// A computer's key fingerprint: 64 lower-case hex digits (as `lum key` derives it).
 pub fn is_fingerprint(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// An app's id: its letters only, so that it is one word of a line.
+fn is_id(s: &str) -> bool {
+    (1..=MAX_ID).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 impl Request {
@@ -115,6 +158,7 @@ impl Request {
             Request::Lock => put(&[b"lock"]),
             Request::Welcomed => put(&[b"welcomed"]),
             Request::Health => put(&[b"health"]),
+            Request::Secret(p, id) => put(&[b"secret", p, id.as_bytes()]),
         }
         v
     }
@@ -127,6 +171,7 @@ impl Request {
         let r = match (w.next()?, w.next(), w.next()) {
             ("check", Some(p), None) => Request::Check(pin(p)?),
             ("change", Some(a), Some(b)) if b.len() >= MIN_PIN => Request::Change(pin(a)?, pin(b)?),
+            ("secret", Some(p), Some(id)) if is_id(id) => Request::Secret(pin(p)?, id.to_string()),
             ("developer", Some(p), None) => Request::Developer(pin(p)?),
             ("state", None, None) => Request::State,
             ("health", None, None) => Request::Health,
@@ -144,6 +189,7 @@ impl Request {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reply {
     Ok(Vec<String>),
+    Key(AppKey),
     Wrong { wrong: u16, erase_at: u16, wait: u64 },
     Wait(u64),
     Erased,
@@ -154,6 +200,7 @@ impl Reply {
     pub fn text(&self) -> String {
         match self {
             Reply::Ok(lines) => lines.iter().fold("ok\n".to_string(), |s, l| s + l + "\n"),
+            Reply::Key(k) => k.0.iter().fold("key ".to_string(), |s, b| s + &format!("{b:02x}")) + "\n",
             Reply::Wrong { wrong, erase_at, wait } => format!("wrong {wrong} {erase_at} {wait}\n"),
             Reply::Wait(s) => format!("wait {s}\n"),
             Reply::Erased => "erased\n".into(),
@@ -173,6 +220,9 @@ impl Reply {
                 (Ok(wrong), Ok(erase_at), Ok(wait)) => Reply::Wrong { wrong, erase_at, wait },
                 _ => Reply::Error("a broken answer".into()),
             },
+            (Some("key"), Some(k), None, _) => {
+                AppKey::parse(k).map_or(Reply::Error("a broken answer".into()), Reply::Key)
+            }
             (Some("wait"), Some(s), None, _) => s.parse().map_or(Reply::Error("a broken answer".into()), Reply::Wait),
             (Some("erased"), None, ..) => Reply::Erased,
             _ => match first.strip_prefix("error ") {
@@ -313,9 +363,13 @@ mod tests {
             Request::Allow(fp.clone()),
             Request::Forget,
             Request::Welcomed,
+            Request::Secret(b"1234".to_vec(), "org.lumen.notes".into()),
         ] {
             assert_eq!(Request::parse(&r.line()), Some(r));
         }
+        let longest = Request::Secret(vec![b'1'; MAX_PIN], "a".repeat(MAX_ID)).line();
+        assert!(longest.len() <= MAX_REQUEST, "{}", longest.len());
+        assert!(!format!("{:?}", Reply::Key(AppKey([7; 32]))).contains('7'));
         assert!(!format!("{:?}", Request::Change(b"1234".to_vec(), b"9876".to_vec())).contains("1234"));
     }
 
@@ -328,6 +382,9 @@ mod tests {
             b"check 12a4",
             b"check  1234",
             b"check 1234 5678",
+            b"secret 1234",
+            b"secret 1234 org.lumen notes",
+            b"secret 1234 a/b",
             b"change 1234 12",
             b"change 1234",
             b"allow abc",
@@ -346,12 +403,13 @@ mod tests {
             Reply::Ok(vec!["developer on".into(), format!("asking {}", "0".repeat(64))]),
             Reply::Wrong { wrong: 3, erase_at: 20, wait: 0 },
             Reply::Wait(60),
+            Reply::Key(AppKey([0xa5; 32])),
             Reply::Erased,
             Reply::Error("no".into()),
         ] {
             assert_eq!(Reply::parse(r.text().as_bytes()), r);
         }
-        for bad in [&b""[..], b"wrong 1 x 0", b"wait", b"wait -1", b"okay", b"\xff"] {
+        for bad in [&b""[..], b"wrong 1 x 0", b"wait", b"wait -1", b"key", b"key 00ff", b"key zz", b"okay", b"\xff"] {
             assert!(matches!(Reply::parse(bad), Reply::Error(_)), "{bad:?}");
         }
         let s = State::parse(&["developer on".into(), format!("asking {}", "a".repeat(64)), "allowed short".into()]);

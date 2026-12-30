@@ -11,6 +11,7 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 appproto.workspace = true
+crypto.workspace = true
 style.workspace = true
 lsys.workspace = true
 

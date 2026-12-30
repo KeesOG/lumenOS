@@ -5,6 +5,7 @@
 //! - `testkeys`: KeyMint (AIDL). Its "phone" is a word of the kernel's command line, so that a start with another word
 //!   is the same storage in another phone (`lumen.test.phone=`); so is its patch level (`lumen.test.patch=`): blobs of
 //!   an older one want an upgrade.
+//! - `testkeys ask`: once the phone is open, asks init for the keys of apps' secrets (D155), as the shell would.
 //!
 //! With `lumen.test.fragile=1` the daemon has a fault that only memory tagging finds (AUDIT S20).
 //!
@@ -279,7 +280,32 @@ fn word(name: &str) -> Option<String> {
     line.split_whitespace().find_map(|w| w.strip_prefix(name)?.strip_prefix('=')).map(str::to_string)
 }
 
+/// Asks init for apps' keys with the virtual phone's PIN and a wrong one, and says in the log whether it answers as D155
+/// says. (No key is written: only whether they are the same.)
+fn ask_for_keys() {
+    use pinproto::{Reply, Request, State, ask};
+    let open = || matches!(ask(&Request::State), Reply::Ok(l) if !State::parse(&l).locked);
+    while !open() {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let key = |pin: &str, id: &str| ask(&Request::Secret(pin.into(), id.into()));
+    let (a, again, b) = (key("2580", "org.a"), key("2580", "org.a"), key("2580", "org.b"));
+    let wrong = key("1111", "org.a");
+    let good = matches!(a, Reply::Key(_)) && a == again && matches!(b, Reply::Key(_)) && a != b;
+    let refused = matches!(wrong, Reply::Wrong { wrong: 1, .. });
+    ask(&Request::Lock);
+    let locked = matches!(key("2580", "org.a"), Reply::Error(_));
+    let line = format!(
+        "testkeys: secrets: each app its own key {good}, wrong PIN counted {refused}, none while locked {locked}\n"
+    );
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("ask") {
+        ask_for_keys();
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("carry") {
         // A maker's program with a fault of its own that memory tagging finds.
         if word("lumen.test.fragile").is_some() && std::env::var_os("MEMTAG_OPTIONS").is_some() {
@@ -317,6 +343,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("testkeys: {COUNTER} registered");
         }
         Err(e) => eprintln!("testkeys: no counter: the test chip's disk: {e}"),
+    }
+    if word("lumen.test.ask").is_some() {
+        // Only the shell's user may ask.
+        use std::os::unix::process::CommandExt;
+        let (uid, gid) = (lsys::ids::SHELL, lsys::ids::SHELL);
+        let me = std::process::Command::new("/vendor/bin/testkeys").arg("ask").uid(uid).gid(gid).spawn();
+        if let Err(e) = me {
+            eprintln!("testkeys: secrets: cannot ask: {e}");
+        }
     }
     loop {
         std::thread::park();

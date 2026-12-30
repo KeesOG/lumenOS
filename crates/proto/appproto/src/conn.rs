@@ -209,8 +209,10 @@ impl Conn {
     /// full, which means the peer has stopped reading. The system's side uses this for everything it tells an
     /// app, so an app that does not read cannot hold the system (AUDIT FL2); it ends that app instead.
     pub fn send_now(&self, m: &impl Message) -> io::Result<()> {
-        let w = m.encode().map_err(|e| io::Error::other(e.to_string()))?;
-        send_raw(self, &w.buf, &w.fds, false)
+        let mut w = m.encode().map_err(|e| io::Error::other(e.to_string()))?;
+        let sent = send_raw(self, &w.buf, &w.fds, false);
+        forget(&mut w.buf);
+        sent
     }
 
     /// The next app-protocol message; `wait`: block until one comes, else return [`Got::Nothing`] at once.
@@ -220,7 +222,7 @@ impl Conn {
 
     /// [`Conn::recv`] for another protocol's messages (`appd::Msg`).
     pub fn recv_as<M: Message>(&self, wait: bool) -> io::Result<Got<M>> {
-        let (packet, fds) = match recv_raw(self, wait) {
+        let (mut packet, fds) = match recv_raw(self, wait) {
             Ok(Some(p)) => p,
             Ok(None) => return Ok(Got::Nothing),
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(Got::Closed),
@@ -229,10 +231,19 @@ impl Conn {
             }
             Err(e) => return Err(e),
         };
-        Ok(match wire::frame(&packet).and_then(|(id, body)| M::decode(id, body, fds)) {
+        let read = wire::frame(&packet).and_then(|(id, body)| M::decode(id, body, fds));
+        forget(&mut packet);
+        Ok(match read {
             Ok(m) => Got::Msg(m),
             Err(e) => Got::Bad(e),
         })
+    }
+}
+
+/// A packet as short as one that holds a key (D155) leaves no copy in freed memory.
+fn forget(packet: &mut [u8]) {
+    if packet.len() <= 64 {
+        lsys::wipe(packet);
     }
 }
 
@@ -321,8 +332,11 @@ fn recv_into(c: &Conn, wait: bool, buf: &mut [u8]) -> io::Result<Option<(Vec<u8>
     if hdr.flags & (MSG_TRUNC | MSG_CTRUNC) != 0 {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    let packet = buf.get(..n as usize).ok_or(io::ErrorKind::InvalidData)?;
-    Ok(Some((packet.to_vec(), fds)))
+    let packet = buf.get_mut(..n as usize).ok_or(io::ErrorKind::InvalidData)?;
+    let own = packet.to_vec();
+    // (The kept buffer keeps no key.)
+    forget(packet);
+    Ok(Some((own, fds)))
 }
 
 impl AsRawFd for Conn {

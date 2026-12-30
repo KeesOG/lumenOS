@@ -42,7 +42,8 @@ enum {
     LUMEN_EVENT_ZONE = 11,   /* the owner's clock changed zone: lumen_zone has it */
     LUMEN_EVENT_TYPED = 12,  /* tag: the field whose text lumen_typed has */
     LUMEN_EVENT_ENTERED = 13, /* the same, and Enter was tapped */
-    LUMEN_EVENT_KEY = 14     /* a key of the keyboard lumen_keys asked for: tag is a LUMEN_KEY_* */
+    LUMEN_EVENT_KEY = 14,    /* a key of the keyboard lumen_keys asked for: tag is a LUMEN_KEY_* */
+    LUMEN_EVENT_SECRET = 15  /* the owner gave the PIN (tag: the ask's number): lumen_seal and lumen_open work */
 };
 enum {
     LUMEN_KEY_TEXT = 0,  /* lumen_typed has what was typed or pasted */
@@ -56,7 +57,7 @@ typedef struct lumen_event {
     int32_t fd;   /* Granted: the file, open for reading, now the app's to close; else -1 */
 } lumen_event;
 
-enum { LUMEN_ASK_FILE = 1 };
+enum { LUMEN_ASK_FILE = 1, LUMEN_ASK_SECRET = 2 };
 
 lumen_app *lumen_connect(const char *name, size_t len);
 void lumen_free(lumen_app *a);
@@ -222,6 +223,16 @@ int lumen_wait(lumen_app *a, lumen_event *e);
  * answer comes through lumen_wait as GRANTED or DENIED with tag == ask. */
 int lumen_ask(lumen_app *a, uint32_t ask, uint8_t kind, const char *why, size_t len);
 int64_t lumen_granted_name(lumen_app *a, char *buf, size_t cap); /* the last granted file's name: length */
+
+/* The app's secrets (D155). lumen_ask with LUMEN_ASK_SECRET brings the system's PIN pad over the app, which never sees the
+ * PIN; LUMEN_EVENT_SECRET says that the key is there. lumen_seal then makes bytes (LUMEN_SEAL_MORE more than `len`) that
+ * only this app opens, only after the owner's PIN and only under the same `name`; lumen_open gives them back. Both: the
+ * length, or -1. Call lumen_forget when what was opened is closed; the key is also forgotten once the app has handled
+ * LUMEN_EVENT_HIDDEN. With the PIN lost they are lost too: say so before the first. */
+enum { LUMEN_SEAL_MORE = 56 };
+int64_t lumen_seal(lumen_app *a, const char *name, size_t name_len, const void *data, size_t len, void *out, size_t cap);
+int64_t lumen_open(lumen_app *a, const char *name, size_t name_len, const void *data, size_t len, void *out, size_t cap);
+void lumen_forget(lumen_app *a);
 
 /* The app's own pixels (D65): node `id` shows what the app draws with the CPU, width x height pixels (its box
  * becomes that size; 0 x 0 stops it). After LUMEN_EVENT_SURFACE, lumen_frame gives a buffer (RGBA8 premultiplied,

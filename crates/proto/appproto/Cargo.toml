@@ -7,6 +7,7 @@ publish = false
 description = "The app protocol (D40, D49): frames, checked readers, fd passing and the peer's credentials over a Unix socket; the messages are generated from crates/proto/appproto/schema/app.schema."
 
 [dependencies]
+lsys.workspace = true
 
 [dev-dependencies]
 broken.workspace = true

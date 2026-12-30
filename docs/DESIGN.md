@@ -142,6 +142,9 @@ is handed to it: its own data folder at start, a file or photo when the user pic
 microphone and location after one remembered system prompt. Every grant is logged in one place. Both ends of the
 protocol are generated from one schema, and generated code checks every length (D49).
 
+**Secrets (D155).** An app can seal what it keeps so that it opens only after the owner's PIN. The system's own pad
+asks; the app gets a key that is its alone, never the PIN. *State: built; the PIN path is proven on the virtual phone.*
+
 **Two ways to draw, which mix (D9, D49, D65, D66, D88, D89).** By default an app describes its screen as a tree and then
 sends only changes; the system lays out, draws and animates it, so a slow app never drops a frame. An app that wants its
 own pixels gets a surface: shared buffers shown with no copying. The SDK offers every part ready-made and as a way to do

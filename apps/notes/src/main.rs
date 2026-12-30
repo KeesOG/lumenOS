@@ -1,5 +1,6 @@
 //! Notes (N1, D155): opens on the list. A note is text with lists to tick in it; it can be pinned, put in a folder, found
-//! by its words, and the system reminds of it. Each note is a file of its own in the app's folder.
+//! by its words, and the system reminds of it. Each note is a file of its own in the app's folder; a locked one is sealed
+//! there, and its words are in memory only while it is open.
 
 use lumenapp::kit::*;
 use lumenapp::{Align, Enter, Event, Field, Radius, Role, TextRole, When, data};
@@ -66,6 +67,17 @@ struct Note {
     folder: u32,
     /// When the system reminds of it; 0: never.
     remind: u64,
+    /// Its file is sealed (D155): the owner's PIN opens it. Its title and pieces are here only while it is open.
+    locked: bool,
+}
+
+/// What the owner's PIN was asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asked {
+    /// To open this locked note.
+    Open(u32),
+    /// To lock this one.
+    Lock(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +95,8 @@ enum Over {
     Folder(u32, String),
     /// When to be reminded of this note: the day (0 today) and the digits of the time.
     Remind(u32, u8, Vec<u8>),
+    /// What it means to lock this note: said once, before the first.
+    Lock(u32),
 }
 
 #[derive(Default)]
@@ -109,6 +123,15 @@ struct Notes {
     listed: bool,
     /// The owner said no to reminders.
     silent: bool,
+    /// What the owner's PIN is asked for, and the number of that ask.
+    asked: Option<Asked>,
+    ask: u32,
+    /// With no folder to keep them in: the locked notes' sealed files.
+    sealed: Vec<(u32, Vec<u8>)>,
+    /// The owner was told what locking means.
+    told: bool,
+    /// Something that went wrong, until something else is done.
+    wrong: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -139,6 +162,9 @@ enum Msg {
     Key(Pad),
     At(u64),
     Set,
+    /// Locks the note, or takes its lock away; and yes to what locking means.
+    Lock(u32),
+    LockIt(u32),
 }
 
 /// A line of a file: line ends and the sign that stands for them written so that it stays one.
@@ -191,15 +217,18 @@ impl Note {
     }
 
     fn empty(&self) -> bool {
-        self.title.trim().is_empty() && self.words().all(|w| w.trim().is_empty())
+        !self.locked && self.title.trim().is_empty() && self.words().all(|w| w.trim().is_empty())
     }
 
     fn lines(&self) -> impl Iterator<Item = &str> {
         self.words().flat_map(str::lines).map(str::trim).filter(|l| !l.is_empty())
     }
 
-    /// Its title, or its first words.
+    /// Its title, or its first words. Of a locked one nothing is told.
     fn name(&self) -> String {
+        if self.locked {
+            return "Locked note".into();
+        }
         let name = Some(self.title.trim()).filter(|t| !t.is_empty()).or_else(|| self.lines().next());
         cut(name.unwrap_or("New note").into(), 120)
     }
@@ -217,6 +246,9 @@ impl Note {
     }
 
     fn has(&self, find: &str) -> bool {
+        if self.locked {
+            return false;
+        }
         self.title.to_lowercase().contains(find) || self.words().any(|w| w.to_lowercase().contains(find))
     }
 
@@ -224,6 +256,12 @@ impl Note {
     fn room(&self, more: usize) -> bool {
         let now: usize = self.words().map(|w| w.len() + 8).sum();
         (now + more + TITLE as usize + 200) * 2 <= FILE
+    }
+
+    /// Its words go out of memory: only the sealed file has them.
+    fn shut(&mut self) {
+        self.title.clear();
+        self.pieces.clear();
     }
 
     fn file(&self) -> String {
@@ -338,17 +376,41 @@ impl Notes {
     }
 
     /// Writes what changed. (With no folder, a run outside an installed app, nothing is kept.)
-    fn write(&mut self) {
+    fn write(&mut self, sys: &mut Sys) {
         self.dirty.sort_unstable();
         self.dirty.dedup();
+        self.listed |= self.notes.iter().any(|n| n.locked && self.dirty.contains(&n.id));
         if data::dir().is_none() {
-            (self.dirty, self.listed) = (vec![], false);
+            for id in std::mem::take(&mut self.dirty) {
+                let Some(n) = self.note(id).filter(|n| n.locked && !n.pieces.is_empty()) else { continue };
+                match sys.seal(&format!("n{id}"), n.file().as_bytes()) {
+                    Some(f) => {
+                        self.sealed.retain(|s| s.0 != id);
+                        self.sealed.push((id, f));
+                    }
+                    None => self.dirty.push(id),
+                }
+            }
+            self.listed = false;
             return;
         }
         // The notes first: the list never names one that is not there.
         let left = std::mem::take(&mut self.dirty).into_iter().filter(|id| {
             let Some(n) = self.note(*id) else { return false };
-            data::write(&format!("n{id}"), n.file().as_bytes()).inspect_err(|e| eprintln!("notes: {e}")).is_err()
+            let name = format!("n{id}");
+            let file = match n.locked {
+                false => n.file().into_bytes(),
+                // Shut: its file is as it was, and what else is known of it is in the list.
+                true if n.pieces.is_empty() => return false,
+                true => match sys.seal(&name, n.file().as_bytes()) {
+                    Some(f) => f,
+                    None => {
+                        eprintln!("notes: a locked note is not kept: no key");
+                        return true;
+                    }
+                },
+            };
+            data::write(&name, &file).inspect_err(|e| eprintln!("notes: {e}")).is_err()
         });
         self.dirty = left.collect();
         if self.listed {
@@ -361,14 +423,23 @@ impl Notes {
         for f in &self.folders {
             s += &format!("folder {} {}\n", f.id, kept(&f.name));
         }
+        if self.told {
+            s += "told 1\n";
+        }
         for n in &self.notes {
-            s += &format!("note {}\n", n.id);
+            // (What the list shows of a locked note is not in its sealed file alone.)
+            s += &match n.locked {
+                true => {
+                    format!("locked {} {} {} {} {}\n", n.id, n.changed, u8::from(n.pinned), n.folder, n.remind)
+                }
+                false => format!("note {}\n", n.id),
+            };
         }
         s
     }
 
-    /// Takes up the list and its notes, read by `file`.
-    fn take(&mut self, list: &str, file: impl Fn(u32) -> Option<String>) {
+    /// Takes up the list and its notes, read by `file`. Whether a note is locked its file says (the list may be older).
+    fn take(&mut self, list: &str, file: impl Fn(u32) -> Option<Vec<u8>>) {
         for l in list.lines().skip(1) {
             let mut words = l.splitn(3, ' ');
             let (what, id, name) = (words.next(), words.next().and_then(|n| n.parse::<u32>().ok()), words.next());
@@ -379,8 +450,24 @@ impl Notes {
                         self.folders.push(Folder { id, name: cut(unkept(name.unwrap_or("Folder")), 40) });
                     }
                 }
-                (Some("note"), Some(id)) if self.note(id).is_none() && self.notes.len() < MOST_NOTES => {
-                    if let Some(n) = file(id).and_then(|f| Note::read(id, &f)) {
+                (Some("told"), Some(1)) => self.told = true,
+                (Some("note" | "locked"), Some(id)) if self.note(id).is_none() && self.notes.len() < MOST_NOTES => {
+                    let Some(f) = file(id) else { continue };
+                    if lumenapp::is_sealed(&f) {
+                        let mut more = name.unwrap_or_default().split(' ').map(|n| n.parse::<u64>().unwrap_or(0));
+                        let mut next = || more.next().unwrap_or(0);
+                        let (changed, pinned) = (next(), next() == 1);
+                        let (folder, remind) = (u32::try_from(next()).unwrap_or(0), next());
+                        self.notes.push(Note {
+                            id,
+                            changed,
+                            pinned,
+                            folder,
+                            remind,
+                            locked: true,
+                            ..Default::default()
+                        });
+                    } else if let Some(n) = Note::read(id, &String::from_utf8_lossy(&f)) {
                         let n = self.whole(n);
                         self.notes.push(n);
                     }
@@ -396,11 +483,11 @@ impl Notes {
     }
 
     /// The note removed last is gone for good.
-    fn forget(&mut self) {
+    fn forget(&mut self, sys: &mut Sys) {
         let Some(n) = self.gone.take() else { return };
         // The list first: what it names is there.
         self.listed = true;
-        self.write();
+        self.write(sys);
         if data::dir().is_some()
             && let Err(e) = data::remove(&format!("n{}", n.id))
         {
@@ -416,16 +503,81 @@ impl Notes {
     fn close(&mut self, sys: &mut Sys) -> io::Result<()> {
         (self.focus, self.last) = (None, None);
         let Some(id) = self.open.take() else { return Ok(()) };
+        self.write(sys);
+        self.shut(sys);
         // One nothing was written in was not made.
         if self.note(id).is_some_and(Note::empty) {
             self.notes.retain(|n| n.id != id);
-            self.forget();
+            self.forget(sys);
             self.gone = Some(Note { id, ..Default::default() });
-            self.forget();
+            self.forget(sys);
             sys.remind(id, "", None)?;
         }
-        self.write();
         Ok(())
+    }
+
+    /// The locked notes' words leave the memory, and the key with them: the next needs the PIN again. One that could not be
+    /// written stays, to be written again: nothing typed is lost for being locked.
+    fn shut(&mut self, sys: &mut Sys) {
+        let unwritten = &self.dirty;
+        self.notes.iter_mut().filter(|n| n.locked && !unwritten.contains(&n.id)).for_each(Note::shut);
+        if !self.notes.iter().any(|n| n.locked && !n.pieces.is_empty()) {
+            sys.forget();
+        }
+    }
+
+    fn ask(&mut self, what: Asked, why: &str, sys: &mut Sys) -> io::Result<()> {
+        self.ask = self.ask.wrapping_add(1);
+        self.asked = Some(what);
+        sys.ask_secret(self.ask, why)
+    }
+
+    /// The owner gave the PIN.
+    fn opened(&mut self, sys: &mut Sys) {
+        let name = |id: u32| format!("n{id}");
+        match self.asked.take() {
+            Some(Asked::Lock(id)) => {
+                let Some(n) = self.note_mut(id) else { return sys.forget() };
+                n.locked = true;
+                self.dirty.push(id);
+                self.write(sys);
+                if self.dirty.contains(&id) {
+                    self.wrong = Some("This note could not be locked.");
+                    if let Some(n) = self.note_mut(id) {
+                        n.locked = false;
+                    }
+                }
+                // Its reminder no longer says what it is about.
+                if let Err(e) = self.ring(id, sys) {
+                    eprintln!("notes: {e}");
+                }
+                if self.open != Some(id) {
+                    self.shut(sys);
+                }
+            }
+            Some(Asked::Open(id)) => {
+                let file = match data::dir() {
+                    Some(_) => data::read(&name(id), FILE + 1024).ok().flatten(),
+                    None => self.sealed.iter().find(|s| s.0 == id).map(|s| s.1.clone()),
+                };
+                let words = file.and_then(|f| sys.open(&name(id), &f));
+                let read = words.and_then(|w| Note::read(id, &String::from_utf8_lossy(&w)));
+                match (read, self.note(id)) {
+                    (Some(n), Some(o)) => {
+                        // (When it was changed, its folder and the like may have changed while it was locked.)
+                        let n = Note { title: n.title, pieces: n.pieces, ..o.clone() };
+                        let n = self.whole(n);
+                        self.notes.iter_mut().filter(|o| o.id == id).for_each(|o| *o = n.clone());
+                        (self.open, self.focus, self.last) = (Some(id), None, None);
+                    }
+                    _ => {
+                        self.wrong = Some("This note cannot be opened: its file is damaged.");
+                        sys.forget();
+                    }
+                }
+            }
+            None => sys.forget(),
+        }
     }
 
     /// The moment `minute` of the day `days` after today, by the owner's clock.
@@ -464,12 +616,19 @@ impl Notes {
     /// A note as a row of the list.
     fn row(&self, n: &Note) -> View<Msg> {
         let mut parts = vec![text(n.name()).style(TextRole::Subheading)];
-        let says = n.says();
+        if n.locked {
+            // Words behind frost: always the same two, so that they tell nothing.
+            let line = |far: f32| column(vec![]).size(far, 10.0).fill(Role::Veil, Radius::Full);
+            parts.push(column(vec![line(220.0), line(150.0)]).spacing(8.0).padding_each(0.0, 6.0, 0.0, 6.0));
+        }
+        let says = if n.locked { String::new() } else { n.says() };
         if !says.is_empty() {
             parts.push(text(says).style(TextRole::Body).color(Role::OnSurfaceDim));
         }
         let mut small = vec![self.day(n.changed, false)];
-        if let (on, all @ 1..) = n.ticked() {
+        if let (on, all @ 1..) = n.ticked()
+            && !n.locked
+        {
             small.push(format!("{on} of {all} done"));
         }
         if let Some(f) = self.folders.iter().find(|f| f.id == n.folder && self.shown == 0) {
@@ -527,6 +686,9 @@ impl Notes {
                 column(vec![big, Notes::dim(small).align(Align::Center)]).spacing(6.0).padding(36.0).key(MORE + 1),
             );
         }
+        if let Some(w) = self.wrong {
+            all.insert(0, text(w).style(TextRole::Label).color(Role::Danger).key(MORE + 2));
+        }
         let foot = match &self.gone {
             Some(n) => {
                 let words =
@@ -570,7 +732,8 @@ impl Notes {
         let head = row(vec![
             Notes::pill("Done", Msg::Close),
             spacer(),
-            Notes::pill(if n.pinned { "Unpin" } else { "Pin" }, Msg::Pin(n.id)),
+            // (Pinning is in the list, where it shows: hold the note.)
+            Notes::pill(if n.locked { "Unlock" } else { "Lock" }, Msg::Lock(n.id)),
             Notes::pill("Remove", Msg::Remove(n.id)),
         ]);
         let title = Field {
@@ -629,6 +792,23 @@ impl Notes {
             parts.push(field(name, "New folder", Msg::Name).enter(Enter::Add).limit(40).key(NAME));
         }
         card_over(parts)
+    }
+
+    /// What the owner must know before the first note is locked.
+    fn lock_sheet(id: u32) -> View<Msg> {
+        card_over(vec![
+            text("Lock this note?").style(TextRole::Heading),
+            text("Your PIN opens it. The list only says that there is a locked note, and search does not find it.")
+                .style(TextRole::Body),
+            text("If you lose your PIN, this note is lost too. Nobody can open it for you.")
+                .style(TextRole::Body)
+                .bold(),
+            row(vec![
+                button("Not now", Msg::Away).width(Size::Grow(1.0)),
+                main_button("Lock it", Msg::LockIt(id)).width(Size::Grow(1.0)),
+            ])
+            .spacing(12.0),
+        ])
     }
 
     fn remind_sheet(&self, id: u32, day: u8, digits: &[u8]) -> View<Msg> {
@@ -751,7 +931,9 @@ impl App for Notes {
                 let about = self.note(*id).map(|n| {
                     let pin = if n.pinned { "Unpin" } else { "Pin to the top" };
                     let acts = [(pin, Msg::Pin(*id)), ("Folder", Msg::Folders(*id)), ("Remind me", Msg::Remind(*id))];
-                    let acts = acts.into_iter().chain([("Remove", Msg::Remove(*id))]);
+                    // (The lock of a shut one is taken away inside it.)
+                    let lock = (!n.locked).then_some(("Lock", Msg::Lock(*id)));
+                    let acts = acts.into_iter().chain(lock).chain([("Remove", Msg::Remove(*id))]);
                     let acts = acts.map(|(w, m)| (w.to_string(), m)).collect();
                     About { thing: ROW + u64::from(*id), lifted: self.row(n), acts }
                 });
@@ -759,6 +941,7 @@ impl App for Notes {
             }
             Some(Over::Folder(id, name)) => (None, Some(self.folder_sheet(*id, name).morph(FOLDER))),
             Some(Over::Remind(id, day, digits)) => (None, Some(self.remind_sheet(*id, *day, digits).morph(REMIND))),
+            Some(Over::Lock(id)) => (None, Some(Notes::lock_sheet(*id))),
             None => (None, None),
         };
         menu(sheet(page, card, Msg::Away), about, Msg::Away)
@@ -768,8 +951,9 @@ impl App for Notes {
         self.look();
         // What was removed can be taken back until something else is done.
         if !matches!(m, Msg::Undo) {
-            self.forget();
+            self.forget(sys);
         }
+        self.wrong = None;
         match m {
             Msg::New if self.notes.len() < MOST_NOTES => {
                 let id = (1..).find(|n| self.note(*n).is_none()).unwrap_or(0);
@@ -780,6 +964,9 @@ impl App for Notes {
                 (self.open, self.listed) = (Some(id), true);
             }
             Msg::New => {}
+            Msg::Open(id) if self.note(id).is_some_and(|n| n.locked) => {
+                self.ask(Asked::Open(id), "To open this locked note", sys)?;
+            }
             Msg::Open(id) => (self.open, self.focus, self.last) = (Some(id), None, None),
             Msg::Close => self.close(sys)?,
             Msg::Find(t) => (self.find, self.rows) = (t.text, ROWS),
@@ -796,10 +983,12 @@ impl App for Notes {
                     n.pinned = !n.pinned;
                 }
                 self.dirty.push(id);
-                self.write();
+                self.write(sys);
             }
             Msg::Remove(id) => {
                 (self.over, self.open, self.focus, self.last) = (None, None, None, None);
+                self.write(sys);
+                self.shut(sys);
                 if let Some(i) = self.notes.iter().position(|n| n.id == id) {
                     let n = self.notes.remove(i);
                     self.gone = Some(n).filter(|n| !n.empty());
@@ -814,7 +1003,7 @@ impl App for Notes {
                     self.listed = true;
                     self.ring(id, sys)?;
                 }
-                self.write();
+                self.write(sys);
             }
             Msg::Title(t) => {
                 let Some(id) = self.open else { return Ok(()) };
@@ -896,7 +1085,7 @@ impl App for Notes {
                 }
                 self.dirty.push(id);
                 self.listed = true;
-                self.write();
+                self.write(sys);
             }
             // Its notes stay, in none.
             Msg::RemoveFolder(f) => {
@@ -909,7 +1098,30 @@ impl App for Notes {
                     self.shown = 0;
                 }
                 self.listed = true;
-                self.write();
+                self.write(sys);
+            }
+            Msg::Lock(id) => {
+                self.over = None;
+                match self.note(id).map(|n| (n.locked, n.pieces.is_empty())) {
+                    // Open, so the owner gave the PIN: written as any other from now on.
+                    Some((true, false)) => {
+                        if let Some(n) = self.note_mut(id) {
+                            n.locked = false;
+                        }
+                        self.dirty.push(id);
+                        self.listed = true;
+                        self.write(sys);
+                        self.ring(id, sys)?;
+                        sys.forget();
+                    }
+                    Some((false, _)) if self.told => return self.update(Msg::LockIt(id), sys),
+                    Some((false, _)) => self.over = Some(Over::Lock(id)),
+                    _ => {}
+                }
+            }
+            Msg::LockIt(id) => {
+                (self.over, self.told, self.listed) = (None, true, true);
+                self.ask(Asked::Lock(id), "To lock this note", sys)?;
             }
             Msg::Remind(id) => self.over = Some(Over::Remind(id, 0, vec![])),
             Msg::Day(d) => {
@@ -940,7 +1152,7 @@ impl App for Notes {
                     n.remind = t;
                 }
                 self.dirty.push(id);
-                self.write();
+                self.write(sys);
                 self.ring(id, sys)?;
             }
         }
@@ -951,13 +1163,22 @@ impl App for Notes {
         self.look();
         match e {
             Event::Tick => {
-                self.write();
+                self.write(sys);
                 sys.tick(0)?;
             }
             Event::Hidden => {
-                self.forget();
-                self.write();
+                self.forget(sys);
+                self.write(sys);
+                // Out of sight a locked note is locked.
+                if self.open.and_then(|id| self.note(id)).is_some_and(|n| n.locked) {
+                    self.over = None;
+                    self.close(sys)?;
+                }
+                self.shut(sys);
             }
+            Event::Secret(n) if n == self.ask => self.opened(sys),
+            Event::Secret(_) => sys.forget(),
+            Event::Denied(n) if n == self.ask => self.asked = None,
             Event::Alarms(yes) => self.silent = !yes,
             Event::Zone => self.east = sys.zone(),
             _ => {}
@@ -967,9 +1188,10 @@ impl App for Notes {
 
     fn start(&mut self, sys: &mut Sys) -> io::Result<()> {
         self.east = sys.zone();
-        let words = |n: &str| data::read(n, FILE).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
-        if let Some(list) = words("list") {
-            self.take(&list, |id| words(&format!("n{id}")));
+        // (A sealed one is a little longer than what is in it.)
+        let read = |n: &str| data::read(n, FILE + 1024).ok().flatten();
+        if let Some(list) = read("list") {
+            self.take(&String::from_utf8_lossy(&list), |id| read(&format!("n{id}")));
         }
         self.look();
         #[cfg(not(unix))]
@@ -983,7 +1205,7 @@ impl App for Notes {
 impl Notes {
     fn example(&mut self) {
         let all = [include_str!("../example/n1"), include_str!("../example/n2"), include_str!("../example/n3")];
-        let file = |id: u32| all.get(usize::try_from(id).ok()?.checked_sub(1)?).map(|s| s.to_string());
+        let file = |id: u32| all.get(usize::try_from(id).ok()?.checked_sub(1)?).map(|s| s.as_bytes().to_vec());
         self.take(include_str!("../example/list"), file);
         for n in &mut self.notes {
             n.changed = self.now.saturating_sub(600 + 86_400 * u64::from(n.id - 1));
@@ -1001,7 +1223,16 @@ mod tests {
 
     fn note(pieces: Vec<What>) -> Note {
         let pieces = pieces.into_iter().enumerate().map(|(i, what)| Piece { id: i as u64 + 1, what }).collect();
-        Note { id: 7, changed: 9, title: "A \\n title".into(), pieces, pinned: true, folder: 2, remind: 5 }
+        Note {
+            id: 7,
+            changed: 9,
+            title: "A \\n title".into(),
+            pieces,
+            pinned: true,
+            folder: 2,
+            remind: 5,
+            locked: false,
+        }
     }
 
     #[test]
@@ -1029,12 +1260,44 @@ mod tests {
         let mut a = Notes { shown: 2, folders: vec![Folder { id: 2, name: "Work home".into() }], ..Default::default() };
         a.notes.push(note(vec![What::Line("x".into(), false)]));
         let mut b = Notes::default();
-        b.take(&(a.list() + "note 7\nfolder 2 again\nnote 8\nnote x\n"), |id| (id == 7).then(|| a.notes[0].file()));
+        b.take(&(a.list() + "note 7\nfolder 2 again\nnote 8\nnote x\n"), |id| {
+            (id == 7).then(|| a.notes[0].file().into_bytes())
+        });
         assert_eq!((b.notes.len(), b.shown, &b.folders), (1, 2, &a.folders));
         assert_eq!(b.notes[0].pieces.len(), 2, "text at its end");
         let mut c = Notes::default();
-        c.take("lumen-notes 1\nshown 9\nnote 7", |_| Some(a.notes[0].file()));
+        c.take("lumen-notes 1\nshown 9\nnote 7", |_| Some(a.notes[0].file().into_bytes()));
         assert_eq!((c.shown, c.notes[0].folder), (0, 0), "a folder that is not there");
+    }
+
+    #[test]
+    fn a_locked_note_tells_only_that_it_is_there() {
+        let mut a = Notes {
+            now: 1_798_416_000,
+            told: true,
+            folders: vec![Folder { id: 2, name: "F".into() }],
+            ..Default::default()
+        };
+        a.notes.push(Note { locked: true, ..note(vec![What::Words("the secret".into())]) });
+        let list = a.list();
+        assert!(!list.contains("title") && !list.contains("secret"), "{list}");
+        assert_eq!(a.notes[0].name(), "Locked note");
+        assert!(!a.notes[0].has("secret") && !a.notes[0].has("locked"));
+        // Read again: its file is sealed, and what the list shows comes from the list.
+        let mut b = Notes::default();
+        b.take(&list, |_| Some(b"LSEAL\x01\0\0and what is sealed".to_vec()));
+        a.notes[0].shut();
+        assert_eq!((&b.notes, b.told), (&a.notes, true));
+        assert!(!b.notes[0].empty(), "one that is shut is not one nothing was written in");
+        b.view((312.0, 600.0));
+        // The list was written before the lock, or after it was taken away: the file says which it is.
+        let mut c = Notes::default();
+        c.take("lumen-notes 1\nnote 7\n", |_| Some(b"LSEAL\x01\0\0x".to_vec()));
+        assert!(c.notes[0].locked);
+        let mut d = Notes::default();
+        let plain = note(vec![What::Words("plain".into())]).file().into_bytes();
+        d.take(&list, |_| Some(plain.clone()));
+        assert!(!d.notes[0].locked && d.notes[0].has("plain"));
     }
 
     #[test]
@@ -1078,9 +1341,13 @@ mod tests {
         assert!(a.found().is_empty());
         a.find.clear();
         assert_eq!((a.notes[0].ticked(), a.notes[0].says()), ((1, 1), "Call the Baker · bread".into()));
-        for over in
-            [None, Some(Over::About(7)), Some(Over::Folder(7, "a".into())), Some(Over::Remind(7, 1, vec![9, 9, 9, 9]))]
-        {
+        for over in [
+            None,
+            Some(Over::Lock(7)),
+            Some(Over::About(7)),
+            Some(Over::Folder(7, "a".into())),
+            Some(Over::Remind(7, 1, vec![9, 9, 9, 9])),
+        ] {
             a.over = over;
             for open in [None, Some(7)] {
                 a.open = open;

@@ -8,11 +8,12 @@
   living type, haptics (LED class), sky and accent by the sun. Screens flow into each other (D156).
 - Apps stay open, frozen 5 s after hiding (D139); switcher; cards from apps (D140); Settings > Apps shows what they
   hold and did in the background (D152). SDK: `lumenapp::kit`, 6 apps on it, live reload in 0.8 s.
-- Clock with alarms (A6.md; real sleep untried). Typing in every app, and Notes (N1.md).
+- Clock with alarms (A6.md; real sleep untried). Typing in every app, and Notes (N1.md); locked notes (D155) and the
+  app keys behind them: the PIN path ran on the virtual phone only.
 - Lists move between pixels; a finger is followed more evenly (D151), not wholly: AUDIT W11, later.
 - Corpus: 393 phones (378 Lineage) read; 396 gaps, 378 of them no full policy. No second phone has run Lumen.
 ## Next, in order
-1. N1 step 5: locked notes. Then what is left of V1.
+1. N1 step 6: drawing in notes. Then what is left of V1.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (Wi-Fi wakes 40 → 3 per 100 s, on the charger).
    Left: off the charger, a second phone. Seen 12-20: screen off, no answer (not even ARP) for 8+ min, until the power
    key. A debugged phone stays awake (D135): flat in ~2 days off the charger.

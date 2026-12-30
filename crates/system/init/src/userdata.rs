@@ -699,6 +699,30 @@ pub enum Checked {
 /// Checks `pin` against the key on the partition with the boot guard and D61's count (the last allowed wrong PIN
 /// erases the key: an [`Erased`] error); with `new`, keeps the key under it (D69). /data stays as it is.
 pub fn check_pin(pin: &[u8], new: Option<&[u8]>) -> io::Result<Checked> {
+    with_pin(pin, new, |_| Ok(()))
+}
+
+/// The key that seals an app's secrets (D155), when `pin` is right. It is made from the disk key, which only a right PIN
+/// opens: so nothing more is stored, a changed PIN changes nothing, and it is gone with the disk key.
+pub fn app_key(pin: &[u8], id: &str) -> io::Result<(Checked, Option<pinproto::AppKey>)> {
+    let mut made = None;
+    let checked = with_pin(pin, None, |disk| {
+        made = Some(app_key_of(disk, id).ok_or_else(|| other("no key for the app".into()))?);
+        Ok(())
+    })?;
+    Ok((checked, made))
+}
+
+fn app_key_of(disk: &[u8], id: &str) -> Option<pinproto::AppKey> {
+    let mut root = crypto::hkdf_extract(b"lumen app secrets v1", disk)?;
+    let mut k = pinproto::AppKey([0; 32]);
+    let made = crypto::hkdf_expand(&root, id.as_bytes(), &mut k.0);
+    lsys::wipe(&mut root);
+    made.map(|()| k)
+}
+
+/// Checks `pin`, counted; a right one: `then` gets the disk key, and it is kept under `new` from now on if there is one.
+fn with_pin(pin: &[u8], new: Option<&[u8]>, then: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<Checked> {
     not_in_try_mode()?;
     let mut part = File::options().read(true).write(true).open(PART)?;
     let size = part.seek(SeekFrom::End(0))?;
@@ -731,6 +755,7 @@ pub fn check_pin(pin: &[u8], new: Option<&[u8]>) -> io::Result<Checked> {
         }
         None => Ok(()),
     };
+    let r = r.and_then(|()| then(&key));
     lsys::wipe(&mut key);
     notes.iter().for_each(|n| crate::log(&format!("data: {n}")));
     r.map(|()| Checked::Right)
@@ -1322,6 +1347,15 @@ mod tests {
         assert_eq!(wait_secs(6), 60);
         assert_eq!(wait_secs(19), 30 << 14);
         assert!(wait_secs(u16::MAX) > 0, "no overflow");
+    }
+
+    #[test]
+    fn an_apps_key_is_its_own_and_the_same_each_time() {
+        let key = |disk: &[u8], id| app_key_of(disk, id).unwrap();
+        let (disk, other) = ([7u8; 64], [8u8; 64]);
+        assert_eq!(key(&disk, "org.a"), key(&disk, "org.a"));
+        assert_ne!(key(&disk, "org.a"), key(&disk, "org.b"));
+        assert_ne!(key(&disk, "org.a"), key(&other, "org.a"));
     }
 
     #[test]

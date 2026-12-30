@@ -312,6 +312,13 @@ pub struct Key {
     pub text: String,
 }
 
+/// From the system.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Secret {
+    pub ask: u32,
+    pub key: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub enum Msg {
     Hello(Hello),
@@ -351,6 +358,7 @@ pub enum Msg {
     Zone(Zone),
     Typed(Typed),
     Key(Key),
+    Secret(Secret),
 }
 
 impl Msg {
@@ -393,6 +401,7 @@ impl Msg {
             Msg::Zone(_) => 74,
             Msg::Typed(_) => 75,
             Msg::Key(_) => 76,
+            Msg::Secret(_) => 77,
         }
     }
 
@@ -436,6 +445,7 @@ impl Msg {
             Msg::Zone(_) => false,
             Msg::Typed(_) => false,
             Msg::Key(_) => false,
+            Msg::Secret(_) => false,
         }
     }
 
@@ -673,6 +683,11 @@ impl Msg {
             Msg::Key(m) => {
                 w.u8(1, m.kind);
                 w.string(2, &m.text);
+                let _ = m;
+            }
+            Msg::Secret(m) => {
+                w.u32(1, m.ask);
+                w.bytes(2, &m.key);
                 let _ = m;
             }
         }
@@ -1246,6 +1261,20 @@ impl Msg {
                     }
                 }
                 Ok(Msg::Key(m))
+            }
+            77 => {
+                let mut m = Secret::default();
+                while !r.is_empty() {
+                    let n = r.u16()?;
+                    let t = r.u8()?;
+                    match (n, t) {
+                        (1, ty::U32) => m.ask = r.u32()?,
+                        (2, ty::BYTES) => m.key = r.bytes()?,
+                        (1 | 2, t) => return Err(Error::Type { field: n, got: t }),
+                        (_, t) => r.skip(t)?,
+                    }
+                }
+                Ok(Msg::Secret(m))
             }
             id => Err(Error::UnknownMessage(id)),
         }

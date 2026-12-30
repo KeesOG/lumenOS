@@ -16,6 +16,7 @@ pub mod quick;
 #[cfg(unix)]
 pub use appd::launch;
 pub mod remote;
+pub mod secret;
 pub mod sky;
 pub mod sleep;
 pub mod sun;
@@ -66,6 +67,7 @@ pub fn new_ui(w: f32, h: f32, unit: f32, look: Mode) -> Result<Ui<Home>, String>
         clip: String::new(),
         pulled: None,
         picker: None,
+        secrets: Default::default(),
         picked: None,
         quick: None,
         brightness: 1.0,
