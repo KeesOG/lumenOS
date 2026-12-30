@@ -605,3 +605,20 @@ Settings opened, Apps, back, closed, five times over: 20 movements, 436 to 584 f
 | a card on its way is stretched, painted at its place | 2 / 0 to 1 | 33.6 ms | 14.5 / 19 ms |
 
 Clock (eight changes of tab) and Notes (opened, a note, home): 1 late of 774. The GPU has less room than when pages faded.
+
+### Scrolled content between pixels (2026-12-30, reference phone)
+"Late frames" and "uneven" say when a picture was shown and of which moment, not how far things in it moved. Content that
+scrolls was rounded to whole pixels: up to half a pixel off in every frame, which at 90 px a second (the end of every glide)
+is 1, 2, 1, 2 pixels, and slower than 60 px a second frames with no movement between those with one. In a window or a web
+page that shows the phone smaller this is under a pixel of the screen and not seen; on the phone it is.
+One build, the same six swipes (four in Phone health, which scrolls; two in Settings > Apps, which fits and springs back), only
+the rounding put back or not (the second run twice: 12 swipes):
+| each swipe | rounded | between pixels |
+|---|---|---|
+| passes in which nothing had moved | 39 to 48 | 0 to 2 |
+| longest between two pictures | 68 to 102 ms | 17 to 31 ms |
+| late | 0 | 0 |
+| GPU, mean | 12.2 to 12.6 ms | 10.9 to 12.7 ms |
+
+Also looked at, and not the cause: the backlight's flicker (some 6 kHz: the divider in the phone's device tree over the usual
+26 MHz clock, not measured) and an extra copy between the GPU and the panel (none: the write-back unit is not in use).

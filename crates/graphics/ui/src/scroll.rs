@@ -2,6 +2,10 @@
 //! exactly like the springs. A finger moves it directly (with rubber-band resistance past either end); released, it
 //! glides on with the finger's velocity and slows down exponentially; at an end, a spring takes over with the
 //! velocity it hits it at and settles it there.
+//!
+//! On its way content is where it is, between pixels too; it comes to rest on a whole one, where its letters are sharp.
+//! (Shown on whole pixels all the way, slow content went 1, 2, 1, 2 pixels a frame, and the last second of every glide
+//! 1, 0, 0, 1: uneven with every frame on time.)
 
 use crate::spring::{Spring, Value};
 
@@ -63,10 +67,12 @@ impl Scroller {
             Motion::Glide { x0, v0, t0, edge } => match edge {
                 Some((tc, v)) if t >= tc => v.at(t),
                 _ => {
-                    // Stopped where its last frame showed it (what is left, under STOP, never shows).
-                    let e = (-(t - t0).clamp(0.0, stop(v0)) / TAU).exp();
-                    let v = if t - t0 >= stop(v0) { 0.0 } else { v0 * e };
-                    ((x0 + v0 * TAU * (1.0 - e)) as f32, v as f32)
+                    // What is left under STOP is not waited for: it is there.
+                    if t - t0 >= stop(v0) {
+                        return ((x0 + v0 * TAU) as f32, 0.0);
+                    }
+                    let e = (-(t - t0).max(0.0) / TAU).exp();
+                    ((x0 + v0 * TAU * (1.0 - e)) as f32, (v0 * e) as f32)
                 }
             },
             Motion::Spring(v) => v.at(t),
@@ -134,7 +140,7 @@ impl Scroller {
     pub fn go(&mut self, x: f32, t: f64) {
         let (at, v) = self.at(t);
         let mut s = Value::new(at);
-        s.retarget(x.clamp(0.0, self.max), EDGE, t);
+        s.retarget(x.round().clamp(0.0, self.max), EDGE, t);
         s.kick(v, t);
         self.motion = Motion::Spring(s);
     }
@@ -142,7 +148,7 @@ impl Scroller {
     /// The content length changed: an end that moved under a resting or gliding position settles it again.
     pub fn bounds(&mut self, max: f32, view: f32, t: f64) {
         let (old_max, old_view) = (self.max, self.view);
-        self.max = max.max(0.0);
+        self.max = max.max(0.0).round();
         self.view = view.max(1.0);
         if (old_max, old_view) == (self.max, self.view) || matches!(self.motion, Motion::Held { .. }) {
             return;
@@ -178,10 +184,12 @@ impl Scroller {
         } else {
             None
         };
-        self.motion = if (v * TAU).abs() < STOP && edge.is_none() {
-            Motion::Rest(x as f32)
-        } else {
-            Motion::Glide { x0: x, v0: v, t0: t, edge }
+        // It ends on a whole pixel: the velocity that takes it there is at most a pixel a second from the finger's.
+        let whole = end.round();
+        self.motion = match edge {
+            None if (v * TAU).abs() < STOP => Motion::Rest(x.round() as f32),
+            None => Motion::Glide { x0: x, v0: (whole - x) / TAU, t0: t, edge },
+            Some(_) => Motion::Glide { x0: x, v0: v, t0: t, edge },
         };
     }
 }
@@ -238,7 +246,15 @@ mod tests {
         assert!(((x2 - x1) / 1e-4 - v1).abs() < 1.0, "{v1} vs {}", (x2 - x1) / 1e-4);
         assert!(s.moving(2.0));
         assert!(!s.moving(1.0 + 10.0));
-        assert!((s.at(11.0).0 - end).abs() <= STOP as f32 + 1e-3);
+        assert_eq!(s.at(11.0).0, end.round(), "at rest on a whole pixel");
+        // It never steps back or jumps on its way there, and moves between pixels too.
+        let mut last = s.at(1.0).0;
+        for i in 1..400 {
+            let x = s.at(1.0 + f64::from(i) / 60.0).0;
+            assert!(x >= last && x - last < 17.0, "{last} {x}");
+            last = x;
+        }
+        assert!((1..60).any(|i| s.at(3.0 + f64::from(i) / 60.0).0.fract() > 0.1));
         assert_eq!(s.at(11.0), s.at(20.0));
     }
 

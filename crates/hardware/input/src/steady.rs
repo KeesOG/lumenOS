@@ -21,6 +21,8 @@ const GRID: f32 = 1.0;
 /// Change over travel from which a panel reports in fits. Recorded fingers on one that does: 0.2 to 0.6; the same
 /// paths reported evenly every 4 to 8 ms: 0.00 to 0.1.
 const FITS: f32 = 0.13;
+/// And once it does, under this it no longer counts so: near one limit it would be followed now one way, now the other.
+const EVEN: f32 = 0.09;
 /// Reports judged before the panel counts as known, and after which the older half of them fades.
 const KNOWN: u32 = 100;
 const FADE: u32 = 800;
@@ -35,11 +37,13 @@ pub struct Steady {
     change: f32,
     travel: f32,
     judged: u32,
+    /// What it was last taken to do.
+    said: bool,
 }
 
 impl Default for Steady {
     fn default() -> Steady {
-        Steady { unit: 1.0, seen: VecDeque::new(), finger: None, change: 0.0, travel: 0.0, judged: 0 }
+        Steady { unit: 1.0, seen: VecDeque::new(), finger: None, change: 0.0, travel: 0.0, judged: 0, said: true }
     }
 }
 
@@ -53,11 +57,12 @@ impl Steady {
     /// Whether the panel reports in fits. One not known yet is taken to: that costs an even one a little time, for a
     /// swipe or two, and the other way round the first swipes would jerk.
     pub fn fits(&self) -> bool {
-        self.judged < KNOWN || self.change > FITS * self.travel
+        self.judged < KNOWN || self.change > if self.said { EVEN } else { FITS } * self.travel
     }
 
     /// The fingers changed: their steps start afresh, what is known of the panel stays.
     pub fn start(&mut self, time_ns: u64, points: &[Point]) {
+        self.said = self.fits();
         self.seen.clear();
         self.finger = points.first().map(|p| p.id);
         if let Some(p) = points.first() {

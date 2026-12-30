@@ -167,7 +167,8 @@ pub struct Settings {
     pub about: Vec<(String, String)>,
     /// Forget was tapped once: the next tap forgets every allowed computer.
     pub forget_armed: bool,
-    /// init's health report (D111), asked each time the page opens; None until it answers.
+    /// init's health report (D111), asked when Settings opens, so the page has its cards to open with (D156), and again
+    /// each time the page does; None until it answers.
     pub health: Option<health::Report>,
     /// Taps in a row on About's own line: from [`SPARK_AT`] it lights up ([`lumens`]).
     pub spark: u8,
@@ -503,6 +504,9 @@ impl Home {
             PinFor::State => {
                 if let pinproto::Reply::Ok(lines) = &r {
                     self.take_state(pinproto::State::parse(lines));
+                }
+                if self.settings.as_ref().is_some_and(|s| s.health.is_none()) && self.pin_ask.is_none() {
+                    self.ask_pin(PinFor::Health, pinproto::Request::Health);
                 }
             }
             PinFor::Health => {
@@ -1341,6 +1345,9 @@ mod tests {
         assert!(matches!(h.pin_ask.take(), Some((PinFor::Health, pinproto::Request::Health))));
         assert_eq!(page(&h), Some("health"));
         assert!(h.settings.as_ref().unwrap().health.is_none(), "nothing is shown as known before init answers");
+        // Asked as soon as Settings is open, too: once init has said the state, and only the first time.
+        h.pin_answer(PinFor::State, pinproto::Reply::Error("busy".into()));
+        assert!(matches!(h.pin_ask.take(), Some((PinFor::Health, pinproto::Request::Health))));
         h.pin_answer(PinFor::Health, pinproto::Reply::Ok(fake_health().lines()));
         let r = h.settings.as_ref().unwrap().health.clone().unwrap();
         assert_eq!((r.level(Fact::Encryption), r.level(Fact::VerifiedStart)), (Level::Has, Level::Unknown));

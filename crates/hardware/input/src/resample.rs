@@ -39,8 +39,16 @@ const SLOWER: u32 = 6;
 /// Reports kept: those a mean can reach, at 480 Hz and some spare.
 const KEPT: usize = 64;
 
+/// Panels whose ways are remembered at most (a phone has one or two, and `lum`'s fingers are one).
+const PANELS: usize = 8;
+
 #[derive(Default)]
 pub struct Resampler {
+    /// The device the fingers are on, and what is known of the others: how evenly each reports, and how often. Every one is
+    /// followed its own way: with one memory for all, injected fingers, which are even, made the real panel count as even.
+    device: u16,
+    others: Vec<(u16, Steady, u64)>,
+    unit: f32,
     /// The newest touch frames, newest last: (time, points).
     seen: VecDeque<(u64, Vec<Point>)>,
     /// The time of the positions the last frame got (0: none since the fingers changed).
@@ -62,7 +70,35 @@ pub struct Resampler {
 impl Resampler {
     /// Display pixels per unit: the sizes a finger feels, on this screen.
     pub fn set_unit(&mut self, unit: f32) {
+        self.unit = unit;
         self.steady.set_unit(unit);
+    }
+
+    /// Whether the fingers are on `device`.
+    pub fn is_on(&self, device: u16) -> bool {
+        device == self.device
+    }
+
+    /// The next touch is on `device`. False if the last one was on another: its fingers are no longer followed.
+    pub fn on(&mut self, device: u16) -> bool {
+        if device == self.device {
+            return true;
+        }
+        let mut new = Steady::default();
+        new.set_unit(self.unit);
+        let (steady, every) = match self.others.iter().position(|o| o.0 == device) {
+            Some(i) => {
+                let o = self.others.swap_remove(i);
+                (o.1, o.2)
+            }
+            None => (new, 0),
+        };
+        if self.others.len() >= PANELS {
+            self.others.remove(0);
+        }
+        self.others.push((self.device, std::mem::replace(&mut self.steady, steady), self.every));
+        (self.device, self.every, self.longer) = (device, every, 0);
+        false
     }
 
     /// A move of the fingers that are down (the same fingers as before: a finger going down or lifting is given
@@ -482,5 +518,29 @@ mod tests {
         r.push(144 * MS, pt(4.0));
         assert_eq!(r.frame(144 * MS + BEFORE_NS), Some((144 * MS, pt(4.0))));
         assert!(r.flush().is_none());
+    }
+
+    #[test]
+    fn every_panel_is_followed_its_own_way() {
+        // The phone's own panel (3) reports in fits; then even fingers come from another device (5), many of them.
+        let mut r = Resampler::default();
+        r.set_unit(2.0);
+        let mut t = 1_000_000_000;
+        let mut swipes = |r: &mut Resampler, device: u16, steps: &[f32], n: usize| {
+            for _ in 0..n {
+                r.on(device);
+                let mut y = 0.0;
+                r.start(t, vec![Point { id: 1, x: 0.0, y, pressure: 1.0 }]);
+                for d in steps.iter().cycle().take(50) {
+                    (t, y) = (t + 8_300_000, y + d);
+                    r.push(t, vec![Point { id: 1, x: 0.0, y, pressure: 1.0 }]);
+                }
+                t += 300_000_000;
+            }
+            r.fits()
+        };
+        assert!(swipes(&mut r, 3, &[1.0, 1.0, 7.0, 11.0], 8));
+        assert!(!swipes(&mut r, 5, &[5.0, 6.0], 40));
+        assert!(swipes(&mut r, 3, &[1.0, 1.0, 7.0, 11.0], 1), "still followed as before");
     }
 }

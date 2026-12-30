@@ -209,6 +209,22 @@ struct Live {
     wide: Option<f32>,
     /// It became another view's and is on its way there (D156).
     flows: bool,
+    /// What it was seen in where that way began: the list it goes into does not cut it before it is there.
+    seen_in: Rect,
+}
+
+/// The clip of something on its way from what was seen in `from` to a place in `to`, its box there `goes`: both and what lies
+/// between them, each way in which `to` shows all of it in the end.
+fn on_way(from: &Rect, to: &Rect, goes: &Rect) -> Rect {
+    let both = from.union(to);
+    let mut c = *to;
+    if goes.x >= to.x - 1.0 && goes.x + goes.w <= to.x + to.w + 1.0 {
+        (c.x, c.w) = (both.x, both.w);
+    }
+    if goes.y >= to.y - 1.0 && goes.y + goes.h <= to.y + to.h + 1.0 {
+        (c.y, c.h) = (both.y, both.h);
+    }
+    c
 }
 
 /// Where words are held in their box, from its left (0) to its right (1).
@@ -540,7 +556,7 @@ impl<A: App> Ui<A> {
         Some(self.scrolls.get(&it.path)?.s.at(self.now).0)
     }
 
-    /// Each scrolling view's offset for what is in it (pixels, whole ones) and its clip on screen, at `t`.
+    /// Each scrolling view's offset for what is in it (pixels; whole ones at rest, [`scroll`]) and its clip on screen, at `t`.
     fn scroll_fx(&self, t: f64) -> HashMap<u64, ([f32; 2], Rect)> {
         let mut fx: HashMap<u64, ([f32; 2], Rect)> = HashMap::default();
         for p in &self.scroll_order {
@@ -551,7 +567,7 @@ impl<A: App> Ui<A> {
             let r = Rect::new(cx - w * k * 0.5 + o0[0], cy - h * k * 0.5 + o0[1], w * k, (h + past) * k);
             let clip = outer.map_or(r, |o| o.1.intersect(&r));
             let mut o = o0;
-            *along_mut(&mut o, s.axis) -= (s.s.at(t).0 * k).round();
+            *along_mut(&mut o, s.axis) -= s.s.at(t).0 * k;
             fx.insert(*p, (o, clip));
         }
         fx
@@ -612,6 +628,8 @@ impl<A: App> Ui<A> {
         }
         let Some(mut l) = self.live.remove(&from) else { return false };
         (l.group, l.boxed, l.grow, l.kept, l.flows) = (None, None, None, None, true);
+        let all = Rect::new(0.0, 0.0, self.size[0], self.size[1]);
+        l.seen_in = self.scene.get(l.id).and_then(|x| x.clip).unwrap_or(all);
         for (v, d) in l.v.iter_mut().zip(shift) {
             v.shift(d);
         }
@@ -1184,6 +1202,10 @@ impl<A: App> Ui<A> {
                 Some(&(o, c)) => (o, Some(c)),
                 None => ([0.0; 2], None),
             };
+            if let Some(c) = clip.as_mut().filter(|_| l.flows) {
+                let [x, y, gw, gh, ..] = l.v.map(|v| v.target());
+                *c = on_way(&l.seen_in, c, &Rect::new(x - gw * 0.5 + off[0], y - gh * 0.5 + off[1], gw, gh));
+            }
             if let Some((from, to, k, scale)) = l.shrink.filter(|m| m.3 > 0.0 && m.2 < 1.0) {
                 // As far on its way as its own scale says: every point p of the frame it left is at
                 // c + (p - from) * r, the frame's centre c on the line to where it goes.
@@ -1876,6 +1898,7 @@ impl<A: App> Ui<A> {
                                 held,
                                 wide: None,
                                 flows: false,
+                                seen_in: Rect::default(),
                             },
                         );
                         order.push(id);
@@ -3278,7 +3301,8 @@ mod tests {
         assert!(u.app.tapped.is_empty());
         u.frame((end + 200) * MS);
         assert!(!u.frame((end + 400) * MS));
-        assert_eq!(u.scrolled(7).unwrap(), stopped);
+        // (On the whole pixel nearest to where it was stopped.)
+        assert_eq!(u.scrolled(7).unwrap(), stopped.round());
         // Now at rest: a tap hits the row under the finger (where it is scrolled to), not a hidden one.
         u.touch((end + 500) * MS, &finger(180.0, 400.0));
         u.touch((end + 550) * MS, &[]);
@@ -3988,6 +4012,16 @@ mod tests {
         let mut v: Vec<_> = cards.map(|(_, l)| (l.at[1], l.size[1])).collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         v
+    }
+
+    #[test]
+    fn a_list_does_not_cut_what_is_on_its_way_into_it() {
+        let (screen, list) = (Rect::new(0.0, 0.0, 720.0, 1560.0), Rect::new(48.0, 200.0, 624.0, 1000.0));
+        // A row that will be seen whole: not cut on its way, at the sides or above.
+        assert_eq!(on_way(&screen, &list, &Rect::new(48.0, 300.0, 624.0, 100.0)), screen);
+        // One that ends half under the list's end is cut there all the way, and not at the sides.
+        let c = on_way(&screen, &list, &Rect::new(48.0, 1150.0, 624.0, 100.0));
+        assert_eq!((c.x, c.w, c.y, c.h), (0.0, 720.0, 200.0, 1000.0));
     }
 
     #[test]

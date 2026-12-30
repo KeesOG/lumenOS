@@ -820,6 +820,10 @@ Asked by the maintainer: a neat project, for GitHub too.
 | W1 | Glass on the move made a backdrop for each pane in every frame, and was painted for panes that do not show it | Closed: one backdrop shared, rows beside each other are not behind each other, a moving card is stretched (BENCH.md) |
 | W2 | Words that change turned one by one, each when it was painted, with a moment without any | Closed: all in one frame, painted first, each into the other in size too |
 | W3 | `xtask install` took the factory's dm-verity values when the phone did not answer: this phone's other system was then refused, no screen came | Closed: an install without the phone's own values is refused, nothing written (tried both ways) |
-| W4 | A page that first says "Asking the system…" (Phone health) has no cards to flow into; its own come later and fade in | Open: ask before the page is shown |
+| W4 | A page that first says "Asking the system…" (Phone health) has no cards to flow into; its own come later and fade in | Closed 12-30: asked when Settings opens, and again when the page does |
 | W5 | "Back" from Apps leaves the GPU 14.5 ms of 16.7 used: little room on a phone as slow with more pixels | Open: the panel that leaves is drawn under all the panes on their way |
+| W7 | Scrolled content was shown on whole pixels: slow, it went 1, 2, 1, 2 pixels a frame, and the last second of every glide 1, 0, 0, 1, with every frame on time | Closed 12-30: between pixels while it moves, on a whole one at rest (BENCH.md). A finger held still after a drag leaves the letters up to half a pixel soft until it lifts: open |
+| W8 | One memory of how evenly the panel reports for all touch devices: `lum`'s even swipes made the phone's own panel count as even, and a real finger was then followed as it is reported, in jerks (D151 off) | Closed 12-30: each device its own, and two limits instead of one |
+| W9 | A card on its way into a list was cut by that list's edge before it was there: square corners, no sides | Closed 12-30: a list cuts it only the way it will be cut in the end |
+| W10 | Scrolling Phone health takes the GPU 12.5 ms of 16.7 a frame, with or without W7: not much left for a slower phone | Open |
 | W6 | Security: pairs are made of an app's own views in its window, or the shell's own; no app's words reach another's | Nothing found |

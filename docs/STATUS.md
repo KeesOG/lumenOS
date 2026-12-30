@@ -4,7 +4,7 @@
 ## What runs today (reference phone only, unless a line says otherwise)
 - Lumen is installed on `boot`: own PID 1, PIN screen, lock, home, Settings, 9 apps, Wi-Fi, battery, sleep.
 - Renderer, toolkit, app sandbox, `.lum` apps, encrypted `/data`, PIN guard, developer mode: built, on device.
-- A finger is followed evenly (D151). One screen flows into the next, in every app (D156): 2 late frames of 560.
+- A finger is followed evenly (D151), lists move between pixels (BENCH.md), one screen flows into the next (D156).
 - Corpus: 393 phones (378 Lineage) read; 396 gaps, 378 of them no full policy. No second phone has run it.
 ## Decided 2026-12-20: the new look and SDK, "living light" (D121–D128, tasks/V1.md)
 - Glass, one light, morphs, home cards + library, living type, haptics, sun colour, SDK with live reload.

@@ -2081,11 +2081,14 @@ fn run(a: Args) -> Result<(), String> {
             match route(&mut sleep, &mut screen, e, &mut redraw) {
                 // A move of the fingers that are down waits for the frame, which takes them at its own time
                 // (D27); a finger going down or lifting is given as it is, after the last move.
-                Some(Wake::Input(input::Event::Touch { time_ns, points, .. })) => {
-                    if resample.same_fingers(&points) {
+                Some(Wake::Input(input::Event::Touch { device, time_ns, points })) => {
+                    // (Asked of the old one first: what it had not shown yet is given below.)
+                    let last = if resample.is_on(device) { None } else { resample.flush() };
+                    let same = resample.on(device) && resample.same_fingers(&points);
+                    if same {
                         resample.push(time_ns, points);
                     } else {
-                        if let Some((t, last)) = resample.flush() {
+                        if let Some((t, last)) = last.or_else(|| resample.flush()) {
                             ui.touch_unshown(t, &last);
                         }
                         ui.touch(time_ns, &points);
