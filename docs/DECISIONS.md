@@ -1103,6 +1103,8 @@ report of the panel before the frame (first 14 ms: the mean then reached past th
 about one of its cycles, so what it holds back and what it catches up with cancel out. Cost: some 25 ms more behind the finger.
 A panel that reports evenly is followed as before, once known. Let go, content goes on from where it is seen. Not
 chosen: a line or curve through the reports (as even, but overshoots a finger that stops), a longer mean (little gained).
+Changed 2026-12-30: 34 ms either side, 12 ms more behind the finger. The maintainer saw it stutter under the finger; a longer
+recording showed stalls of up to 130 ms, longer than the mean. Found "better", not yet done: AUDIT.md W11.
 
 **D152 · 2026-12-29 · Settings shows every app, and what apps did in the background.** Maintainer: "make app page in
 settings, and also a tab to see when and how much apps run in background", for all apps and for each one. Settings > Apps

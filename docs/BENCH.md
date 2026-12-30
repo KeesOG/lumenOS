@@ -622,3 +622,17 @@ the rounding put back or not (the second run twice: 12 swipes):
 
 Also looked at, and not the cause: the backlight's flicker (some 6 kHz: the divider in the phone's device tree over the usual
 26 MHz clock, not measured) and an extra copy between the GPU and the panel (none: the write-back unit is not in use).
+
+### A longer mean (2026-12-30, reference phone; D151)
+The maintainer still saw lists stutter under the finger, with none late in some 3,000 frames. 13 strokes, 3,323 reports of that
+use, replayed on the PC (3 phases; the finger is its smoothed path, Gauss 30 ms). Such a stroke is reported as 2, 6, 9, 1, 1, 1,
+1, 1, 1, 1, 2, 6, 11 pixels, the creeping up to 130 ms long. The panel's driver has modes for a charger, gloves and a cover:
+all off. How far a step is from the mean of its neighbours, rms, and how far the picture is behind the smoothed path:
+| mean, either side | slow (1 to 4 px a frame) | medium (4 to 12) | fast |
+|---|---|---|---|
+| 22 ms (was) | 0.84 px, 5 px behind | 1.28 px, 12 px | 2.67 px, 69 px |
+| 34 ms (now) | 0.53 px, 8 px | 0.87 px, 17 px | 1.81 px, 93 px |
+| 45 ms | 0.40 px, 12 px | 0.69 px, 23 px | 1.41 px, 113 px |
+| 22 fast to 45 slow | 0.48 to 0.81 px | 0.80 to 1.08 px | 3.0 to 5.4 px |
+
+A mean whose length follows the speed makes fast strokes worse: its delay changes under way. One panel only.

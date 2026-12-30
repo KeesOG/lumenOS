@@ -25,7 +25,7 @@ const BEFORE_NS: u64 = 4_000_000;
 /// report of the panel before the frame's ([`Resampler::before`]), so the path is known to the end of the mean. A mean that
 /// reaches past the newest report takes the finger to rest there, for a part that changes with the report's age: a finger
 /// moving evenly then shows up to 3 pixels off, frame by frame (BENCH.md, "The mean of a path not yet known").
-const HALF_NS: u64 = 22_000_000;
+const HALF_NS: u64 = 34_000_000;
 /// A panel's reports are taken to be this far apart until it is known (120 Hz).
 const EVERY_NS: u64 = 8_333_000;
 
@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn a_mean_never_passes_the_finger_and_comes_to_rest_on_it() {
         let mut r = in_fits();
-        let steps: Vec<f32> = [30.0; 20].into_iter().chain([0.0; 10]).collect();
+        let steps: Vec<f32> = [30.0; 20].into_iter().chain([0.0; 14]).collect();
         let out = shown(&mut r, &steps);
         assert!(out.windows(2).all(|w| w[1] >= w[0]) && out.iter().all(|x| *x <= 600.0), "{out:?}");
         assert_eq!(out.last(), Some(&600.0));
@@ -372,7 +372,7 @@ mod tests {
                 last = p[0].x;
             }
             frame += 16 * MS;
-            assert!(frame < 200 * MS, "comes to an end");
+            assert!(frame < 220 * MS, "comes to an end");
         }
         assert_eq!(last, 80.0);
         assert!(r.frame(frame).is_none());

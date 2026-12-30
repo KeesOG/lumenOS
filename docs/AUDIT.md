@@ -826,4 +826,5 @@ Asked by the maintainer: a neat project, for GitHub too.
 | W8 | One memory of how evenly the panel reports for all touch devices: `lum`'s even swipes made the phone's own panel count as even, and a real finger was then followed as it is reported, in jerks (D151 off) | Closed 12-30: each device its own, and two limits instead of one |
 | W9 | A card on its way into a list was cut by that list's edge before it was there: square corners, no sides | Closed 12-30: a list cuts it only the way it will be cut in the end |
 | W10 | Scrolling Phone health takes the GPU 12.5 ms of 16.7 a frame, with or without W7: not much left for a slower phone | Open |
+| W11 | A list under a finger is still not wholly even: the panel stalls up to 130 ms, then jumps some 16 pixels (BENCH.md, "A longer mean") | Open, the maintainer comes back to it. Better with a mean of 34 ms. Next: undo the panel's way of reporting (a creep of 1 pixel a report means the finger is ahead) in place of a longer mean |
 | W6 | Security: pairs are made of an app's own views in its window, or the shell's own; no app's words reach another's | Nothing found |
