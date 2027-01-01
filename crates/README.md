@@ -14,6 +14,7 @@ The programs that run on the phone.
 | [lumd](system/lumd) | The phone's side of the developer link |
 | [sensors](system/sensors) | Motion sensors |
 | [shell](system/shell) | Everything you see: home, lock screen, quick settings, Settings, switcher |
+| [webd](system/webd) | Fetches from the internet for apps: names, encryption, certificates |
 | [wifid](system/wifid) | Wi-Fi |
 
 ## graphics
@@ -88,6 +89,7 @@ What the programs say to each other.
 | [lumproto](proto/lumproto) | Between a PC and the phone (developer link) |
 | [pinproto](proto/pinproto) | Between the lock screen and the first process |
 | [shotproto](proto/shotproto) | For screenshots |
+| [webproto](proto/webproto) | Between an app and the fetch service |
 | [wifiproto](proto/wifiproto) | Between Wi-Fi and Settings |
 
 ## base

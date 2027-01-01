@@ -13,7 +13,8 @@
 - Lists move between pixels; a finger is followed more evenly (D151), not wholly: AUDIT W11, later.
 - Corpus: 393 phones (378 Lineage) read; 396 gaps, 378 of them no full policy. No second phone has run Lumen.
 ## Next, in order
-1. R1 the browser (D157, D158): TLS to real sites works, on the phone too (step 1). Next: the fetch service.
+1. R1 the browser (D157, D158): the fetch service runs on the phone (steps 1, 2). Next: the
+   right time from the network, then apps asking for the internet.
    Then N1 step 6 (drawing in notes) and what is left of V1.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (Wi-Fi wakes 40 → 3 per 100 s, on the charger).
    Left: off the charger, a second phone. Seen 12-20: screen off, no answer (not even ARP) for 8+ min, until the power
@@ -27,6 +28,7 @@
 ## Watch (seen, cause not found)
 - `bootreason=kernel_panic` after a clean restart (pstore's record is stale). No service paths under `/system/vendor/`.
 - A phone whose bootloader names no storage would get its SD-card partitions locked (D115): untested.
+- The virtual phone's new-PIN run hung once beside compiling (2027-01-01); alone it passed. Typed too early?
 - Thermal: `M cpu` 1309 with Lumen's loader, 1207 with the maker's.
 - `xtask run shell` beside the installed shell gets no composer (error 6): fbdev path; GPU time compares, pacing not.
 ## How to test (steps: `.claude/skills/lumen-phone`)

@@ -1,5 +1,6 @@
 //! Lumen's Wi-Fi service (W1, D76): the chip through the vendor's Wi-Fi HAL and supplicant (asked in Lumen's terms
-//! through the `wifihal` edge, D78); DHCP, routes and DNS our own.
+//! through the `wifihal` edge, D78); DHCP and routes our own (names are looked up by
+//! `webd`, from the servers this service writes down).
 //!
 //! `wifid serve` is the service init runs ([`service`]). The other commands ask it (root, through the bridge's
 //! `lum wifi`): `status`, `scan`, `join <name> [-]` (`-`: the password is the first line of stdin, so it is on no
@@ -14,14 +15,10 @@ use std::time::Instant;
 use wifiproto::{Net, Status, hex};
 
 mod dhcp;
-mod dns;
 mod net;
 mod saved;
 mod service;
 mod wpa;
-
-/// A name looked up after a join to prove the connection (any public name).
-const PROBE: &str = "example.com";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -93,11 +90,6 @@ fn join(name: &str, password_on_stdin: bool) -> Result<(), String> {
     let t = Instant::now();
     let address = wifiproto::ask(&req)?;
     println!("joined   {name} in {} ms: {}", t.elapsed().as_millis(), address.trim());
-    let servers = std::fs::read_to_string(wifiproto::DNS).unwrap_or_default();
-    let server = servers.lines().find_map(|l| l.parse().ok()).ok_or("the network gave no DNS server")?;
-    let t = Instant::now();
-    let found: Vec<String> = dns::resolve(server, PROBE)?.iter().map(ToString::to_string).collect();
-    println!("dns      {PROBE} = {} via {server} in {} ms", found.join(" "), t.elapsed().as_millis());
     Ok(())
 }
 

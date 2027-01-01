@@ -168,6 +168,10 @@ const CAPS: [&str; 41] = [
     "CHECKPOINT_RESTORE",
 ];
 
+/// The group a maker's kernel lets open internet sockets (Android's kernels before 5.x ask for it, by this number, in
+/// `net/ipv4/af_inet.c`); others do not look.
+pub const INTERNET: u32 = 3003;
+
 /// A capability's number from its script name (`SYS_NICE`, `CAP_` optional, any case).
 pub fn capability(name: &str) -> Option<u32> {
     let up = name.to_ascii_uppercase();

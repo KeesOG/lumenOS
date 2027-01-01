@@ -306,7 +306,7 @@ fn ndk() -> R<PathBuf> {
     v.pop().ok_or_else(|| "no NDK found".into())
 }
 
-const STATIC_CRATES: [&str; 16] = [
+const STATIC_CRATES: [&str; 17] = [
     "testkeys",
     "lumen-init",
     "lumd",
@@ -318,6 +318,7 @@ const STATIC_CRATES: [&str; 16] = [
     "reader",
     "bounce",
     "wifid",
+    "webd",
     "calculator",
     "clock",
     "notes",
@@ -345,7 +346,7 @@ fn build_paths() -> Vec<(String, &'static str)> {
 }
 
 /// The programs a release carries, built without dev features.
-const RELEASE_PROGRAMS: [&str; 8] = ["lumen-init", "lumd", "hwsm", "sm", "appd", "wifid", "sensors", "shell"];
+const RELEASE_PROGRAMS: [&str; 9] = ["lumen-init", "lumd", "hwsm", "sm", "appd", "wifid", "webd", "sensors", "shell"];
 
 /// S18: the tracked source is copied to another path and built there with nothing shared but the downloaded
 /// crates; every program must come out byte for byte as the one built here.
@@ -853,6 +854,7 @@ fn image(device: &str, limit: &str, base: Option<&str>, extra: &Extra) -> R<Path
     files.push(("lumen/bin/sm".into(), read(build(device, "sm")?)?));
     files.push(("lumen/bin/appd".into(), read(build(device, "appd")?)?));
     files.push(("lumen/bin/wifid".into(), read(build(device, "wifid")?)?));
+    files.push(("lumen/bin/webd".into(), read(build(device, "webd")?)?));
     // The sensor service (D130) loads the vendor's sensor module: in /lumen/bin, the vendor linker namespace.
     files.push(("lumen/bin/sensors".into(), read(build(device, "sensors")?)?));
     // The shell (D83) links the vendor's GPU and composer libraries: /lumen/bin is the vendor linker namespace for

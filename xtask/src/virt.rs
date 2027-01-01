@@ -360,7 +360,7 @@ pub fn run(device: &str) -> R<()> {
     a.file(
         "lumen/boot.conf",
         0o644,
-        b"# written by `cargo xtask virt`\nbuild=dev\nbridge=\nappd=\nwifid=\nsensors=\nshell=\n",
+        b"# written by `cargo xtask virt`\nbuild=dev\nbridge=\nappd=\nwifid=\nwebd=\nsensors=\nshell=\n",
     );
     // D103: a programs partition with one file in it, its root in the signed pin file.
     let hello = ("lumen/bin/hello".to_string(), b"a program of Lumen's, read through dm-verity\n".to_vec());

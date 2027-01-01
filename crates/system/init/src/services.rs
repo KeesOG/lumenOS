@@ -94,6 +94,8 @@ pub enum Access {
     /// The motion sensors: the groups the vendor's sensor service runs with (its legacy module, loaded in-process,
     /// opens the same nodes, D130), and the groups owning the kernel's IIO nodes.
     Sensors,
+    /// The internet: the group a maker's kernel asks for before it opens such a socket.
+    Internet,
 }
 
 /// Lumen's own uids and gids: a block no Android id or range uses (AOSP fixed ids 0–3012 and 9997–9999, vendor
@@ -217,6 +219,17 @@ const WIFID_CALLS: &[u32] = {
         EVENTFD2,
         EPOLL_CREATE1,
         EPOLL_CTL,
+    ]
+};
+
+/// The fetch service (D157): its own socket and the answers' (pairs made for each), DNS over UDP, connections to sites,
+/// the file with the network's name servers, its threads and their names. No program, no file of its own, no
+/// netlink. Measured with `systrace` on the reference phone (2027-01-01: pages, kept connections, every kind of refusal).
+const WEBD_CALLS: &[u32] = {
+    use lsys::sandbox::nr::*;
+    &[
+        OPENAT, FSTAT, FCNTL, IOCTL, PPOLL, SOCKET, SOCKETPAIR, BIND, LISTEN, CONNECT, ACCEPT4, SETSOCKOPT, GETSOCKOPT,
+        SENDTO, RECVFROM, SENDMSG, RECVMSG, WRITEV, PRCTL, UNLINKAT, FCHMODAT,
     ]
 };
 
@@ -439,6 +452,24 @@ pub const TABLE: &[Spec] = &[
             dirs: &[("/dev/lumen/wifid", 0o755), ("/data/lumen/wifid", 0o700)],
         }),
     },
+    // D157: what apps get from the internet. Nothing of it is a client of the vendor's; it starts beside Wi-Fi, before
+    // which it has no network to ask.
+    Spec {
+        name: "webd",
+        conf: "webd",
+        argv: &["/lumen/bin/webd", "serve"],
+        stage: Stage::Settled,
+        talk: Talk::Nothing,
+        limits: Some(Limits {
+            uid: 8007,
+            caps: 0,
+            syscalls: WEBD_CALLS,
+            starts_programs: false,
+            access: &[Access::Internet],
+            // Its socket: the directory open to all, the socket checks who connects. It keeps nothing.
+            dirs: &[("/dev/lumen/web", 0o755)],
+        }),
+    },
     // D130: the light on glass from the motion sensor, given to the shell alone.
     Spec {
         name: "sensors",
@@ -522,7 +553,7 @@ fn granted_files(l: &Limits) -> Vec<std::path::PathBuf> {
             ),
             Access::CpuFloor => out.extend(power::floor_files()),
             Access::Vibrate => out.extend(power::vibrator::Vibrator::files(std::path::Path::new("/sys/class"))),
-            Access::WifiControl | Access::Graphics | Access::Input | Access::Sensors => {}
+            Access::WifiControl | Access::Graphics | Access::Input | Access::Sensors | Access::Internet => {}
         }
     }
     out
@@ -1381,6 +1412,7 @@ impl Supervisor {
                     out.extend(hal);
                     out.extend(iio_groups());
                 }
+                Access::Internet => out.push(vendorrc::ids::INTERNET),
                 Access::Light | Access::Sleep | Access::CpuFloor | Access::Vibrate => {}
             }
         }
@@ -1858,6 +1890,7 @@ mod tests {
             ("vndservicemanager", ""),
             ("appd", ""),
             ("wifid", ""),
+            ("webd", ""),
             ("sensors", ""),
             ("shell", ""),
         ]
@@ -2246,10 +2279,19 @@ mod tests {
              * u:object_r:any_service:s0\n",
         );
         rules.vendor_services.read("keys.internal u:object_r:keys_service:s0\n");
-        let conf: HashMap<String, String> =
-            ["lumd", "hwservicemanager", "servicemanager", "vndservicemanager", "appd", "wifid", "sensors", "shell"]
-                .map(|n| (n.into(), String::new()))
-                .into();
+        let conf: HashMap<String, String> = [
+            "lumd",
+            "hwservicemanager",
+            "servicemanager",
+            "vndservicemanager",
+            "appd",
+            "wifid",
+            "webd",
+            "sensors",
+            "shell",
+        ]
+        .map(|n| (n.into(), String::new()))
+        .into();
         let mut s = Supervisor::new(&conf, 16);
         let manager = |name: &str| Svc {
             name: name.into(),
@@ -2332,7 +2374,10 @@ mod tests {
             .collect();
         let s = Supervisor::new(&conf, 16);
         let names: Vec<&str> = s.svcs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["lumd", "hwservicemanager", "vndservicemanager", "appd", "wifid", "sensors", "shell"]);
+        assert_eq!(
+            names,
+            ["lumd", "hwservicemanager", "vndservicemanager", "appd", "wifid", "webd", "sensors", "shell"]
+        );
         let Some(Origin::Own { argv, .. }) = s.svcs.first().map(|s| &s.origin) else { panic!() };
         assert_eq!(argv, &["/lumen/lumd", "--usb", "--allow-reboot"]);
     }

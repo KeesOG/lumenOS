@@ -1,0 +1,20 @@
+[package]
+name = "webd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Lumen's fetch service (D157): names, TLS and HTTP for apps that never hold a socket."
+
+[dependencies]
+appproto.workspace = true
+lsys.workspace = true
+tls.workspace = true
+webproto.workspace = true
+wifiproto.workspace = true
+
+[dev-dependencies]
+broken.workspace = true
+
+[lints]
+workspace = true
