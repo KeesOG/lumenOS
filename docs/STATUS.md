@@ -13,7 +13,7 @@
 - Lists move between pixels; a finger is followed more evenly (D151), not wholly: AUDIT W11, later.
 - Corpus: 393 phones (378 Lineage) read; 396 gaps, 378 of them no full policy. No second phone has run Lumen.
 ## Next, in order
-1. R1 the browser (D157, D158): TLS to real sites works on the PC (step 1). Next: the fetch service, on the phone.
+1. R1 the browser (D157, D158): TLS to real sites works, on the phone too (step 1). Next: the fetch service.
    Then N1 step 6 (drawing in notes) and what is left of V1.
 2. W2 (D120): asleep, the radio passes on only this phone's packets (Wi-Fi wakes 40 → 3 per 100 s, on the charger).
    Left: off the charger, a second phone. Seen 12-20: screen off, no answer (not even ARP) for 8+ min, until the power

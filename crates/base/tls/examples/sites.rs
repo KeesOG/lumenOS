@@ -1,4 +1,5 @@
-//! Which sites Lumen's TLS opens: `cargo run -p tls --example sites -- example.com ...` (PC; the PC's own resolver).
+//! Which sites Lumen's TLS opens: `cargo run -p tls --example sites -- example.com ...` (the PC's own resolver), or
+//! `example.com=93.184.215.14` where there is none (the phone).
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -32,7 +33,8 @@ fn main() {
 
 fn open(tls: &tls::Tls, host: &str) -> Result<String, String> {
     let wait = Duration::from_secs(8);
-    let at = (host, 443).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.find(|a| a.is_ipv4());
+    let (host, asked) = host.split_once('=').unwrap_or((host, host));
+    let at = (asked, 443).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.find(|a| a.is_ipv4());
     let link = TcpStream::connect_timeout(&at.ok_or(format!("{host}: no address"))?, wait)
         .map_err(|e| format!("{host}: {e}"))?;
     link.set_read_timeout(Some(wait)).map_err(|e| e.to_string())?;
