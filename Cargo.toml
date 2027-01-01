@@ -93,3 +93,12 @@ incremental = true
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+# As slow unoptimised: the arithmetic under certificates' signatures.
+[profile.dev.package.libcrux-hacl-rs]
+opt-level = 3
+[profile.dev.package.libcrux-p256]
+opt-level = 3
+[profile.dev.package.libcrux-p384]
+opt-level = 3
+[profile.dev.package.libcrux-rsa]
+opt-level = 3

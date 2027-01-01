@@ -391,7 +391,8 @@ kind of phone ever ran it.
 - **S23 · The shell is a large trusted process:** it hosts the vendor GPU library, reads every app's tree and pixels,
   and since D87 sees the PIN as it is typed. Later: PIN entry in a small process of its own; the compositor apart from
   system UI.
-- **S24 · Network.** DNS is plain; no TLS exists; the D16 key exchange (X25519 + ML-KEM-768) is used nowhere yet. Before
+- **S24 · Network.** (TLS 1.3 with the hybrid exchange: built 2027-01-01, `crates/base/tls`, D157; the rest is open.)
+  DNS is plain; no TLS exists; the D16 key exchange (X25519 + ML-KEM-768) is used nowhere yet. Before
   any app gets a network handle: TLS 1.3 with the hybrid group from verified code, encrypted DNS, per-app allow lists
   (D23), MAC randomisation.
 - **S25 · Write the threat model** (SECURITY.md, one page): the attackers (network, a hostile app, USB, a thief, a

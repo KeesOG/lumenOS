@@ -101,3 +101,4 @@ What everything else stands on.
 | [health](base/health) | What protects this phone and what does not, for Settings |
 | [lsys](base/lsys) | The calls to the kernel that Rust's standard library lacks |
 | [pinkey](base/pinkey) | The storage key, locked by the PIN and the phone's key hardware |
+| [tls](base/tls) | Encrypted connections to websites: rustls on `crypto`'s verified ciphers (D157) |

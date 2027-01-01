@@ -986,3 +986,22 @@ whole pages, what opens out of a place (D122), rows of a list that lost or gaine
 far. In the SDK the same `morph` id on two views says which becomes which; `apart` keeps a view out. Glass on its way
 shows only what is under all glass, and glass shows what its own box lies on, not what is beside it (the frames have
 no time for more).
+
+**D157 · 2027-01-01 · The internet for apps: a service fetches, apps never hold a socket.** A small program of Lumen's
+looks up names, speaks TLS and checks certificates; an app asks for a web address and gets the answer. An app names the
+sites it needs in its manifest and the owner is asked once (off again on its page in Settings); only an app that says it
+is a browser may ask for any site, and the question says so. TLS is rustls with its certificate checker, pinned, TLS 1.3
+only, on `crypto`'s ciphers (libcrux, HACL*), X25519 with ML-KEM-768 first. This widens D14/D16's exception to rustls,
+webpki, what they need, and Mozilla's list of authorities. Attackers stopped (D90): someone on the network; a taken-over
+app that would look around the home network, leave out the encryption or hide whom it talks to. Not chosen: sockets for
+apps; our own TLS (new code for certificates, facing everyone).
+
+**D158 · 2027-01-01 · The browser: pages look like the site; scripts only where the owner says so (changes D154).** Our
+own engine reads HTML and CSS and lays a page out as its maker meant. JavaScript is off until the owner allows that
+site, asked per site. Allowed, a site may also keep cookies and storage, so that a sign-in lasts; elsewhere they go with
+the tab. Scripts of other companies on the page stay blocked unless they are allowed too. What must work on an allowed
+site: browser games and videos. Allowed sites are
+shown by WPE WebKit (open source, D14; an exception to D2), each in a locked process of its own, after our own engine;
+first it is tried on the phone: memory, a game, a video. Attacker stopped (D90): a page that attacks through scripts
+meets them only on sites the owner trusts. Not chosen: every page in Lumen's own look; every script of an allowed page;
+Boa (no games or video); Servo (no video sites yet); WebKit for every site.

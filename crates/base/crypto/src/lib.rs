@@ -5,6 +5,8 @@
 // init links this crate: a panic here is a kernel panic (tests exempt).
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used))]
 
+pub mod web;
+
 /// Algorithm IDs for formats that carry a digest (D19 agility).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hash {

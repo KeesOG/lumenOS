@@ -17,6 +17,12 @@ libcrux-chacha20poly1305 = "=0.0.12"
 # D62 (3): the bridge's encrypted session over a network: X25519 (HACL*) + ML-KEM-768 (FIPS 203), verified.
 libcrux-curve25519 = "=0.0.11"
 libcrux-ml-kem = { version = "=0.0.13", default-features = false, features = ["std", "mlkem768"] }
+# D157: what web certificates are signed with: ECDSA on P-256 and P-384, RSA (PSS by HACL*; PKCS#1 v1.5 on HACL*'s own
+# verified exponentiation, `libcrux-hacl-rs`). Verifying only: no key of ours is ever of these kinds.
+libcrux-ecdsa = "=0.0.12"
+libcrux-rsa = "=0.0.11"
+libcrux-hacl-rs = "=0.0.8"
+libcrux-hmac = "=0.0.11"
 
 [lints]
 workspace = true
